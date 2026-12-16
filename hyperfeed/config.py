@@ -1,0 +1,90 @@
+"""Every model name, endpoint and tunable number in one place.
+
+Stages ask the gateway for a PURPOSE; only this file maps a purpose to a
+server and a model. Swapping a model, or moving to the M5 Ultra, edits this
+file and nothing else (enforced by tests/test_architecture.py).
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+# Walk up a FIXED number of parents: v1 once moved a module one level deeper
+# and a single .parent silently repointed every path.
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+VAR_DIR = PROJECT_ROOT / "var"
+ENV_FILE = Path(os.environ.get("HYPERFEED_ENV_FILE", Path.home() / ".config/hyperfeed/env"))
+
+
+@dataclass(frozen=True)
+class Endpoint:
+    name: str
+    base_url: str
+    api_key_env: str | None  # name of the env var holding the key, never the key
+
+
+@dataclass(frozen=True)
+class Purpose:
+    endpoint: str
+    model: str
+    temperature: float = 0.2
+    max_tokens: int = 8192
+    # Extra request fields passed through unchanged (e.g. reasoning controls).
+    extra: dict = field(default_factory=dict)
+
+
+ENDPOINTS: dict[str, Endpoint] = {
+    # ms1's existing oMLX server, shared with other work (decided 2026-12-16).
+    # Loopback while HyperFeed runs on ms1; a tailnet URL once rack1 calls it.
+    "omlx": Endpoint(
+        "omlx",
+        os.environ.get("HYPERFEED_OMLX_URL", "http://127.0.0.1:8000/v1"),
+        "HYPERFEED_OMLX_API_KEY",
+    ),
+}
+
+QWEN4 = "Qwen4-35B-A3B-oQ3e-mtp"
+
+PURPOSES: dict[str, Purpose] = {
+    "probe": Purpose("omlx", QWEN4, temperature=0.0, max_tokens=4096),
+    "compile": Purpose("omlx", QWEN4, temperature=0.2),
+    "rank": Purpose("omlx", QWEN4, temperature=0.0),
+    "extract": Purpose("omlx", QWEN4, temperature=0.0, max_tokens=16384),
+    "write": Purpose("omlx", QWEN4, temperature=0.7),
+    "repair": Purpose("omlx", QWEN4, temperature=0.3),
+}
+
+# Transport policy. The timeout is per HTTP attempt; the budget is absolute per
+# call and is the only retry loop (no SDK retries underneath it).
+REQUEST_TIMEOUT_SECONDS = 300.0
+CALL_ATTEMPT_BUDGET = 3
+BACKOFF_BASE_SECONDS = 2.0
+BACKOFF_CAP_SECONDS = 30.0
+
+# Safe fetcher limits.
+FETCH_TIMEOUT_SECONDS = 20.0
+FETCH_MAX_BYTES = 5_000_000
+FETCH_MAX_REDIRECTS = 5
+FETCH_PORTS = (80, 443)
+FETCH_USER_AGENT = "HyperFeedBot/0.1 (private, non-commercial)"
+
+
+def load_env(path: Path = ENV_FILE) -> None:
+    """Load KEY=VALUE lines into os.environ. A real environment variable wins."""
+    if not path.exists():
+        return
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        os.environ.setdefault(key.strip(), value.strip())
+
+
+if __name__ == "__main__":
+    for name, p in PURPOSES.items():
+        assert p.endpoint in ENDPOINTS, name
+        print(f"{name:8} -> {p.endpoint}:{p.model} t={p.temperature} max={p.max_tokens}")
+    print("config OK")

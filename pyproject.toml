@@ -1,0 +1,19 @@
+[project]
+name = "hyperfeed"
+version = "0.0.1"
+description = "HyperFeed v2: a private, self-hosted morning briefing"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "httpx==0.29.0",
+    "publicsuffixlist==1.1.2.20261214",
+]
+
+[dependency-groups]
+dev = [
+    "pytest==9.2.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["live: calls a real model server or the network; run with -m live"]
+addopts = "-m \"not live\""
