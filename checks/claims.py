@@ -25,8 +25,8 @@ Routing, cheapest first:
 import logging
 
 import config
-import llm
-from checks import numbers, quotes, sentences
+from providers import llm
+from checks import entities, numbers, quotes, sentences
 
 log = logging.getLogger(__name__)
 
@@ -40,9 +40,9 @@ SUPPORTED = "SUPPORTED"
 REFUTED = "REFUTED"
 UNVERIFIED = "UNVERIFIED"
 
-# Kept tight on purpose: GLM has the highest output price in this set and
-# claim classification is the most verbose output in the pipeline. Verdict
-# plus a short reason, never a restated sentence.
+# Kept tight on purpose: the checker is the only paid model in the pipeline
+# and claim classification is the most verbose output in it. Verdict plus a
+# short reason, never a restated sentence.
 _EXTRACT_SCHEMA = {
     "type": "object",
     "properties": {
@@ -235,6 +235,18 @@ def route(claims: list[dict], report_slots: dict) -> tuple[list[dict], list[dict
                                 "reclassified_from": ARITHMETIC})
                 continue
             claimed = _number_in(claim["claim"])
+            if claimed is None:
+                # SPOKEN NUMBERS CARRY NO DIGITS. The briefing says "about
+                # ninety average salaries" because a listener cannot hear
+                # "90" — that instruction is in the segment prompt — and a
+                # digit-only parser reads the absence as "no claimed result"
+                # and REFUTES a sentence that may be perfectly true. Python
+                # cannot settle this one; hand it to the checker like any
+                # other factual claim.
+                pending.append({**claim, "type": FACTUAL,
+                                "reclassified_from": ARITHMETIC,
+                                "why_reclassified": "no digits to recompute"})
+                continue
             ok, _computed, why = numbers.verify_detail(expression, claimed)
             if ok and not numbers.uses_known_reference(expression):
                 ok, why = False, ("divides by a value that is not in "
@@ -300,6 +312,31 @@ def verify_against_source(pending: list[dict], source_text: str, run, *,
     """
     if not pending:
         return []
+
+    # DETERMINISTIC FIRST: a claim that hangs a figure on the wrong name is
+    # refuted here, without a model call. The checker cannot be relied on for
+    # this — it marked all three of run6's "Gemini Robotics 2" claims
+    # SUPPORTED, where the article credits those numbers to Gemini Robotics
+    # ER 2, and `absorbed_into_report` then wrote the wrong name back into
+    # the notes as verified fact. Judged against source_text alone, never the
+    # slots: the slots are what the error propagates through.
+    misattributed, still_pending = [], []
+    for claim in pending:
+        reason = entities.misattribution(claim["claim"], source_text)
+        if reason:
+            misattributed.append({**claim, "verdict": REFUTED,
+                                  "checked_by": "checks.entities",
+                                  "why": reason})
+        else:
+            still_pending.append(claim)
+    if misattributed:
+        log.warning("%d claim(s) refuted on misattribution before the checker "
+                    "ran: %s", len(misattributed),
+                    "; ".join(c["why"] for c in misattributed))
+    pending = still_pending
+    if not pending:
+        return misattributed
+
     listed = "\n".join(f"[{i}] {c['claim']}" for i, c in enumerate(pending))
     material = source_text
     if report_slots:
@@ -319,7 +356,7 @@ def verify_against_source(pending: list[dict], source_text: str, run, *,
         else:
             out.append({**claim, "verdict": verdict["v"],
                         "checked_by": "check model", "why": verdict["why"]})
-    return out
+    return misattributed + out
 
 
 def counts_by_type(claims: list[dict]) -> dict[str, int]:

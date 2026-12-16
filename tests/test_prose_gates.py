@@ -55,22 +55,6 @@ def test_number_and_name_runs_are_not_passthrough():
     assert prose.find_passthrough([sentence], notes, proper_nouns=proper) == []
 
 
-@pytest.mark.parametrize("lengths,should_fail", [
-    ([9, 3, 3, 15, 6], False),        # varied: the target shape
-    ([8, 3, 3, 15, 20, 19], False),   # a real accepted draft
-    ([9, 7, 14, 13, 7], False),       # varied enough; the mean-band rule wrongly killed this
-    ([6, 13, 4, 10], False),          # ditto — 9-word range with a 4-word line
-    ([29, 25, 12, 20, 23], True),     # what draft.py used to produce
-    ([9, 9, 9, 9], True),             # no short sentence, and no variation
-    ([21, 5], True),                  # one sentence over the ceiling
-    ([10, 10, 11, 10], True),         # spread under 2.5 and range under 6
-])
-def test_rhythm_rules(lengths, should_fail):
-    sentences = [" ".join(["word"] * n) for n in lengths]
-    problems = prose.rhythm_problems(sentences)
-    assert bool(problems) == should_fail, (lengths, problems)
-
-
 @pytest.mark.parametrize("expression,useful", [
     ("5000000000 / 66600", False),   # 75,075 salaries — a second big number
     ("490 / 500", True),             # ~1 phone
@@ -84,29 +68,11 @@ def test_anchor_usefulness(expression, useful):
     assert ok is useful, expression
 
 
-def test_a_multi_sentence_quote_keeps_its_length_exemption():
-    """The splitter divides a two-sentence quote before the rhythm check sees
-    it, so looking for the whole span inside one sentence never matched and
-    the exemption silently vanished — which made every story with a
-    two-sentence quote structurally undraftable."""
-    quote = ("We continue to work with our government partners to conduct "
-             "their own independent testing of our models. This includes "
-             "Opus 5.")
-    parts = sentences.split(f'Anthropic spokesperson Danielle Ghiglieri: "{quote}"')
-    assert len(parts) > 1, "this test is only meaningful if the quote splits"
-    assert prose.rhythm_problems(parts + ["Short line."], exempt_long=[quote]) == []
-
-
-def test_the_quote_exemption_is_not_a_loophole():
-    """A long sentence that merely echoes a few of the quote's words must
-    still be rejected for its length."""
-    quote = ("We continue to work with our government partners to conduct "
-             "their own independent testing of our models.")
-    sneaky = ("We continue to believe this rambling sentence about nothing in "
-              "particular whatsoever should absolutely still be rejected purely "
-              "for its excessive length.")
-    problems = prose.rhythm_problems([sneaky, "Short."], exempt_long=[quote])
-    assert any("over 20 words" in p for p in problems)
+# The two length-exemption tests that lived here are gone with
+# rhythm_problems. They asserted that a multi-sentence quote kept its
+# exemption from the 20-word ceiling — there is no ceiling now, so there is
+# nothing to be exempt from. The splitter behaviour they depended on is
+# covered by checks/sentences.py's own regression cases.
 
 
 def test_an_unavoidable_identifier_is_not_passthrough():

@@ -1,14 +1,29 @@
-"""Deterministic prose checks: is this copy, or is it the notes read aloud?
+"""One deterministic prose check: is this copy, or is it the notes read aloud?
 
-"Rewrite in your own words" is unenforceable as an instruction, so it is
-verified here the way quotes are — in Python, on the text that came back.
+This file used to also hold rhythm gates — a sentence-length ceiling, a
+minimum stdev, a minimum range. They are gone, and the reason is worth
+keeping, because they will look like an obvious addition again.
 
-Both gates are backstops. If they fire constantly the prompt is not framing
-the task generatively, and the fix is the prompt, not the threshold.
+RHYTHM WAS A PROXY FOR READING WELL, AND PROXIES GET GAMED. In run1 the writer
+produced "But the full ARC-AGI-3 benchmark was not the one being tested. The
+public set only." — a passive contortion plus a four-word fragment. The
+fragment moved sentence-length stdev from 2.33 to 2.69, across a 2.5
+threshold. The gate did not catch a bad sentence; it commissioned one. The
+tuning history said the same thing more quietly: the mean-based rule rejected
+[6, 13, 4, 10], which reads fine, and every threshold here needed retuning
+against the next counterexample. A statistic cannot approximate taste.
+
+What replaces them is checks/style.py — one call, to a model from a different
+family than the writer, asked to read the script aloud and quote what sounds
+machine-made. It fails open by design; see that module.
+
+WHAT STAYS IS MECHANICAL. find_passthrough is not a taste judgment: it is a
+regression test for draft.py concatenating report slots verbatim, which
+shipped once. A substring comparison cannot be argued out of a verdict, and
+no model beats it at its own job.
 """
 
 import re
-import statistics
 
 # Reject at this many consecutive words shared with the notes. Deliberately
 # generous: a script legitimately reuses a technical phrase, and this should
@@ -22,17 +37,6 @@ MAX_VERBATIM_RUN = 8
 # of ordinary prose. 5 rejects the notes read aloud and passes an unavoidable
 # identifier.
 MIN_CONTENT_RUN = 5
-
-MAX_SENTENCE_WORDS = 20
-SHORT_SENTENCE_WORDS = 8   # at least one sentence must come in under this
-
-# Variation is measured as spread, not as distance from the mean. The
-# "everything within 5 words of the mean" formulation rejected [6, 13, 4, 10]
-# — a 9-word range with a 4-word line, which reads fine — while passing the
-# 29-word passthrough it was written to catch. Real copy measured sd >= 3.0
-# and a range >= 7; genuinely uniform output is sd 0.
-MIN_LENGTH_STDEV = 2.5
-MIN_LENGTH_RANGE = 6
 
 
 _SMART_PUNCTUATION = str.maketrans({"’": "'", "‘": "'", "“": '"', "”": '"',
@@ -135,6 +139,29 @@ def longest_shared_run(sentence: str, notes: str, *,
     return best, best_text
 
 
+def proper_nouns_in(*texts: str) -> set[str]:
+    """Name tokens from `texts`: unavoidable in any retelling, so a run made
+    only of these (plus figures and stopwords) is not passthrough.
+
+    Hyphenated and alphanumeric identifiers matter as much as capitalised
+    words. `ARC-AGI-3` normalises to three tokens — `arc`, `agi`, `3` — and a
+    pattern of `[A-Z][a-zA-Z]+` misses the digit, so "38.3% on the ARC-AGI-3
+    public set" was flagged as 8 words of passthrough when it has no
+    paraphrase at all, making that story undraftable across three redrafts.
+
+    Lives here rather than in a stage because both the per-story writer and
+    the segment writer need exactly this set, and a second copy would drift.
+    """
+    names: set[str] = set()
+    for text in texts:
+        text = text or ""
+        names.update(re.findall(r"\b[A-Z][a-zA-Z]+\b", text))
+        # Product and benchmark names: ARC-AGI-3, GPT-5.6, K2.6, Llama-3.
+        for token in re.findall(r"\b[A-Za-z]+(?:[-.][A-Za-z0-9]+)+\b", text):
+            names.update(re.findall(r"[a-z0-9]+", token.lower()))
+    return names
+
+
 def find_passthrough(sentences: list[str], notes: str, *,
                      exempt: list[str] | None = None,
                      proper_nouns: set[str] | None = None,
@@ -172,80 +199,6 @@ def _remove_span(sentence: str, span: str) -> str:
     return " ".join(w for w in hay if w not in set(needle))
 
 
-def rhythm_problems(sentences: list[str], *,
-                    exempt_long: list[str] | None = None) -> list[str]:
-    """Uniform pacing is the strongest tell that text is machine-generated —
-    more than word choice is. Returns human-readable problems, empty if the
-    rhythm is fine.
-
-    exempt_long holds text that cannot be shortened — the verbatim quote. A
-    34-word quotation is not a pacing failure; requiring it under the ceiling
-    would make every story with a long quote unwritable.
-    """
-    lengths = [len(s.split()) for s in sentences]
-    if not lengths:
-        return ["no sentences"]
-
-    def carries_exempt(sentence: str) -> bool:
-        """Does this sentence carry quoted material?
-
-        A quote of more than one sentence is SPLIT by the sentence splitter
-        before it gets here, so looking for the whole span inside one sentence
-        never matches and the exemption silently disappears — which made every
-        story with a two-sentence quote structurally undraftable. Match a
-        substantial contiguous run of the quote instead of all of it.
-        """
-        hay = normalise(sentence)
-        if not hay:
-            return False
-        for span in (exempt_long or []):
-            needle = normalise(span)
-            if not needle:
-                continue
-            # The whole quote, when it fits in one sentence.
-            if any(hay[i:i + len(needle)] == needle
-                   for i in range(len(hay) - len(needle) + 1)):
-                return True
-            # Otherwise: most of THIS sentence is words taken from the quote.
-            # A passing attribution phrase shares a word or two; a sentence
-            # carrying half a quotation shares nearly all of them.
-            run, _ = longest_shared_run(sentence, span)
-            if run >= max(MAX_VERBATIM_RUN, len(hay) * 0.6):
-                return True
-        return False
-
-    problems = []
-    long_ones = [(n, s) for n, s in zip(lengths, sentences)
-                 if n > MAX_SENTENCE_WORDS and not carries_exempt(s)]
-    if long_ones:
-        problems.append(
-            f"{len(long_ones)} sentence(s) over {MAX_SENTENCE_WORDS} words: "
-            + "; ".join(f"{n}w \"{s[:60]}...\"" for n, s in long_ones[:3]))
-    # Judge pacing on the sentences the writer controls; a verbatim quote is
-    # given, not written, and skews both the mean and the spread.
-    own = [n for n, s in zip(lengths, sentences) if not carries_exempt(s)] or lengths
-    if len(own) > 1:
-        # "under 8" means 7 or fewer; a script of all-8s was being failed for
-        # a sentence that satisfies the stated rule.
-        if min(own) > SHORT_SENTENCE_WORDS:
-            problems.append(
-                f"no sentence under {SHORT_SENTENCE_WORDS} words "
-                f"(shortest is {min(own)}) — a short line after a long one is "
-                "the cheapest way to sound human")
-        # Uniformity is only audible when the sentences are long enough to
-        # have a cadence to repeat. [8, 4, 4, 6, 4, 5] is a run of short,
-        # punchy lines — the goal, not the fault — and rejecting it sends the
-        # writer back to pad. Judge only when the copy is running long.
-        spread = statistics.pstdev(own)
-        if (sum(own) / len(own) > SHORT_SENTENCE_WORDS
-                and spread < MIN_LENGTH_STDEV
-                and (max(own) - min(own)) < MIN_LENGTH_RANGE):
-            problems.append(
-                f"sentence lengths barely vary ({own}, spread {spread:.1f}) — "
-                "uniform pacing is the strongest tell that a machine wrote it")
-    return problems
-
-
 if __name__ == "__main__":
     notes = ("The Trump administration allocated $5 billion to AI-focused research "
              "grants while proposing a policy plan that shifts federal science "
@@ -272,21 +225,15 @@ if __name__ == "__main__":
     assert find_passthrough([sentence], quoted_notes) != []
     print("verbatim quote exempted correctly")
 
-    good = ["Washington just put $5 billion into AI research.", "5,000 labs applied.",
-            "278 got it.", "And the money skips universities entirely.",
-            "Science, funded like a startup portfolio."]
-    assert rhythm_problems(good) == [], rhythm_problems(good)
-    print(f"good rhythm passes: {[len(s.split()) for s in good]}")
+    # The unavoidable-identifier case: 8 tokens, 2 of them authorial.
+    bench_notes = ("Aurora Sol scored 38.3% on the ARC-AGI-3 public set with "
+                   "retained reasoning and compaction.")
+    names = {"aurora", "sol", "arc", "agi", "3"}
+    assert find_passthrough(["It hit 38.3% on the ARC-AGI-3 public set."],
+                            bench_notes, proper_nouns=names) == []
+    assert find_passthrough([bench_notes], bench_notes, proper_nouns=names) != []
+    print("unavoidable identifier passes, notes read aloud still rejected")
 
-    uniform = ["This sentence has exactly nine words in it here.",
-               "This other sentence also has about nine words here.",
-               "And a third sentence with roughly nine words too."]
-    problems = rhythm_problems(uniform)
-    assert problems, "uniform pacing must be caught"
-    print(f"uniform rhythm caught: {problems[0][:80]}")
-
-    too_long = ["A sentence that runs well past the twenty word ceiling because it "
-                "keeps adding clauses and never stops for breath at all.", "Short."]
-    assert any("over 20 words" in p for p in rhythm_problems(too_long))
-    print("over-long sentence caught")
+    # Rhythm is NOT checked here any more. [6, 13, 4, 10] reads fine and the
+    # old mean-based rule rejected it; judging that is checks/style.py's job.
     print("checks.prose OK")

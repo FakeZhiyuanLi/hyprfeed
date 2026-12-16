@@ -18,9 +18,10 @@ import logging
 import sys
 
 import config
-import runs
+from storage import runs
 from checks import prose
-from stages import draft as draft_stage
+from checks import style as style_checks
+from stages.legacy import draft as draft_stage
 
 log = logging.getLogger("bench")
 
@@ -75,6 +76,7 @@ def _variant_overlap(a: str, b: str) -> float:
 
 
 def _render_draft(d: dict, label: str) -> list[str]:
+    style = d.get("style") or {}
     out = [f"### {label}",
            "",
            f"- words: **{d['word_count']}**  |  estimated: **{d['estimated_seconds']}s**"
@@ -84,12 +86,14 @@ def _render_draft(d: dict, label: str) -> list[str]:
            f"- slots used: **{', '.join(d['slots_used'])}**",
            f"- beat kinds: **{' → '.join(d.get('beat_kinds') or [])}**",
            f"- CAPTION: **{d.get('caption') or '(none)'}**"
-           f"  ({len((d.get('caption') or '').split())} words)"]
+           f"  ({len((d.get('caption') or '').split())} words)",
+           f"- STYLE: **{'clean' if style.get('passed') else 'FLAGGED'}**"
+           f"{'' if style.get('ends_on_a_landing', True) else '  (no landing)'}"]
+    for problem in style.get("problems") or []:
+        out.append(f"    - `{problem['span']}` — {problem['issue']}")
     if d["dropped_beats"]:
         out.append(f"- dropped (proof cap / MAX_SECONDS): "
                    f"{[b['slot'] for b in d['dropped_beats']]}")
-    if d.get("banned_constructions"):
-        out.append(f"- BANNED: {'; '.join(d['banned_constructions'])}")
     out += ["", "```", d["script_text"], "```", "", "beats:"]
     out += [f"{i}. `[{b['kind']}/{b['slot']}]` {b['sentence']}"
             for i, b in enumerate(d["beats"], 1)]
@@ -103,7 +107,7 @@ def bench(n: int, variants: int, *, temperature: float, check: bool,
     if check:
         raise SystemExit("--check needs check.py, which does not exist yet")
 
-    available = [r for r in runs.all_run_ids() if runs.Run.resume(r).exists("report")]
+    available = [r for r in runs.all_run_ids() if runs.Run.resume(r).exists("reports")]
     if not available:
         raise SystemExit("no run directory has a report artifact yet — "
                          "run: python run.py --stage report")
@@ -128,9 +132,12 @@ def bench(n: int, variants: int, *, temperature: float, check: bool,
     slot_usage: dict[str, int] = {}
     overlaps: list[float] = []
     drafts_made = 0
+    style_reads = 0
+    style_flagged = 0
+    style_problems: list[dict] = []
     for run_id in selected:
         run = runs.Run.resume(run_id)
-        report = run.read("report")
+        report = run.read("reports")["reports"][0]
         available = [s for s in config.REPORT_SLOTS if report["slots"].get(s)]
         lines += ["---", "",
                   f"## {report['story']['title']}",
@@ -148,6 +155,15 @@ def bench(n: int, variants: int, *, temperature: float, check: bool,
                 lines += [f"### variant {k}", "", f"FAILED: {e.__class__.__name__}: {e}", ""]
                 print(f"    variant {k}: FAILED {e.__class__.__name__}: {e}")
                 continue
+            # The style read is what replaced the rhythm gates, so the bench
+            # must exercise it — otherwise "does it ever fire" is unanswerable
+            # from bench output, which is the loop meant to answer it.
+            d = {**d, "style": style_checks.review(
+                d["script_text"], run, label=f"bench-style-{k}")}
+            style_reads += 1
+            style_flagged += 0 if d["style"]["passed"] else 1
+            style_problems += d["style"]["problems"]
+
             drafts_made += 1
             story_scripts.append(d["script_text"])
             for slot in d["slots_used"]:
@@ -155,9 +171,7 @@ def bench(n: int, variants: int, *, temperature: float, check: bool,
             lines += _render_draft(d, f"variant {k}")
             print(f"    variant {k}: {len(d['beats'])} beats, {d['word_count']}w, "
                   f"~{d['estimated_seconds']}s, lengths {d['sentence_lengths']}, "
-                  f"slots: {', '.join(d['slots_used'])}"
-                  + (f"  BANNED: {'; '.join(d['banned_constructions'])}"
-                     if d.get("banned_constructions") else ""))
+                  f"slots: {', '.join(d['slots_used'])}")
             print(f"      kinds: {' → '.join(d.get('beat_kinds') or [])}")
             print(f"      CAPTION: {d.get('caption') or '(none)'}")
             print(f"      {d['script_text']}")
@@ -182,7 +196,16 @@ def bench(n: int, variants: int, *, temperature: float, check: bool,
                f"- mean variant overlap: {mean_overlap:.0%}"
                + ("  (over ~90% means the prompt is over-constrained)"
                   if mean_overlap > 0.90 else ""),
+               f"- style: {style_flagged}/{style_reads} scripts flagged"
+               + ("  (NEVER FIRED — a gate that never fires is not a gate; "
+                  "sharpen the prompt)" if style_reads and not style_flagged
+                  else ""),
                f"- spend: ${spend:.5f}"]
+    if style_problems:
+        summary.append("- style complaints, most common first:")
+        from collections import Counter
+        for issue, n in Counter(p["issue"][:60] for p in style_problems).most_common(6):
+            summary.append(f"    {n}x  {issue}")
     lines += ["---", "", "## totals", ""] + summary + [""]
     print("\n" + "\n".join(summary))
 

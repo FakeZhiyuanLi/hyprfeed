@@ -2,6 +2,18 @@
   {
     "purpose": "draft",
     "response": {
+      "caption": "Over 5,000 applied, 278 made it",
+      "contrast": {
+        "variable": "selection",
+        "before": "over 5,000 applications",
+        "after": "278 projects",
+        "cut": []
+      }
+    }
+  },
+  {
+    "purpose": "draft",
+    "response": {
       "caption": "Most AI grant bids went nowhere",
       "beats": [
         {
@@ -301,6 +313,14 @@
           "why": "Both figures are stated in the article."
         }
       ]
+    }
+  },
+  {
+    "purpose": "check",
+    "response": {
+      "passed": true,
+      "ends_on_a_landing": true,
+      "problems": []
     }
   }
 ]

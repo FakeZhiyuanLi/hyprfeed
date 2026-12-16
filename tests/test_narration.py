@@ -7,7 +7,7 @@ must skip those characters while keeping the seconds they consume.
 
 import pytest
 
-import tts
+from providers import tts
 from stages import narrate
 
 
@@ -119,3 +119,38 @@ def test_missing_voice_id_raises_rather_than_defaulting(monkeypatch):
     monkeypatch.delenv(config.VOICE_ID_ENV, raising=False)
     with pytest.raises(tts.TTSError, match=config.VOICE_ID_ENV):
         tts.voice_id()
+
+
+# --- the run's own copy of the audio ---------------------------------------
+#
+# The cache is keyed by a hash of the text, shared across runs, so it answers
+# "have we synthesized this before" and cannot answer "what did run19 sound
+# like". The run directory keeps its own copy under a stable name.
+
+def test_attach_file_puts_the_audio_in_the_run_directory(tmp_path, monkeypatch):
+    from storage import runs
+
+    monkeypatch.setattr(runs, "PROJECT_ROOT", tmp_path)
+    source = tmp_path / "cached.mp3"
+    source.write_bytes(b"ID3-audio-bytes")
+
+    run = runs.Run("run1", tmp_path / "runs")
+    relative = run.attach_file(narrate.AUDIO_FILENAME, str(source))
+
+    landed = tmp_path / relative
+    assert landed.read_bytes() == b"ID3-audio-bytes"
+    assert landed.name == "narration.mp3", "a stable name, not the cache hash"
+    assert source.exists(), "the cache copy stays — it is what prevents a re-buy"
+
+
+def test_attach_file_refuses_a_path(tmp_path, monkeypatch):
+    """The stage names the file; the directory belongs to runs.py."""
+    from storage import runs
+
+    monkeypatch.setattr(runs, "PROJECT_ROOT", tmp_path)
+    source = tmp_path / "cached.mp3"
+    source.write_bytes(b"x")
+    run = runs.Run("run1", tmp_path / "runs")
+
+    with pytest.raises(ValueError):
+        run.attach_file("../escape.mp3", str(source))

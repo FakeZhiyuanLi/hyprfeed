@@ -171,7 +171,7 @@ def test_counts_by_type():
 # --- erosion floor ---------------------------------------------------------
 
 def test_erosion_floor():
-    from stages import check
+    from stages.legacy import check
     first = [{"slot": s} for s in ("lede", "number", "number", "quote", "tension")]
     assert check.erosion_problem(first, first[:3]) is None
     assert check.erosion_problem(first, first[:2]) is not None
@@ -203,3 +203,19 @@ def test_arithmetic_with_an_anchor_is_still_settled_in_python():
                                    "statement": "about 27 GPUs"}})
     assert pending == []
     assert settled[0]["checked_by"] == "checks.numbers"
+
+
+def test_a_quote_trimmed_at_a_clause_boundary_still_verifies():
+    """A briefing quoted "There's a lot going on." where the article printed
+    "...going on," said Hassan Shahidi — identical words, and it was refuted on
+    the full stop. Trimming a quote and closing the sentence is ordinary
+    journalism; the WORDS are what must be verbatim."""
+    from checks import quotes
+    source = '“There’s a lot going on,” said Hassan Shahidi, CEO.'
+    assert quotes.verify("There's a lot going on.", source)
+
+
+def test_a_quote_with_a_changed_word_still_fails():
+    from checks import quotes
+    source = '“There’s a lot going on,” said Hassan Shahidi, CEO.'
+    assert not quotes.verify("There's a lot happening.", source)

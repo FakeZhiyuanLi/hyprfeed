@@ -8,16 +8,42 @@ model to another — hence a live test across every model in config.MODELS.
 
 Marked `live`: costs money and needs the API key. Run explicitly with
     pytest tests/test_schema_enforcement.py -m live
+
+Most of config.MODELS now runs on FREE OpenRouter endpoints, which are rate
+limited per DAY as well as per minute. A full run of this file spends roughly
+CALLS_PER_MODEL calls against each free endpoint, which is a large share of
+the daily allowance — so a 429 here is a quota, not a spike, and _with_retry
+gives up rather than hammering it.
 """
 
 import json
 import os
+import time
 from concurrent.futures import ThreadPoolExecutor
 
+import openai
 import pytest
 
 import config
-import llm
+from providers import llm
+
+# A free endpoint allows ~20 requests a minute, and this file fires
+# CALLS_PER_MODEL at once on purpose — variation across calls is the whole
+# point of the test. Retrying the 429s is cheaper than serialising them.
+RATE_LIMIT_RETRIES = 4
+
+
+def _with_retry(call):
+    """Run `call`, backing off on 429. Any other error is the model's answer
+    and must reach the assertion unchanged."""
+    for attempt in range(RATE_LIMIT_RETRIES):
+        try:
+            return call()
+        except openai.RateLimitError:
+            if attempt == RATE_LIMIT_RETRIES - 1:
+                pytest.skip("free-endpoint rate limit not cleared by backoff; "
+                            "the daily quota is likely spent")
+            time.sleep(config.LLM_BACKOFF_BASE_SECONDS * 2 ** attempt)
 
 CALLS_PER_MODEL = 20
 
@@ -41,17 +67,13 @@ def _models():
     return sorted(seen.items())
 
 
-@pytest.fixture(scope="module")
-def live_client():
-    if not os.environ.get(config.API_KEY_ENV):
-        pytest.skip(f"{config.API_KEY_ENV} not set")
-    return llm._client()
+# live_client comes from tests/conftest.py, shared with the style tests.
 
 
 @pytest.mark.parametrize("model,purpose", _models())
 def test_enum_is_enforced(model, purpose, live_client):
     def one(i):
-        response = live_client.chat.completions.create(
+        response = _with_retry(lambda: live_client.chat.completions.create(
             model=model,
             messages=[{"role": "user",
                        "content": f"What color is a clear midday sky? "
@@ -60,7 +82,7 @@ def test_enum_is_enforced(model, purpose, live_client):
                              "json_schema": {"name": "color", "schema": _SCHEMA}},
             temperature=1.0,
             max_tokens=config.MAX_TOKENS.get(purpose, config.DEFAULT_MAX_TOKENS),
-        )
+        ))
         choice = response.choices[0]
         assert choice.finish_reason != "length", (
             f"{model} truncated; raise MAX_TOKENS[{purpose!r}]")
@@ -81,14 +103,20 @@ def test_reasoning_effort_is_accepted(model, purpose, live_client):
     rejects the parameter would fail every call at runtime."""
     schema = {"type": "object", "properties": {"a": {"type": "integer"}},
               "required": ["a"], "additionalProperties": False}
-    for effort in ("low", "high"):
-        response = live_client.chat.completions.create(
+    # Every effort config.MODELS actually uses, not a fixed pair: "none" is
+    # rejected outright by some endpoints ("Reasoning is mandatory for this
+    # endpoint and cannot be disabled"), and that rejection would fail every
+    # draft call at runtime while a low/high probe stayed green.
+    efforts = sorted({e for _model, e in config.MODELS.values()}
+                     | {config.MODELS[purpose][1]})
+    for effort in efforts:
+        response = _with_retry(lambda e=effort: live_client.chat.completions.create(
             model=model,
             messages=[{"role": "user", "content": "What is 17*23? JSON with key a."}],
             response_format={"type": "json_schema",
                              "json_schema": {"name": "a", "schema": schema}},
-            reasoning_effort=effort,
+            reasoning_effort=e,
             max_tokens=config.MAX_TOKENS.get(purpose, config.DEFAULT_MAX_TOKENS),
-        )
+        ))
         assert response.choices[0].finish_reason != "length"
         assert json.loads(response.choices[0].message.content)["a"] == 391

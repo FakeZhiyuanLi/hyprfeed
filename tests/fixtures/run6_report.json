@@ -1,0 +1,54 @@
+{
+ "story": {
+  "title": "Google reveals Gemini Robotics 2.0, promising improved dexterity and safety",
+  "url": "https://arstechnica.com/ai/2026/07/google-reveals-gemini-robotics-2-0-promising-improved-dexterity-and-safety/",
+  "is_update": false,
+  "prior_slots": []
+ },
+ "fetched_at": "2026-07-31T08:26:52+00:00",
+ "source_text": "AI\n\nBiz & IT\n\nCars\n\nCulture\n\nGaming\n\nHealth\n\nPolicy\n\nScience\n\nSecurity\n\nSpace\n\nTech\n\nGemini Robotics 2 includes three models, but only one is publicly available right now.\n\nRobots powered by Google\u2019s Gemini AI models are now more capable. With the debut of Gemini Robotics 2 , these physical bots can now accomplish more complex tasks, continuously analyze changing environments, and collaborate with other robots. This is thanks to a trio of new sub-models, one of which is publicly available for developers starting today.\n\nVideos of robots running, dancing, and backflipping have been a staple of the Internet for years, but these machines were programmed to perform these very narrow tasks. The goal of Gemini robotics is to create a generalist robot, one that can do anything a human could do. Google DeepMind scientists sometimes call this \u201cphysical AGI.\u201d Essentially, you tell a robot what to do, and it does it. With the 2.0 release, Google says its robotics AI can control an entire humanoid robot with improved dexterity, even for machines with complex humanoid hands.\n\nThis starts with Gemini Robotics ER 2, an upgraded \u201cembodied reasoning\u201d model that DeepMind claims is a significant leap over the previous 1.6 release . It\u2019s integrated with the Gemini Live API, giving developers the opportunity to experience that supposed leap forward.\n\nGemini Robotics ER 2 is what\u2019s known as a vision language model (VLM). It\u2019s designed to understand instructions and the world around it. The big upgrade here is that ER 2 can process live video feeds from the robot\u2019s cameras, allowing the system to track progress as the robot lumbers from one step to the next. Google notes that Gemini Robotics ER 2 can classify video frame completeness with almost 60 percent accuracy. That\u2019s still far from perfect, but it\u2019s much better than the 1.6 release or what you can get with the visual understanding of competing AI models.\n\nFinding specific moments in video feeds is also key to completing a task correctly. When you ask a robot to pour a cup of coffee, you definitely want it to know when to stop pouring. ER 2 apparently does this much better, identifying key moments with almost 90 percent accuracy. As the robots execute multi-step tasks, the embodied reasoning model allows them to understand failures in real time. The system can then attempt that single step again rather than going back to the start. For example, the robot can just readjust its hand position and motion if a ball it\u2019s trying to pick up rolls away or someone moves a container.\n\nThe new embodied reasoning release is also what gives Google DeepMind\u2019s upgraded robot AI the ability to collaborate. The video demos show Apptronik\u2019s Apollo 2 and the simpler Franka F3 Duo working together on a task without getting in each other\u2019s way. While the test robots still can\u2019t match the speed or grace of a human, the video demos include plenty of real-time footage of the robots in action, and they do seem much less hesitant than they were in past tests.\n\nUnderstanding is only the first step\u2014getting the robot to move around in the physical world is the purview of another model. After mapping out the task, the vision language model hands things over to an upgraded vision-language-action known simply as Gemini Robotics 2. This AI model generates robot actions from those instructions in the same way other generative systems create text or images. There\u2019s also a low-latency offline version of this called Gemini Robotics On-Device 2. These models are currently limited to a small group of testers.\n\nGoogle says the new action models are much more accurate and efficient. Even the smaller on-device version can adapt to new robot designs with just a few hours of movement data, or around 200 examples.\n\nHeading off the robot apocalypse\n\nThe issues with AI hallucinations are well known at this point, but the potential harm from mistakes when the AI has a physical embodiment sharing space with humans could be much greater. With each release of Gemini Robotics, Google DeepMind has stressed that it takes this risk seriously. According to DeepMind, each layer in Gemini Robotics includes \u201ctraditional physical safety measures with robust AI safety frameworks.\u201d\n\nWith the release of Gemini Robotics 2, there\u2019s a new safety benchmark called ASIMOV-Agentic. This test evaluates models across a variety of safety factors. It can assess whether an embodied reasoning agent will refuse unsafe tool calls from a VLA. It can also determine whether a given task is possible to complete safely, as well as whether the model is able to call for human assistance if it\u2019s unsure about safety.\n\nGoogle DeepMind notes that Gemini Robotics ER 2 is the team\u2019s safest model yet, showing robust ability to understand safety and halt actions when a human is too close to the robot. Google\u2019s new safety benchmark is available in its entirety on Hugging Face.\n\n1. Mythos attack on 3rd-round PQC algorithm candidate puts it out of commission\n\n2. Musk went to \u201cwar,\u201d sought jail time for X ad boycotts\u2014but case ends with a whimper\n\n3. A missing underscore sent innocent man to prison for 18 months\n\n4. Comcast store punished low sales by smashing pies in workers' faces, lawsuit claims\n\n5. Space Force-backed mission does its best impression of Top Gun in orbit",
+ "images": [
+  {
+   "url": "https://cdn.arstechnica.net/wp-content/uploads/2026/07/gemini-robotics-2.png",
+   "width": 640,
+   "height": 360,
+   "alt": ""
+  },
+  {
+   "url": "https://cdn.arstechnica.net/wp-content/uploads/2026/07/ER_metrics_comparison_Chart.width-1200.format-webp.png",
+   "width": 1200,
+   "height": 675,
+   "alt": ""
+  },
+  {
+   "url": "https://cdn.arstechnica.net/wp-content/uploads/2025/02/AV4.jpg",
+   "width": 500,
+   "height": 500,
+   "alt": "Photo of Ryan Whitwam"
+  },
+  {
+   "url": "https://cdn.arstechnica.net/wp-content/uploads/2026/07/broken-encryption-lock-500x500.jpg",
+   "width": 500,
+   "height": 500,
+   "alt": "Listing image for first story in Most Read: Mythos attack on 3rd-round PQC algorithm candidate puts it out of commission"
+  }
+ ],
+ "rejected_images": [
+  {
+   "url": "https://cdn.arstechnica.net/wp-content/themes/ars-v9/public/images/firework-loader.75ab30.gif",
+   "reason": "too small: 40x40"
+  }
+ ],
+ "slots": {
+  "lede": "Gemini Robotics 2 can process live video feeds to track progress and identify key moments with up to 90% accuracy, allowing robots to adapt to failures in real time.",
+  "so_what": "The goal is to create a generalist robot that can do anything a human could do.",
+  "numbers": [
+   "Gemini Robotics ER 2 identifies key moments with almost 90 percent accuracy.",
+   "It classifies video frame completeness with almost 60 percent accuracy.",
+   "The on-device model can adapt to new robot designs with around 200 examples."
+  ],
+  "scale_anchor": null,
+  "quote": null,
+  "tension": "Only one of the three models is publicly available; the others are limited to a small group of testers."
+ }
+}

@@ -1,0 +1,192 @@
+{
+ "story": {
+  "title": "Google reveals Gemini Robotics 2.0, promising improved dexterity and safety",
+  "url": "https://arstechnica.com/ai/2026/07/google-reveals-gemini-robotics-2-0-promising-improved-dexterity-and-safety/",
+  "is_update": false,
+  "prior_slots": []
+ },
+ "caption": "Gemini Robotics 2 tracks video progress at 90% accuracy",
+ "script_text": "One robot model, two ways to read video. One of them hits 90%. Gemini Robotics 2 identifies the key moments in a task with almost 90% accuracy. The same model scores almost 60% at judging whether a single frame is actually complete. The other two are locked to a small tester group.",
+ "tts_text": "One robot model, two ways to read video. One of them hits 90%. Gemini Robotics 2 identifies the key moments in a task with almost 90% accuracy. The same model scores almost 60% at judging whether a single frame is actually complete. The other two are locked to a small tester group.",
+ "beats": [
+  {
+   "slot": "scale_anchor",
+   "kind": "hook",
+   "sentence": "One robot model, two ways to read video.",
+   "tts_sentence": "One robot model, two ways to read video."
+  },
+  {
+   "slot": "scale_anchor",
+   "kind": "proof",
+   "sentence": "One of them hits 90%.",
+   "tts_sentence": "One of them hits 90%."
+  },
+  {
+   "slot": "scale_anchor",
+   "kind": "proof",
+   "sentence": "Gemini Robotics 2 identifies the key moments in a task with almost 90% accuracy.",
+   "tts_sentence": "Gemini Robotics 2 identifies the key moments in a task with almost 90% accuracy."
+  },
+  {
+   "slot": "scale_anchor",
+   "kind": "proof",
+   "sentence": "The same model scores almost 60% at judging whether a single frame is actually complete.",
+   "tts_sentence": "The same model scores almost 60% at judging whether a single frame is actually complete."
+  },
+  {
+   "slot": "scale_anchor",
+   "kind": "catch",
+   "sentence": "The other two are locked to a small tester group.",
+   "tts_sentence": "The other two are locked to a small tester group."
+  }
+ ],
+ "beat_kinds": [
+  "hook",
+  "proof",
+  "proof",
+  "proof",
+  "catch"
+ ],
+ "sentences": [
+  "One robot model, two ways to read video.",
+  "One of them hits 90%.",
+  "Gemini Robotics 2 identifies the key moments in a task with almost 90% accuracy.",
+  "The same model scores almost 60% at judging whether a single frame is actually complete.",
+  "The other two are locked to a small tester group."
+ ],
+ "sentence_lengths": [
+  8,
+  5,
+  14,
+  15,
+  10
+ ],
+ "word_count": 52,
+ "estimated_seconds": 24.8,
+ "attempts": 2,
+ "claims": [
+  {
+   "sentence_index": 0,
+   "sentence": "One robot model, two ways to read video.",
+   "is_caption": false,
+   "claim": "One robot model has two ways to read video.",
+   "type": "framing",
+   "anaphoric": false,
+   "verdict": "SUPPORTED",
+   "checked_by": "type",
+   "why": "framing asserts nothing about the world"
+  },
+  {
+   "sentence_index": 1,
+   "sentence": "One of them hits 90%.",
+   "is_caption": false,
+   "claim": "One of the two ways to read video hits 90% accuracy.",
+   "type": "factual",
+   "anaphoric": true,
+   "verdict": "SUPPORTED",
+   "checked_by": "check model",
+   "why": "Article describes two video-reading tasks: frame completeness (~60%) and key moments (~90%)."
+  },
+  {
+   "sentence_index": 2,
+   "sentence": "Gemini Robotics 2 identifies the key moments in a task with almost 90% accuracy.",
+   "is_caption": false,
+   "claim": "Gemini Robotics 2 identifies the key moments in a task with almost 90% accuracy.",
+   "type": "factual",
+   "anaphoric": false,
+   "verdict": "SUPPORTED",
+   "checked_by": "check model",
+   "why": "Article states ER 2 identifies key moments with almost 90% accuracy."
+  },
+  {
+   "sentence_index": 3,
+   "sentence": "The same model scores almost 60% at judging whether a single frame is actually complete.",
+   "is_caption": false,
+   "claim": "Gemini Robotics 2 scores almost 60% at judging whether a single frame is actually complete.",
+   "type": "factual",
+   "anaphoric": true,
+   "verdict": "SUPPORTED",
+   "checked_by": "check model",
+   "why": "Article states ER 2 classifies video frame completeness with almost 60% accuracy."
+  },
+  {
+   "sentence_index": 4,
+   "sentence": "The other two are locked to a small tester group.",
+   "is_caption": false,
+   "claim": "The other two models are locked to a small tester group.",
+   "type": "factual",
+   "anaphoric": true,
+   "verdict": "SUPPORTED",
+   "checked_by": "check model",
+   "why": "Article says the other two models are limited to a small group of testers."
+  },
+  {
+   "sentence_index": 5,
+   "sentence": "Gemini Robotics 2 tracks video progress at 90% accuracy",
+   "is_caption": true,
+   "claim": "Gemini Robotics 2 tracks video progress at 90% accuracy.",
+   "type": "factual",
+   "anaphoric": false,
+   "verdict": "SUPPORTED",
+   "checked_by": "check model",
+   "why": "Article states ER 2 tracks progress and identifies key moments with up to 90% accuracy."
+  }
+ ],
+ "counts_by_type": {
+  "framing": 1,
+  "factual": 5
+ },
+ "absorbed_into_report": [
+  "One of the two ways to read video hits 90% accuracy.",
+  "Gemini Robotics 2 identifies the key moments in a task with almost 90% accuracy.",
+  "Gemini Robotics 2 scores almost 60% at judging whether a single frame is actually complete.",
+  "Gemini Robotics 2 tracks video progress at 90% accuracy."
+ ],
+ "history": [
+  {
+   "attempt": 1,
+   "beats": 5,
+   "counts_by_type": {
+    "factual": 6
+   },
+   "refuted": [
+    "The same model scores barely 60% on whether a video frame is actually complete.",
+    "200 examples is all Gemini Robotics 2 needs to adapt to an entirely new robot design."
+   ],
+   "python_checked": 0,
+   "model_checked": 6
+  },
+  {
+   "attempt": 2,
+   "beats": 5,
+   "counts_by_type": {
+    "framing": 1,
+    "factual": 5
+   },
+   "refuted": [],
+   "python_checked": 1,
+   "model_checked": 5
+  }
+ ],
+ "style": {
+  "passed": false,
+  "ends_on_a_landing": false,
+  "problems": [
+   {
+    "span": "One of them hits 90%. Gemini Robotics 2 identifies the key moments in a task with almost 90% accuracy.",
+    "issue": "Restating something already said. The first sentence teases the 90% figure, and the very next sentence immediately repeats the exact same fact just to name the model."
+   },
+   {
+    "span": "The other two are locked to a small tester group.",
+    "issue": "The ending stops mid-thought. It introduces 'the other two' out of nowhere (the opening established two ways to read video, not three models), and 'locked to' is a phrase no person would say out loud in this context."
+   },
+   {
+    "span": "The other two are locked to a small tester group.",
+    "issue": "the script stops mid-thought rather than landing"
+   }
+  ],
+  "retried": true,
+  "retry_outcome": "redraft refuted"
+ },
+ "passed": true
+}

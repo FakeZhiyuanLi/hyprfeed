@@ -9,7 +9,7 @@ and label it one.
 import pytest
 
 import config
-from stages import draft
+from stages.legacy import draft
 
 SLOTS = {
     "lede": "The administration allocated $5 billion to AI research grants.",
@@ -78,16 +78,16 @@ def test_funnel_is_a_distinct_kind_from_proof():
 
 # --- the closer ------------------------------------------------------------
 
-def test_closer_must_not_be_longer_than_the_shortest_line():
-    """8 words is inside the ceiling, so this fails only on the comparison —
-    the script already has a 3-word line, and a longer landing does not
-    bookend anything."""
+def test_the_closer_is_not_required_to_be_the_shortest_line():
+    """That was a length proxy of the same family as the deleted rhythm
+    gates. It pushed the writer toward "1,072 bugs. Two weeks." — three-word
+    closers that restate the previous line to come in under everything else.
+    Whether a closer lands is checks/style.py's judgment."""
     beats = [_beat("hook", "Over 5,000 projects applied for federal AI money."),
              _beat("funnel", "278 won."),
              _beat("catch", "The plan cuts one field while boosting another."),
-             _beat("closer", "Most of those applications lost out entirely today.")]
-    problems = draft.closer_problems(beats)
-    assert any("shortest other sentence" in p for p in problems), problems
+             _beat("closer", "Most of those applications lost out entirely.")]
+    assert draft.closer_problems(beats) == []
 
 
 def test_closer_under_the_word_ceiling_passes():
@@ -274,3 +274,104 @@ def test_example_spans_are_allowed_when_the_story_really_is_that_story():
 def test_a_single_hook_beat_is_reported_as_a_collapsed_draft():
     problems = draft.kind_problems([_beat("hook", "5,000 labs applied.")])
     assert any("single" in p and "not a script" in p for p in problems)
+
+
+# --- one sentence per beat -------------------------------------------------
+
+def test_a_two_sentence_beat_becomes_two_beats():
+    """run1 recorded 6 sentences against 5 beats, so every consumer mapping
+    beats to sentences was off by one — including the renderer's treatment
+    selection, which drew a line with the wrong beat's visual and said
+    nothing."""
+    built = draft.build_draft(SLOTS, [
+        {"slot": "lede", "kind": "hook",
+         "sentence": "A settings tweak tripled the model score.",
+         "tts_sentence": "A settings tweak tripled the model score."},
+        {"slot": "tension", "kind": "catch",
+         "sentence": "But the full benchmark was not tested. The public set only.",
+         "tts_sentence": "But the full benchmark was not tested. The public set only."},
+    ], "Federal AI money mostly went unspent")
+    assert len(built["sentences"]) == len(built["beats"]) == 3
+    # The catch keeps its kind on the LAST part: the script still ends on it.
+    assert built["beat_kinds"] == ["hook", "proof", "catch"]
+
+
+def test_a_split_hook_keeps_its_kind_on_the_first_part():
+    """The hook opens the script, so unlike every other kind it keeps its
+    label on the first sentence rather than the last."""
+    built = draft.build_draft(SLOTS, [
+        {"slot": "lede", "kind": "hook",
+         "sentence": "Same model. Same benchmark.",
+         "tts_sentence": "Same model. Same benchmark."},
+        {"slot": "tension", "kind": "catch",
+         "sentence": "The comparison never happened.",
+         "tts_sentence": "The comparison never happened."},
+    ], "Federal AI money mostly went unspent")
+    assert built["beat_kinds"][0] == "hook"
+    assert len(built["sentences"]) == len(built["beats"])
+
+
+@pytest.mark.parametrize("beats", [
+    [("hook", "One sentence only."), ("catch", "Another single sentence.")],
+    [("hook", "First. Second."), ("proof", "Third."), ("catch", "Fourth. Fifth.")],
+])
+def test_sentences_and_beats_are_always_one_to_one(beats):
+    built = draft.build_draft(
+        SLOTS,
+        [{"slot": "number", "kind": k, "sentence": s, "tts_sentence": s}
+         for k, s in beats],
+        "Federal AI money mostly went unspent")
+    assert len(built["sentences"]) == len(built["beats"])
+
+
+# --- the closer bookends the hook ------------------------------------------
+
+def test_a_closer_sharing_no_subject_with_the_hook_is_rejected():
+    beats = [_beat("hook", "A settings tweak tripled a model's score."),
+             _beat("catch", "The full benchmark was never run."),
+             _beat("closer", "Nobody expected that outcome here.")]
+    problems = draft.closer_problems(beats)
+    assert any("shares no subject with the hook" in p for p in problems)
+
+
+def test_a_closer_that_bookends_the_hook_passes():
+    beats = [_beat("hook", "A settings tweak tripled a model's score."),
+             _beat("catch", "The full benchmark was never run."),
+             _beat("closer", "Same model, triple the score.")]
+    assert draft.closer_problems(beats) == []
+
+
+def test_a_closer_restating_the_catch_is_rejected():
+    beats = [_beat("hook", "A settings tweak tripled a model's score."),
+             _beat("catch", "But the full benchmark was not the one being tested."),
+             _beat("closer", "The benchmark was not the one being tested.")]
+    problems = draft.closer_problems(beats)
+    assert any("restates the catch" in p for p in problems)
+
+
+def test_an_inflected_subject_still_counts_as_shared():
+    """"applied" and "applications" are the same subject; comparing exact word
+    forms rejected a closer that genuinely bookends its hook."""
+    beats = [_beat("hook", "Over 5,000 projects applied for federal AI money."),
+             _beat("closer", "Most applications lost out entirely.")]
+    assert draft.closer_problems(beats) == []
+
+
+def test_a_bad_closer_is_dropped_and_the_script_still_builds():
+    """Omission is a normal outcome, logged not raised — spending a draft
+    attempt on a closer the notes cannot support is the wrong trade."""
+    built = draft.build_draft(SLOTS, [
+        {"slot": "lede", "kind": "hook",
+         "sentence": "A settings tweak tripled the model score.",
+         "tts_sentence": "A settings tweak tripled the model score."},
+        {"slot": "tension", "kind": "catch",
+         "sentence": "But the full benchmark was not tested.",
+         "tts_sentence": "But the full benchmark was not tested."},
+        {"slot": "number", "kind": "closer",
+         "sentence": "The public set only.",
+         "tts_sentence": "The public set only."},
+    ], "Federal AI money mostly went unspent")
+    assert "closer" not in built["beat_kinds"]
+    assert built["beat_kinds"][-1] == "catch"
+    assert len(built["sentences"]) == len(built["beats"])
+    assert draft.kind_problems(built["beats"]) == []

@@ -1,0 +1,623 @@
+<title>HyperFeed Field Guide</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700;800&family=IBM+Plex+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap">
+
+<style>
+/* ---------- tokens: complete light palette on bare :root ---------- */
+:root {
+  --paper:        #F2F2EE;
+  --surface:      #FAFAF8;
+  --sunk:         #E7E8E2;
+  --ink:          #15191B;
+  --ink-2:        #444D51;
+  --ink-3:        #78807F;
+  --rule:         #D9DAD3;
+  --rule-strong:  #B9BBB3;
+  --accent:       #0F5C63;
+  --accent-ink:   #0B474D;
+  --accent-soft:  #DEEAE9;
+  --amber:        #8F5406;
+  --amber-soft:   #F3E7D3;
+  --crimson:      #96202F;
+  --crimson-soft: #F3DEE0;
+  /* the machine's voice is a terminal in either theme */
+  --term-bg:      #12181A;
+  --term-ink:     #C9D4D5;
+  --term-dim:     #6E7D7F;
+  --term-accent:  #6FC0B8;
+  --term-warn:    #D9A153;
+  --shadow:       0 1px 2px rgba(20,28,30,.05), 0 8px 24px -16px rgba(20,28,30,.28);
+
+  --step--2: 0.6875rem;
+  --step--1: 0.8125rem;
+  --step-0:  1.0625rem;
+  --step-1:  1.25rem;
+  --step-2:  1.6rem;
+  --step-3:  2.25rem;
+  --step-4:  clamp(2.7rem, 7.5vw, 4.25rem);
+
+  --sans: "Archivo", "Helvetica Neue", Arial, sans-serif;
+  --serif: "Newsreader", Georgia, "Times New Roman", serif;
+  --mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+
+  --measure: 66ch;
+  --rail: 11.5rem;
+  --gutter: 2.25rem;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --paper:        #14181A;
+    --surface:      #1A2124;
+    --sunk:         #0F1416;
+    --ink:          #E7EBEA;
+    --ink-2:        #AAB4B4;
+    --ink-3:        #7E8A8B;
+    --rule:         #293236;
+    --rule-strong:  #3B4649;
+    --accent:       #5FBDB5;
+    --accent-ink:   #8AD3CC;
+    --accent-soft:  #15332F;
+    --amber:        #D9A153;
+    --amber-soft:   #33291A;
+    --crimson:      #E4808C;
+    --crimson-soft: #351E22;
+    --term-bg:      #0C1113;
+    --term-ink:     #C6D1D2;
+    --term-dim:     #6B797B;
+    --term-accent:  #6FC0B8;
+    --term-warn:    #D9A153;
+    --shadow:       0 1px 2px rgba(0,0,0,.4), 0 10px 28px -18px rgba(0,0,0,.8);
+  }
+}
+:root[data-theme="dark"] {
+  --paper:        #14181A;
+  --surface:      #1A2124;
+  --sunk:         #0F1416;
+  --ink:          #E7EBEA;
+  --ink-2:        #AAB4B4;
+  --ink-3:        #7E8A8B;
+  --rule:         #293236;
+  --rule-strong:  #3B4649;
+  --accent:       #5FBDB5;
+  --accent-ink:   #8AD3CC;
+  --accent-soft:  #15332F;
+  --amber:        #D9A153;
+  --amber-soft:   #33291A;
+  --crimson:      #E4808C;
+  --crimson-soft: #351E22;
+  --term-bg:      #0C1113;
+  --term-ink:     #C6D1D2;
+  --term-dim:     #6B797B;
+  --term-accent:  #6FC0B8;
+  --term-warn:    #D9A153;
+  --shadow:       0 1px 2px rgba(0,0,0,.4), 0 10px 28px -18px rgba(0,0,0,.8);
+}
+
+/* ---------- base ---------- */
+body {
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--serif);
+  font-size: var(--step-0);
+  line-height: 1.62;
+  -webkit-font-smoothing: antialiased;
+}
+.page { max-width: 78rem; margin: 0 auto; padding: 0 1.5rem 5rem; }
+p { margin: 0; }
+a { color: var(--accent-ink); text-decoration-thickness: 1px; text-underline-offset: 2px; }
+a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 2px; }
+h1, h2, h3 { font-family: var(--sans); text-wrap: balance; margin: 0; }
+strong { font-weight: 600; }
+em { font-style: italic; }
+
+code {
+  font-family: var(--mono); font-size: 0.86em;
+  background: var(--sunk); color: var(--ink);
+  padding: 0.1em 0.34em; border-radius: 2px;
+  border: 1px solid var(--rule);
+}
+
+/* ---------- masthead ---------- */
+.masthead { padding: 4.5rem 0 2.5rem; border-bottom: 2px solid var(--ink); }
+.eyebrow {
+  font-family: var(--mono); font-size: var(--step--2); font-weight: 500;
+  letter-spacing: 0.16em; text-transform: uppercase; color: var(--accent-ink);
+  display: flex; gap: 0.75rem; align-items: baseline; flex-wrap: wrap;
+}
+.eyebrow span::before { content: "·"; margin-right: 0.75rem; color: var(--ink-3); }
+.eyebrow span:first-child::before { content: none; margin-right: 0; }
+h1 {
+  font-size: var(--step-4); font-weight: 800; line-height: 0.94;
+  letter-spacing: -0.035em; margin: 1.25rem 0 0;
+}
+.standfirst {
+  max-width: 36ch; font-size: var(--step-1); line-height: 1.45;
+  color: var(--ink-2); margin-top: 1.1rem;
+}
+.masthead-grid { display: grid; gap: 2rem; grid-template-columns: 1fr; }
+@media (min-width: 62rem) {
+  .masthead-grid { grid-template-columns: 1.25fr 1fr; align-items: end; }
+}
+
+.receipt {
+  background: var(--surface); border: 1px solid var(--rule);
+  box-shadow: var(--shadow); padding: 1.1rem 1.25rem;
+  display: grid; gap: 0.55rem;
+}
+.receipt h2 {
+  font-family: var(--mono); font-size: var(--step--2); font-weight: 600;
+  letter-spacing: 0.14em; text-transform: uppercase; color: var(--ink-3);
+  display: flex; justify-content: space-between; gap: 1rem;
+}
+.receipt dl {
+  margin: 0; display: grid; grid-template-columns: auto 1fr;
+  gap: 0.3rem 1rem; font-family: var(--mono); font-size: var(--step--1);
+  font-variant-numeric: tabular-nums;
+}
+.receipt dt { color: var(--ink-3); }
+.receipt dd { margin: 0; text-align: right; color: var(--ink); }
+.receipt .quiet { color: var(--ink-3); }
+.receipt .cut { border-top: 1px solid var(--rule); padding-top: 0.55rem; }
+.receipt dd.title { font-family: var(--serif); font-size: var(--step-0); line-height: 1.3; }
+
+/* ---------- rail sections ---------- */
+section { padding: 3.5rem 0 0; }
+.railed { display: grid; gap: 0.75rem var(--gutter); grid-template-columns: 1fr; }
+@media (min-width: 62rem) {
+  .railed { grid-template-columns: var(--rail) minmax(0, var(--measure)); }
+  .rail { text-align: right; padding-top: 0.6rem; }
+}
+.rail {
+  font-family: var(--mono); font-size: var(--step--2); line-height: 1.5;
+  letter-spacing: 0.1em; text-transform: uppercase; color: var(--ink-3);
+  display: grid; gap: 0.35rem; align-content: start;
+}
+.rail .sec { color: var(--accent-ink); font-weight: 600; letter-spacing: 0.08em; }
+.rail .note { text-transform: none; letter-spacing: 0.02em; }
+.col { display: grid; gap: 1.1rem; align-content: start; min-width: 0; }
+h2 { font-size: var(--step-3); font-weight: 700; letter-spacing: -0.025em; line-height: 1.05; }
+h3 { font-size: var(--step-1); font-weight: 600; letter-spacing: -0.012em; line-height: 1.2; }
+.lede { font-size: var(--step-1); line-height: 1.5; color: var(--ink-2); }
+
+/* ---------- pipeline: a real sequence, so it is numbered ---------- */
+.stages { list-style: none; margin: 0; padding: 0; display: grid; gap: 0; }
+.stage {
+  display: grid; gap: 0.3rem 1.1rem; padding: 1.1rem 0;
+  border-top: 1px solid var(--rule); grid-template-columns: 2.4rem minmax(0, 1fr);
+}
+.stage:last-child { border-bottom: 1px solid var(--rule); }
+.stage .idx {
+  font-family: var(--mono); font-size: var(--step--1); font-weight: 600;
+  color: var(--accent); font-variant-numeric: tabular-nums; padding-top: 0.28rem;
+}
+.stage h3 { font-family: var(--mono); font-size: var(--step-0); font-weight: 600; }
+.stage p { grid-column: 2; color: var(--ink-2); }
+.stage .out {
+  grid-column: 2; display: flex; gap: 0.4rem; flex-wrap: wrap;
+  align-items: baseline; margin-top: 0.35rem;
+}
+.chip {
+  font-family: var(--mono); font-size: var(--step--2); letter-spacing: 0.04em;
+  padding: 0.16em 0.5em; border: 1px solid var(--rule-strong);
+  color: var(--ink-2); white-space: nowrap;
+}
+.chip.write { border-color: var(--accent); color: var(--accent-ink); background: var(--accent-soft); }
+.chip.money { border-color: var(--amber); color: var(--amber); background: var(--amber-soft); }
+
+/* ---------- terminal panel ---------- */
+.term-cap {
+  font-family: var(--mono); font-size: var(--step--2); color: var(--ink-3);
+  letter-spacing: 0.1em; text-transform: uppercase; margin-bottom: 0.5rem;
+}
+.term {
+  background: var(--term-bg); color: var(--term-ink);
+  font-family: var(--mono); font-size: var(--step--1); line-height: 1.75;
+  padding: 1.15rem 1.25rem; overflow-x: auto; border-radius: 2px;
+}
+.term pre { margin: 0; white-space: pre; }
+.term .t { color: var(--term-dim); }
+.term .ok { color: var(--term-accent); }
+.term .warn { color: var(--term-warn); }
+
+/* ---------- tables ---------- */
+.scroll { overflow-x: auto; }
+table {
+  border-collapse: collapse; width: 100%; font-family: var(--mono);
+  font-size: var(--step--1); font-variant-numeric: tabular-nums;
+}
+th, td {
+  text-align: left; padding: 0.55rem 0.9rem 0.55rem 0;
+  border-bottom: 1px solid var(--rule); white-space: nowrap;
+}
+th {
+  font-size: var(--step--2); letter-spacing: 0.12em; text-transform: uppercase;
+  color: var(--ink-3); font-weight: 500; border-bottom: 1px solid var(--rule-strong);
+}
+td.free { color: var(--accent-ink); }
+td.why { font-family: var(--serif); color: var(--ink-2); white-space: normal; min-width: 22ch; }
+
+/* ---------- the five layer rules ---------- */
+.rules { display: grid; gap: 0; }
+.rule-row {
+  display: grid; gap: 0.25rem 1.1rem; grid-template-columns: 9rem minmax(0, 1fr);
+  padding: 0.95rem 0; border-top: 1px solid var(--rule);
+}
+.rule-row:last-child { border-bottom: 1px solid var(--rule); }
+.rule-row .where {
+  font-family: var(--mono); font-size: var(--step--1); color: var(--accent-ink);
+  font-weight: 500;
+}
+.rule-row p { color: var(--ink-2); }
+@media (max-width: 40rem) { .rule-row { grid-template-columns: minmax(0, 1fr); } }
+
+/* ---------- scar tissue ---------- */
+.scars { display: grid; gap: 0; }
+.scar { border-top: 1px solid var(--rule); padding: 1.15rem 0; display: grid; gap: 0.45rem; }
+.scar:last-child { border-bottom: 1px solid var(--rule); }
+.scar p { color: var(--ink-2); }
+.scar .fix {
+  font-family: var(--mono); font-size: var(--step--1); line-height: 1.6;
+  color: var(--ink-3); padding-left: 0.9rem; border-left: 2px solid var(--accent);
+}
+
+/* ---------- outcomes: a refusal is not a fault ---------- */
+.outcomes { display: grid; gap: 0; }
+.outcome {
+  display: grid; grid-template-columns: 10.5rem minmax(0, 1fr); gap: 0.9rem;
+  align-items: baseline; padding: 0.7rem 0; border-top: 1px solid var(--rule);
+}
+.outcome:last-child { border-bottom: 1px solid var(--rule); }
+.state {
+  font-family: var(--mono); font-size: var(--step--2); letter-spacing: 0.06em;
+  padding: 0.22em 0.55em; justify-self: start; border: 1px solid currentColor;
+}
+.state.refusal { color: var(--amber); background: var(--amber-soft); }
+.state.fault { color: var(--crimson); background: var(--crimson-soft); }
+.state.ok { color: var(--accent-ink); background: var(--accent-soft); }
+.outcome p { color: var(--ink-2); font-size: var(--step--1); font-family: var(--sans); font-weight: 500; line-height: 1.5; }
+@media (max-width: 40rem) { .outcome { grid-template-columns: minmax(0, 1fr); gap: 0.35rem; } }
+
+/* ---------- gaps ---------- */
+.gaps { display: grid; gap: 0.9rem; }
+.gap {
+  border: 1px solid var(--rule); background: var(--surface);
+  padding: 0.95rem 1.1rem; display: grid; gap: 0.35rem;
+}
+.gap h3 { font-family: var(--mono); font-size: var(--step-0); font-weight: 600; }
+.gap p { color: var(--ink-2); font-size: var(--step--1); line-height: 1.6; }
+
+/* ---------- commands ---------- */
+.cmds { display: grid; gap: 0; }
+.cmd {
+  display: grid; grid-template-columns: 13rem minmax(0, 1fr); gap: 0.9rem;
+  padding: 0.6rem 0; border-top: 1px solid var(--rule); align-items: baseline;
+}
+.cmd:last-child { border-bottom: 1px solid var(--rule); }
+.cmd .c { font-family: var(--mono); font-size: var(--step--1); color: var(--ink); font-weight: 500; }
+.cmd .d { color: var(--ink-2); font-size: var(--step--1); font-family: var(--sans); font-weight: 500; }
+@media (max-width: 40rem) { .cmd { grid-template-columns: minmax(0, 1fr); gap: 0.15rem; } }
+
+footer {
+  margin-top: 4rem; padding-top: 1.5rem; border-top: 2px solid var(--ink);
+  font-family: var(--mono); font-size: var(--step--2); color: var(--ink-3);
+  letter-spacing: 0.06em; display: flex; justify-content: space-between;
+  gap: 1rem; flex-wrap: wrap; text-transform: uppercase;
+}
+</style>
+
+<div class="page">
+
+  <header class="masthead">
+    <div class="masthead-grid">
+      <div>
+        <div class="eyebrow">
+          <span>Daily audio briefing</span><span>Python 3.11+</span><span>Prefect · OpenRouter · ElevenLabs</span>
+        </div>
+        <h1>HyperFeed</h1>
+        <p class="standfirst">Every morning it finds the day's stories, reports each one from its own source, writes them into a single spoken briefing, narrates it, and publishes an episode to a podcast feed.</p>
+      </div>
+
+      <div class="receipt">
+        <h2><span>Sample run · 23 Aug 2026</span><span>run54</span></h2>
+        <dl>
+          <dt>candidates</dt><dd>2,054</dd>
+          <dt>ranked</dt><dd>25</dd>
+          <dt>picked</dt><dd>9</dd>
+          <dt>reported</dt><dd>6 <span class="quiet">(3 dropped)</span></dd>
+          <dt>written</dt><dd>4 <span class="quiet">(2 dropped)</span></dd>
+          <dt>episode</dt><dd>1,547 words · ~12.3 min</dd>
+          <dt>model spend</dt><dd>$0.00</dd>
+        </dl>
+        <dl class="cut">
+          <dt>title</dt>
+          <dd class="title">AI Glasses, Slop, Speed, and Scrutiny</dd>
+        </dl>
+      </div>
+    </div>
+  </header>
+
+  <section class="railed">
+    <div class="rail"><div class="sec">§ 01</div><div class="note">the product</div></div>
+    <div class="col">
+      <h2>One episode per niche, per morning</h2>
+      <p class="lede">A subscriber chose a subject, so each niche is its own run, its own episode and its own feed — never two halves of one briefing.</p>
+      <p>The interface is <strong>RSS</strong>, deliberately, over a private API. Apple Podcasts, Overcast and every other client can read it, which means the companion app never becomes the only way to listen and shipping it was never a prerequisite for the pipeline being useful. Each <code>&lt;item&gt;</code> carries the run id, so a client that wants the running order or the source links can read that run's artifacts and show them under the player.</p>
+      <p>Publication is a <em>fact recorded on the run</em>, not an assumption. The feed once advertised twelve episodes while the bucket held two — ten permanent 404s in every client that had subscribed — because "does the audio exist" was answered by looking at the wrong disk. A run is only listed once its bytes are somewhere a listener can reach.</p>
+    </div>
+  </section>
+
+  <section class="railed">
+    <div class="rail">
+      <div class="sec">§ 02</div>
+      <div class="note">six stages</div>
+      <div class="note">one artifact each</div>
+    </div>
+    <div class="col">
+      <h2>The run</h2>
+      <p class="lede">Artifacts are immutable and the run directory is the unit — there is no <code>latest.json</code>. Every stage takes a <code>Run</code>, reads what it needs, and writes exactly one thing.</p>
+
+      <ol class="stages">
+        <li class="stage">
+          <div class="idx">01</div>
+          <h3>find</h3>
+          <p>Gathers candidates from allowlisted feeds plus a newsletter used purely for discovery. Hacker News is fetched for ranking signal only — an HN match boosts a score, an HN link is never scraped. A feed entry with no parseable date is kept but marked ineligible: <em>no date</em> must never be read as <em>fresh</em>.</p>
+          <div class="out"><span class="chip write">candidates.json</span><span class="chip">2,054 candidates</span></div>
+        </li>
+        <li class="stage">
+          <div class="idx">02</div>
+          <h3>pick</h3>
+          <p>Age is a hard gate applied <em>before</em> ranking, never one input to a score — a "daily briefing" was once built from seven-month-old conference coverage. What survives is scored in batches of 20, because a single call asked to score 40 returned exactly 32 and reported success.</p>
+          <div class="out"><span class="chip write">stories.json</span><span class="chip">25 ranked → 9 picked</span></div>
+        </li>
+        <li class="stage">
+          <div class="idx">03</div>
+          <h3>report</h3>
+          <p>One call per story against that story's article alone, extracting reporting notes rather than a spec sheet: what happened, why it matters, the numbers, a verbatim quote, the catch. Null is a correct answer for any slot. Fanned out across threads — the only real parallelism in the run.</p>
+          <div class="out"><span class="chip write">reports.json</span><span class="chip">6 reported · 3 dropped</span></div>
+        </li>
+        <li class="stage">
+          <div class="idx">04</div>
+          <h3>segment</h3>
+          <p>The writer. <strong>The story is the unit</strong> — one call per story against its own notes, one more for the opening and closing. Asked for five stories at once, the model spent 82%, then 87%, then 91% of its output on story one. A story that never sees its neighbours cannot repeat them.</p>
+          <div class="out"><span class="chip write">segment.json</span><span class="chip">4 stories · 1,547 words · 31 passages</span></div>
+        </li>
+        <li class="stage">
+          <div class="idx">05</div>
+          <h3>narrate</h3>
+          <p>Passages are packed into as few readings as the 4,500-character limit allows, because every request boundary is a place the voice starts cold. Takes are decoded to raw audio and re-encoded once — concatenating MP3 bytes yields a file that plays its first take and stops. Cached on a hash of the exact input.</p>
+          <div class="out"><span class="chip write">narration.json</span><span class="chip write">narration.mp3</span><span class="chip money">spends credit</span></div>
+        </li>
+        <li class="stage">
+          <div class="idx">06</div>
+          <h3>publish</h3>
+          <p>Copies the episode to object storage, then records <code>published</code> on the run. The feed lists nothing without that marker, so it can still be wrong about the world but can no longer be wrong about its own uploads.</p>
+          <div class="out"><span class="chip write">published.json</span><span class="chip">→ /tech.xml</span></div>
+        </li>
+      </ol>
+
+      <div>
+        <div class="term-cap">run43 · the model fallback firing in production</div>
+        <div class="term"><pre><span class="t">21:33:24</span> → segment-story1: nemotron-3-ultra:free effort=medium
+<span class="t">21:35:28</span> <span class="warn">✗ failed after 123.6s: EmptyResponse</span>
+<span class="t">21:37:38</span> <span class="warn">✗ failed after 128.4s: EmptyResponse</span>
+<span class="t">21:37:38</span> <span class="warn">nemotron answered nothing after 2 attempts;</span>
+         <span class="warn">falling back to dots-3-note-preview:free</span>
+<span class="t">21:38:14</span> <span class="ok">← 35.1s, 1,327 in / 5,651 out, finish=stop</span>
+<span class="t">21:39:46</span> <span class="ok">segment: 3 stories, 653 words, ~5.2 min</span></pre></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="railed">
+    <div class="rail">
+      <div class="sec">§ 03</div>
+      <div class="note">enforced by</div>
+      <div class="note">test_architecture</div>
+    </div>
+    <div class="col">
+      <h2>Five layer rules</h2>
+      <p class="lede">Each rule has a directory, so the boundary is visible in the tree and not only in prose. Nine tests walk the syntax tree to enforce them — a rule that matters belongs in the test, not the documentation.</p>
+
+      <div class="rules">
+        <div class="rule-row">
+          <div class="where">providers/</div>
+          <p>Only <code>llm.py</code> imports a model SDK, and only <code>tts.py</code> the narration one. Stages pass a <em>purpose</em> string, never a model name, so swapping a model touches one file.</p>
+        </div>
+        <div class="rule-row">
+          <div class="where">storage/runs.py</div>
+          <p>The only module that touches the filesystem for artifacts. No stage constructs a path or knows a filename.</p>
+        </div>
+        <div class="rule-row">
+          <div class="where">storage/sources.py</div>
+          <p>The only module that decides whether a URL may be fetched. Two gates: an arithmetic floor no model is consulted for, and a reputation verdict a model makes once per domain, cached with its reason and date.</p>
+        </div>
+        <div class="rule-row">
+          <div class="where">stages/</div>
+          <p>Stages never import each other. The single exception lives under <code>legacy/</code> and is a retry loop, not a pipeline edge.</p>
+        </div>
+        <div class="rule-row">
+          <div class="where">flows/</div>
+          <p>The orchestrator imports the domain; the domain never imports the orchestrator. Prefect lives here and nothing under <code>stages/</code> or <code>checks/</code> may import it — which keeps the whole suite runnable with no server, and is the only reason adopting an orchestration framework was safe.</p>
+        </div>
+      </div>
+
+      <p>The predecessor to this build violated the first four and reached <strong>10,775 lines</strong> doing considerably less: no feed, no episode server, no uploader, no apps, and one story per run.</p>
+    </div>
+  </section>
+
+  <section class="railed">
+    <div class="rail">
+      <div class="sec">§ 04</div>
+      <div class="note">per purpose,</div>
+      <div class="note">never per call site</div>
+    </div>
+    <div class="col">
+      <h2>Model routing</h2>
+      <p class="lede">Every purpose runs on a free endpoint. A test fails the build if one is ever re-pointed at a paid slug — a paid call from an unfunded account fails 402 before the model runs.</p>
+
+      <div class="scroll">
+        <table>
+          <thead><tr><th>purpose</th><th>model</th><th>effort</th><th>why that effort</th></tr></thead>
+          <tbody>
+            <tr><td>rank</td><td class="free">nemotron-3-ultra:free</td><td>low</td><td class="why">keeps its reasoning — removing it reordered the ranking</td></tr>
+            <tr><td>report</td><td class="free">nemotron-3-ultra:free</td><td>high</td><td class="why">extraction is the whole of the grounding</td></tr>
+            <tr><td>segment</td><td class="free">nemotron-3-ultra:free</td><td>medium</td><td class="why">the writer; falls back to a different family</td></tr>
+            <tr><td>check</td><td class="free">dots-3-note-preview:free</td><td>medium</td><td class="why">high spent 32k tokens on one judgment and truncated</td></tr>
+            <tr><td>vet</td><td class="free">dots-3-note-preview:free</td><td>low</td><td class="why">temperature 0 — a verdict stands for 180 days</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p>The constraint that used to be money is now the <strong>daily request cap</strong>. Narration is ~97% of marginal cost at roughly one credit per character; everything upstream is free, which is why a dry run — the whole pipeline stopping at the finished script — costs nothing and is the normal way to work on the writing.</p>
+
+      <p>Free endpoints fail in ways a status code never shows: an HTTP 200 with a null body and billed output tokens, or 1.4 million characters of whitespace under a <code>finish_reason</code> of "length". Both are detected where the response is read and raised as their own retryable types, so a transport fault is never logged as the model writing badly.</p>
+    </div>
+  </section>
+
+  <section class="railed">
+    <div class="rail">
+      <div class="sec">§ 05</div>
+      <div class="note">a refusal is</div>
+      <div class="note">not a fault</div>
+    </div>
+    <div class="col">
+      <h2>How a run ends</h2>
+      <p class="lede">No fresh story, a script that fails its gates, a run with no audio — all real outcomes, and all red. What was missing was <em>which</em>, at a glance, without opening the run.</p>
+
+      <div class="outcomes">
+        <div class="outcome"><span class="state ok">Completed</span><p>An episode exists and the feed can reach it.</p></div>
+        <div class="outcome"><span class="state refusal">ThinNewsDay</span><p>Too few stories cleared the bar. The pipeline worked and declined to publish — it will happen again next week and there is nothing to fix.</p></div>
+        <div class="outcome"><span class="state refusal">NothingFresh</span><p>Stories exist, but none inside the age window, or all of them seen already.</p></div>
+        <div class="outcome"><span class="state refusal">Undraftable</span><p>The writer could not produce a briefing that passed the gates.</p></div>
+        <div class="outcome"><span class="state fault">Failed</span><p>A missing name, a broken feed URL, an endpoint returning nonsense. Somebody has to go and look.</p></div>
+      </div>
+
+      <p>A <em>dropped story</em> sits below all of these: one paywalled article, one publisher a model declined to vouch for, or one story no model will write must cost that story and not the morning. Dropped stories leave the running order entirely, because coverage asks whether every story <em>given</em> was covered — and would otherwise fail the briefing for the drop that just saved it.</p>
+    </div>
+  </section>
+
+  <section class="railed">
+    <div class="rail">
+      <div class="sec">§ 06</div>
+      <div class="note">every entry</div>
+      <div class="note">actually shipped</div>
+    </div>
+    <div class="col">
+      <h2>Scar tissue</h2>
+      <p class="lede">The project keeps a file of bugs that reached production, each written as the concrete failure rather than a general principle. It is the densest documentation here, and these are the entries that changed the architecture.</p>
+
+      <div class="scars">
+        <div class="scar">
+          <h3>Word count is a ceiling, never a target</h3>
+          <p>A target of 112 words against roughly 70 words of facts made the model pad — first restating, then inventing "without extra fees", a pricing claim absent from the source.</p>
+          <p class="fix">The writer is never shown a length to reach for. Duration is measured, not requested.</p>
+        </div>
+        <div class="scar">
+          <h3>A nested string caps at 256 characters — and a nested array at 32</h3>
+          <p>A spoken span asked for as one string came back cut at exactly 256 characters across a dozen generations, then closed the JSON correctly: <code>finish_reason</code> read "stop" at 632 tokens against a 65,536 ceiling. Verification passed it 13 out of 13 — an unfinished sentence asserts nothing false, it just stops.</p>
+          <p class="fix">Ask for an array of sentences wherever a span is spoken. Batch anything that asks for a long list.</p>
+        </div>
+        <div class="scar">
+          <h3>The SDK retries underneath you, and the timeouts multiply</h3>
+          <p>A call logged 446 seconds under a 300-second timeout: the client defaults to two retries of its own, and its attempts sat <em>inside</em> this project's loop. One call became up to fifteen HTTP attempts, and a single story burned forty minutes.</p>
+          <p class="fix">The SDK gets max_retries=0. One module owns backoff, the capacity switch and the fallback.</p>
+        </div>
+        <div class="scar">
+          <h3>A stuck writer looks like four different defects</h3>
+          <p>Three items opened with one identical sentence. Five attempts died on four <em>different</em> gates, because every gate saw the repetition and described it as something else — a wrong label, a dominant story, an uncovered one — and each retry went off fixing the name it was given.</p>
+          <p class="fix">When attempts fail on a different gate each time, suspect one cause upstream of all of them, and give that cause its own gate ahead of the ones that mislabel it.</p>
+        </div>
+        <div class="scar">
+          <h3>A statistic is not a proxy for taste, and the writer will game it</h3>
+          <p>A minimum sentence-length variance produced "The public set only." — a four-word fragment appended to a script that did not need it, carrying no fact the previous sentence lacked, moving the spread just past the threshold. The gate commissioned the sentence it existed to prevent.</p>
+          <p class="fix">Rhythm statistics and banned-phrase regexes are gone. A model from a different family reads the script and quotes what sounds wrong. When a gate fires constantly, look at what the prompt asked for before adjusting the gate.</p>
+        </div>
+        <div class="scar">
+          <h3>A gate that judges only the first address is not a gate</h3>
+          <p>The fetch gate vetted the URL handed to it, then the HTTP client followed redirects on its own — so an allowlisted page answering 302 could send the fetch anywhere, cloud metadata included. The floor also read a hostname as safe for <em>containing a dot</em>, which a name built to resolve to a link-local address satisfies by design.</p>
+          <p class="fix">Redirects are followed by hand and re-gated at every hop; names are resolved, and every address they answer with goes through the same arithmetic.</p>
+        </div>
+      </div>
+
+      <p>Two rules run through most of these. <strong>Deterministic checks run in Python, never through a model</strong> — quote matching is a substring search, anchor arithmetic is division — because those are the only checks immune to shared model priors. And <strong>a taste check fails open; a correctness check does not</strong>: a slightly clunky script that ships beats a clean one that does not exist, but a factually wrong script must never ship.</p>
+    </div>
+  </section>
+
+  <section class="railed">
+    <div class="rail">
+      <div class="sec">§ 07</div>
+      <div class="note">what is not</div>
+      <div class="note">true yet</div>
+    </div>
+    <div class="col">
+      <h2>Known gaps</h2>
+      <p class="lede">Recorded here for the same reason they are recorded on the artifact itself: an episode should carry its own provenance.</p>
+
+      <div class="gaps">
+        <div class="gap">
+          <h3>claims_verified: false</h3>
+          <p>Entailment checking was removed by decision, and the cost is known. Over 250 claims it had refused 11 — among them two quotes fabricated and attributed to named people. Nothing now stands between a plausible sentence and the audio except the report extraction and the segment's own gates. Every run says so in its logs.</p>
+        </div>
+        <div class="gap">
+          <h3>stages/segment.py — 1,255 lines</h3>
+          <p>Over the project's own 800-line ceiling. Most of it is prompt text; lifting the prompts into their own module would bring the logic under 400.</p>
+        </div>
+        <div class="gap">
+          <h3>The pitfalls file is over budget</h3>
+          <p>84 entries against a stated ~45. The rule is to delete what has been engineered away — a gate now enforces it, a test now catches it — and never to delete a live failure to hit a number.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="railed">
+    <div class="rail">
+      <div class="sec">§ 08</div>
+      <div class="note">nothing needs the</div>
+      <div class="note">venv activated</div>
+    </div>
+    <div class="col">
+      <h2>Operating it</h2>
+
+      <div class="cmds">
+        <div class="cmd"><span class="c">make install</span><span class="d">virtualenv, pinned dependencies, and a .env to fill in</span></div>
+        <div class="cmd"><span class="c">make run</span><span class="d">the dashboard at 127.0.0.1:4200 — leave it running</span></div>
+        <div class="cmd"><span class="c">make dry</span><span class="d">the whole pipeline, stopping at the finished script. Spends nothing</span></div>
+        <div class="cmd"><span class="c">make briefing</span><span class="d">the same run with narration. The only command that spends money</span></div>
+        <div class="cmd"><span class="c">make serve</span><span class="d">episodes over HTTP, byte ranges included, so a client can scrub</span></div>
+        <div class="cmd"><span class="c">make listen</span><span class="d">open the newest episode in a browser</span></div>
+        <div class="cmd"><span class="c">make selftest</span><span class="d">the pipeline against committed fixtures, zero API calls</span></div>
+        <div class="cmd"><span class="c">make status · stop</span><span class="d">what is running, and how to stop what you forgot</span></div>
+      </div>
+
+      <p>Two iPhone apps live in <code>ios/</code> and share nothing but the phone. <strong>HyperFeed</strong> reads one URL — <code>/{niche}.xml</code> — and then only the enclosure the feed itself supplies, which is what keeps RSS honest as the interface. <strong>HyperFeedDev</strong> watches the pipeline through Prefect's own API. Building them cost the pipeline no endpoint of its own, but it did expose that the feed was never actually served and that the episode server refused byte ranges — so the named interface was one no client could subscribe to or scrub.</p>
+    </div>
+  </section>
+
+  <section class="railed">
+    <div class="rail"><div class="sec">§ 09</div><div class="note">the shape</div></div>
+    <div class="col">
+      <h2>By the numbers</h2>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>surface</th><th>size</th><th>note</th></tr></thead>
+          <tbody>
+            <tr><td>Python source</td><td>10,428 lines</td><td class="why">38 modules across seven packages</td></tr>
+            <tr><td>tests</td><td>5,021 lines</td><td class="why">27 files, 396 passing</td></tr>
+            <tr><td>Swift</td><td>33 files</td><td class="why">two apps — a listener and a dev tool</td></tr>
+            <tr><td>stories per episode</td><td>3 – 9</td><td class="why">a ceiling, never a target</td></tr>
+            <tr><td>words per second</td><td>2.1</td><td class="why">measured across three real narrations</td></tr>
+            <tr><td>verdict lifetime</td><td>180 days</td><td class="why">"never re-asked" makes a mistake permanent</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    <span>HyperFeed · daily briefing pipeline</span>
+    <span>figures from run54 · 23 Aug 2026</span>
+  </footer>
+
+</div>

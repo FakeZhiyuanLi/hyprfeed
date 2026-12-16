@@ -1,204 +1,323 @@
 # HyperFeed
 
-Turns one fresh AI news story per day into a short vertical video: finds the story,
-extracts reporting notes from the source article, writes a script, verifies every
-claim in it, narrates it, and renders a 1080×1920 MP4.
+A daily audio news briefing. Every morning it finds the day's stories for a
+niche, extracts reporting notes from each source article, writes them into one
+spoken ~15-minute briefing, narrates it, and publishes the episode to a
+podcast feed.
 
-About 5,600 lines of Python and 360 lines of JSX. `CLAUDE.md` holds the rules and the
-accumulated pitfalls; this file describes what the code does.
+One episode per niche per morning. `tech` is the only niche today; adding a
+second is data, not code.
+
+---
 
 ## Requirements
 
 - Python 3.11+ (developed on 3.14)
-- Node 21+ and `npx`, for the Remotion renderer
-- `ffmpeg` and `ffprobe` on `PATH`, for render verification
-- API keys for Fireworks (all LLM calls) and ElevenLabs (narration)
+- An OpenRouter API key — every model call runs on a **free** endpoint
+- An ElevenLabs API key and voice id — narration is the only real cost
+
+No Node, no ffmpeg. The video renderer this used to carry is gone.
 
 ```sh
-python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-cd renderer && npm install && cd ..
-cp .env.example .env      # then fill in the keys
+make install              # .venv, pinned dependencies, and a .env to fill in
 ```
 
-`ELEVENLABS_VOICE_ID` is resolved once by name:
+`make` on its own lists every command. Nothing below needs the virtualenv
+activated — each target calls `.venv/bin/python` itself.
 
-```sh
-python -m stages.narrate --resolve-voice     # prints the id to paste into .env
-```
+---
 
 ## Running it
 
+Start the dashboard and leave it running; every command below reports into it:
+
 ```sh
-python run.py                    # every stage in order, on a new run
-python run.py --stage report     # one stage
-python run.py --resume           # continue the most recent run
-python run.py --run-id run7 --stage draft
-python run.py --render           # render video.mp4 into the run directory
+make run                  # http://127.0.0.1:4200
 ```
 
-Other flags:
+Then trigger a briefing by hand:
 
-| flag | what it does |
-| --- | --- |
-| `--costs` | spend per purpose per run, so the model split is visible without arithmetic |
-| `--selftest` | runs draft + check + both pure checkers against committed fixtures with every model call replayed from recordings. Zero API calls, under a second |
-| `--update-props` | writes `renderer/props.json` from the most recent narrated run |
-| `--force-tts` | bypasses the narration cache (narration is ~97% of marginal cost, so this spends real money) |
-| `--verbose` | debug logging |
+```sh
+make briefing
+```
+
+Start with a dry run — it does everything except spend ElevenLabs credit, and
+leaves the finished script in `runs/<run>/segment.json` to read before you pay
+to hear it:
+
+```sh
+make dry
+```
+
+Every model call upstream of narration is on a free endpoint, so a dry run
+costs nothing. `make briefing` is the only command here that spends money.
+
+```sh
+make briefing NICHE=tech
+make all-niches           # one episode per registered niche
+```
+
+`make briefing` wraps the flow in `caffeinate` on macOS: a run takes minutes,
+and a laptop that sleeps mid-flight kills it.
+
+There is no "Run" button in the dashboard yet — that needs a deployment and a
+worker, which is deliberately not set up. The dashboard shows runs; the
+terminal starts them.
+
+### Listening
+
+The episode is an MP3 in the run directory. To play one in a browser, serve
+it — a Prefect artifact linking `file://` renders but will not open, because
+browsers refuse to follow file:// from an http page:
+
+```sh
+make serve                # http://127.0.0.1:8321, leave it running
+make listen               # opens the newest episode
+```
+
+Both servers run in the foreground, so ctrl-c stops them. `make stop` is for
+the ones you started in a background shell and forgot — a stray episode
+server holds port 8321 and the next `make serve` fails on it:
+
+```sh
+make status               # what is running
+make stop                 # stop the dashboard and the episode server
+```
+
+The URL shape is the one `publish/feed.py` promises podcast clients,
+`{base}/{niche}/{run_id}.mp3`, so hosting later changes the base and nothing
+else.
+
+### Without the orchestrator
+
+`run.py` drives the same stages with no Prefect involved — useful for
+debugging one step:
+
+```sh
+.venv/bin/python run.py                            # the full pipeline
+.venv/bin/python run.py --stage report --run-id run3
+make resume                                        # continue the latest run
+make costs                                         # spend per purpose per run
+make feed                                          # podcast RSS to stdout
+make selftest                                      # fixtures, zero API calls
+```
+
+### Monitoring
+
+Runs execute locally and print; nothing above needs a server. For the Prefect
+dashboard:
+
+```sh
+make run                                # http://127.0.0.1:4200
+```
+
+Each flow run carries two artifacts naming what it produced: `run-outputs`
+(every file, with sizes, and a link to the audio) and `model-calls` (every
+model call, with tokens and cost). The flow run is renamed to `<niche>-<run>`
+so the dashboard entry and the run directory read the same.
+
+`make deploy` registers a `morning-briefing/dev` deployment and waits for
+triggers. That is what lets the API — and so the phone tool — start a run;
+it blocks, like the dashboard does. A **schedule** is still not set up: the
+deployment runs what you ask for, not what the morning asks for.
+
+### From a phone
+
+`make devtool` builds and launches the pipeline dev tool in the simulator: run
+history, per-stage progress live, logs, artifacts, and playback of the
+finished episode. It starts runs through the deployment above and reads
+everything else from Prefect's own API, so nothing here exposes a new
+endpoint to serve it.
+
+`make app` builds **HyperFeed** itself — today's digest, the running order
+with a link per story, and the audio, with lock-screen controls. It reads the
+podcast feed and nothing else, so it needs only `make serve`. Details and the
+physical-device caveat: `ios/README.md`.
+
+---
 
 ## The pipeline
 
-Each stage reads and writes artifacts in `runs/run1/`, `runs/run2/`, ... — numbered
-in creation order and sorted numerically, so `run10` follows `run9`. Artifacts are
-immutable — writing one twice raises.
-
-| stage | reads | writes | what it does |
-| --- | --- | --- | --- |
-| `find` | — | `candidates` | parses the allowlisted RSS feeds; fetches Hacker News as a ranking signal only, never as a source |
-| `pick` | `candidates` | `story` | age gate, then ledger gate, then one ranking call over all survivors |
-| `report` | `story` | `report` | fetches the article, extracts six reporting slots, keeps the full source text |
-| `draft` | `report` | `draft` | writes the script from the notes, with deterministic prose gates |
-| `check` | `report`, `draft` | `script` | extracts and verifies every claim; redrafts on refutation |
-| `narrate` | `script` | `narration` + mp3 | one ElevenLabs request for the whole script, with per-word timings |
-| render | `script`, `narration` | `video.mp4` | Remotion, via `run.py --render` |
+`find → pick → report → segment → narrate`. Each stage takes a `Run` and reads
+and writes artifacts under `runs/<run>/`.
 
 ### find
-
-Reads `sources.json` — the allowlist is data, not code. Entries with `feed_url: null`
-are fetch-only (an image CDN, say). Hacker News contributes `signal_score` to feed
-candidates it matches by URL; HN-linked pages are never scraped.
+Pulls the niche's feeds — the feed list comes from `sources.json`, filtered by
+its `niche` field — plus Hacker News for a signal score. Writes `candidates`.
 
 ### pick
-
-Three gates in order, the first two free:
-
-1. **age** — anything older than `MAX_STORY_AGE_HOURS` is dropped before ranking. If
-   nothing survives, the run fails naming the newest candidate and its age.
-2. **covered** — URL matches in `ledger.json` drop; a related title survives flagged
-   `is_update` with the prior run's slots attached.
-3. **rank** — one model call scoring all survivors together.
+Filters by age FIRST (a gate, not a score), drops anything the ledger has
+already covered, then ranks what is left by the niche's own standard for what
+matters. Takes the stories scoring at least `MIN_STORY_SCORE`, up to
+`MAX_STORIES_PER_SEGMENT`. A quiet morning is a short briefing, not a padded
+one: below `MIN_STORIES_PER_SEGMENT` the run fails rather than pad. Writes
+`stories`.
 
 ### report
+Fetches each story's article and extracts reporting notes — lede, so_what,
+ranked numbers, a scale anchor, a verbatim quote, the tension — with null a
+correct answer for any slot the article does not support. One story per model
+call, fanned out concurrently. A story that cannot be fetched is DROPPED, not
+fatal; one paywalled article must not cost the morning its episode. Writes
+`reports`, including what was dropped and why.
 
-Scores every container in the page on paragraph-text length and takes the deepest one
-still holding ~all of it, so extraction does not depend on a site's class names.
-Images come from within the article body, filtered on filename patterns and a 200px
-floor — dimensions absent from the markup are read from the image's own header bytes.
+### segment
+Writes the briefing: an intro, one item per story in a running order it
+chooses, spoken hand-offs between them, and a sign-off. Six gates, each
+rejecting the draft and naming one defect for the retry:
 
-Six slots, each nullable: `lede`, `so_what`, `numbers` (ranked), `scale_anchor`,
-`quote`, `tension`. Null is a correct answer.
+- **coverage** — every story appears exactly once
+- **unspeakable** — no URLs or paths; this is audio, and every character is read aloud
+- **hand-offs** — a transition may only use names and figures already spoken
+- **share** — no single story dominates the briefing
+- **misassignment** — each item's words match the story it claims to be
+- **passthrough** — no item reads its own notes aloud
 
-### draft
-
-Writes copy from the notes rather than editing them, enforced in Python by
-`checks/prose.py`: a sentence sharing 8+ consecutive words with the notes is
-passthrough and rejected, as is uniform pacing. Rejection retries once with the
-offending sentences quoted back, then raises.
-
-### check
-
-Cheapest checks first. `checks/quotes.py` and `checks/numbers.py` are pure functions —
-a quote is a substring search, an anchor is recomputed arithmetic. Framing and
-judgment pass on type. Only factual claims reach a model, batched into one call.
-
-`SUPPORTED` claims are absorbed into the report slots and the sentence stands;
-`REFUTED` claims go on a forbidden list and the script is redrafted, up to
-`MAX_DRAFT_ATTEMPTS`. An erosion floor requires at least half the first attempt's
-beats to survive, plus the lede and one proof beat.
+Writes `segment`.
 
 ### narrate
+One ElevenLabs request for the whole briefing, cached on a hash of the exact
+text so an unchanged script never buys a second take. Word timings come from
+the real alignment, never estimated; duration comes from the real audio.
+Writes `narration` and `narration.mp3` into the run directory.
 
-One request for the whole script against the with-timestamps endpoint, so prosody is
-preserved and the character alignment gives exact per-word timings. Cached on a
-SHA-256 of text, voice, model and settings.
+### The per-story path
+`draft` and `check` write and verify a single story's script. They are no
+longer pipeline stages — the segment writes all the stories at once — but both
+are live: `bench.py` iterates on writing with them, and `check` is what will
+verify the segment's claims.
 
-### render
+---
 
-`renderer/` holds one Remotion composition. Duration is derived from the narration's
-measured length, never from an estimate.
+## The podcast feed
 
-**One treatment per beat kind**, selected by `beats[].kind` rather than by whether a
-photo exists — journalism sources carry one decorative hero image, so a photo-first
-design starved. All six work with zero images, which is the common case:
+`publish/serve.py` serves it at `/{niche}.xml`, and the episode audio at the
+`/{niche}/{run}.mp3` the feed's `<enclosure>` promises — with byte ranges, so
+a client can scrub without downloading the whole episode first.
 
-| kind | treatment |
-| --- | --- |
-| `hook` | caption-dominant, largest type in the video |
-| `proof` | number card: the figure counting up, unit resolving beneath |
-| `funnel` | two bars, larger first, animated so the drop is what the eye follows |
-| `quote` | pull-quote card with speaker and compressed role; never over a photo |
-| `catch` | the caveat struck through, the consequence beneath it |
-| `closer` | the hook's composition, resolved |
+`publish/feed.py` builds one RSS feed per niche. RSS is the interface deliberately: an
+iPhone app can read it, and so can Apple Podcasts and every other client — so
+the app never becomes the only way to listen, and shipping it is not a
+prerequisite for the pipeline being useful.
 
-The visual state changes at least every 3 seconds, including within a long beat.
-Subtitles are word-by-word from the alignment. All text sits inside a safe box — 10% at
-the sides, 8% top, 20% bottom — because platform UI covers the frame edges. A caption
-that cannot fit two lines at the minimum size fails the render rather than shipping
-clipped.
+Each `<item>`'s guid is the run id, so a client that wants the running order,
+the source URLs or the verified claims can fetch that run's artifacts and show
+them under the player.
 
-`run.py --render` refuses a script that failed checking or has no audio, then verifies
-the output: mean volume must not be ~-91 dB (silence), video duration must be within
-one second of the audio, and the first line's subtitle must sit at its `start_seconds`.
+Set `PODCAST_AUDIO_BASE_URL` and `PODCAST_FEED_BASE_URL`; episodes are
+addressed as `{audio_base}/{niche}/{run_id}.mp3`.
+
+---
 
 ## Layout
 
 ```
-run.py          CLI entry point and stage registry
-config.py       every constant
-runs.py         run directories and ALL filesystem access
-llm.py          all text-model calls (the only module importing the OpenAI SDK)
-tts.py          all narration calls (the only module importing the ElevenLabs SDK)
-render.py       renderer props and the Remotion CLI
-sources.py      the fetch allowlist
-ledger.py       record of covered stories
-bench.py        regenerate drafts over existing reports and read them side by side
-stages/         find, pick, report, draft, check, narrate
-checks/         claims, quotes, numbers, prose, sentences — pure where possible
-renderer/       one Remotion composition
-tests/          139 tests, including tests/test_architecture.py
+run.py            CLI: stages, selftest, costs, feed  <- start here
+bench.py          iterate on the writing over existing reports
+flows/daily.py    Prefect: morning_briefing(niche) · every_niche()
+
+config.py         every constant
+niches.py         the niche registry
+
+providers/        the SDK boundary — nothing else may import a vendor SDK
+  llm.py            all model calls
+  tts.py            narration
+storage/          everything that touches the filesystem
+  runs.py           run directories and all artifact IO
+  sources.py        what may be fetched: a safety floor, then a
+                    per-domain reputation verdict from a model
+  ledger.py         what has already been covered
+publish/
+  feed.py           podcast RSS
+  serve.py          the feed AND the episode audio over HTTP, loopback only
+
+stages/           find · pick · report · segment · narrate
+  legacy/           draft · check — per-story, kept for bench.py
+checks/           prose · entities · claims · quotes · numbers · sentences · style
+
+ios/              two iPhone apps, simulator only. See ios/README.md.
+  HyperFeed/        the listening app — reads the podcast feed, nothing else
+  HyperFeedDev/     the dev tool — reads Prefect's REST API
 ```
 
-Four layer rules — one module per SDK, all filesystem access in `runs.py`, one
-allowlist, no cross-stage imports except `check` → `draft` — are enforced by
-`tests/test_architecture.py`, which AST-walks the source and fails with file and line.
+---
 
 ## Models
 
-Four purposes, three model families, chosen so the checker shares priors with neither
-the writer nor the extractor. `llm.py` takes a purpose, never a model name, and
-`config.MODELS` maps it:
+Every call goes through OpenRouter on a **free** endpoint.
+`tests/test_free_tier.py` fails if a purpose is ever re-pointed at a paid slug.
 
-| purpose | model | why |
-| --- | --- | --- |
-| `rank` | Kimi K2.6 | trivial task, lowest time-to-first-token |
-| `report` | DeepSeek V4 Pro | 1M context, cached-input discount, judgment |
-| `draft` | Kimi K2.6 | prose quality; reasoning off, which measured identical at 1/27th the cost |
-| `check` | GLM 5.2 | a third family, so it does not share the priors that produced a bad claim |
+| purpose | model |
+| --- | --- |
+| `rank` · `report` · `draft` · `segment` | Dots3-Note Preview |
+| `check` | Nemotron 3 Ultra |
 
-The endpoint is OpenAI-compatible, so pointing `config.BASE_URL` at a self-hosted vLLM
-or SGLang deployment needs no code change.
+`check` judges the writer's output and re-queries the source, so it must share
+priors with neither — a free NVIDIA endpoint exists for the writer and is
+deliberately not used.
 
-## Iterating on the writing
+Two things about free endpoints, both learned the hard way: their advertised
+capabilities can be wrong in **both** directions (Nemotron Ultra lists no
+`response_format` and enforces a strict schema anyway), and they report
+failures in the **body**, not the status — an empty message, or thousands of
+characters of whitespace, arriving as HTTP 200. `providers/llm.py` detects and retries
+both. They are also rate limited per **day**, so a 429 is a spent quota no
+backoff clears.
 
-```sh
-python bench.py --variants 3 --bench 5
-python bench.py --run-ids run3 run5 --draft-model accounts/fireworks/models/kimi-k3
-```
+Stages pass a purpose string to `llm.json_call`, never a model name.
 
-Regenerates drafts over existing reports — `find`, `pick`, `report`, `narrate` and
-render do not run. Prints each script with its sentence lengths, which report slots it
-used, and the pairwise word overlap between variants; above ~90% the prompt is
-over-constrained. Importing the narration SDK during a bench raises.
+---
 
-Output goes to `data/bench/bench1.md`, `bench2.md`, ... and stdout. Total spend is
-asserted under `BENCH_MAX_SPEND_USD`.
+## Layer rules
+
+Five rules, enforced by `tests/test_architecture.py`, which AST-walks the
+source and fails naming the file and line:
+
+1. Only `providers/llm.py` imports a model SDK (and `providers/tts.py` the
+   narration one) — which is why `providers/` is a directory: the rule is
+   visible in the tree, not only in a document
+2. Only `storage/runs.py` touches the filesystem
+3. Only `storage/sources.py` decides whether a URL may be fetched
+4. Stages never import each other (one exception: `check` → `draft`)
+5. The orchestrator imports the domain; the domain never imports the
+   orchestrator — nothing under `stages/` or `checks/` may import Prefect
+
+Artifacts are immutable: `run.write` raises if one already exists.
+
+---
 
 ## Testing
 
 ```sh
-python -m pytest tests/ -q          # 139 tests, no network
-python -m pytest tests/ -m live     # hits the API: schema enforcement per model
-python -m pytest tests/ -m slow     # renders frames through Remotion; ~2min
-python run.py --selftest            # full draft + check on fixtures, zero API calls
-python -m checks.prose              # every module runs standalone
+make test                              # 220 tests, no network
+make selftest                          # the pipeline on fixtures, zero API calls
+.venv/bin/python -m pytest -m live     # real API calls; costs money
 ```
+
+Every module has a `__main__` block that exercises it standalone. Modules
+inside a package run with `-m`, because a file run directly does not put the
+project root on `sys.path`:
+
+```sh
+.venv/bin/python config.py                 # root modules run either way
+.venv/bin/python -m storage.runs
+.venv/bin/python -m providers.llm
+.venv/bin/python -m publish.feed
+.venv/bin/python -m checks.entities
+.venv/bin/python -m stages.segment
+```
+
+---
+
+## Status
+
+Honest about what has and has not run:
+
+- The test suite and `--selftest` pass, but both replay fixtures.
+- `pick` and `report` became multi-story in the podcast refactor, and the full
+  path has **not** completed a live end-to-end run. Use `--no-narrate` first.
+- Nothing verifies the segment's claims: the `verify` stage was removed. The
+  per-story machinery
+  exists; nothing calls it from `segment`. Until it does, a briefing's factual
+  verification is the report extraction only.
+- No scheduled Prefect deployment yet.

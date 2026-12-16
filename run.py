@@ -9,23 +9,29 @@ import logging
 import sys
 
 import config
-import runs
-import stages.check
-import stages.draft
+import niches
+from storage import runs
+import stages.legacy.check
+import stages.legacy.draft
 import stages.find
 import stages.narrate
 import stages.pick
 import stages.report
+import stages.segment
 
 log = logging.getLogger("run")
 
 # name -> callable(run). One line per stage; dict order is pipeline order.
+# The briefing: many stories in, one episode out. `draft` and `check` are the
+# per-STORY writer and verifier; they are no longer pipeline stages because
+# the segment writes all the stories at once, but both stay importable — bench
+# iterates on writing with them, and check is what will verify the segment's
+# claims once that is wired in.
 STAGES: dict = {
     "find": stages.find.run,
     "pick": stages.pick.run,
     "report": stages.report.run,
-    "draft": stages.draft.run,
-    "check": stages.check.run,
+    "segment": stages.segment.run,
     "narrate": stages.narrate.run,
 }
 
@@ -82,11 +88,11 @@ def _selftest() -> int:
     """
     import json
 
-    import llm
+    from providers import llm
     from checks import claims as claim_checks
     from checks import numbers, quotes, sentences
-    import stages.draft
-    import stages.check
+    import stages.legacy.draft
+    import stages.legacy.check
 
     failures = []
 
@@ -160,13 +166,13 @@ def _selftest() -> int:
 
     original = llm.json_call
     llm.json_call = stub_json_call
-    stages.draft.llm.json_call = stub_json_call
+    stages.legacy.draft.llm.json_call = stub_json_call
     claim_checks.llm.json_call = stub_json_call
     try:
         with runs.temporary_root():
             run = runs.Run.new()
             run.write("report", report)
-            stages.check.run(run)
+            stages.legacy.check.run(run)
             script = run.read("script")
         check("check passed the fixture script", script["passed"] is True)
         check("redrafting happened", script["attempts"] >= 1,
@@ -177,6 +183,14 @@ def _selftest() -> int:
               any(b["slot"] == "lede" for b in script["beats"]))
         check("script retains a proof beat",
               any(b["slot"] not in ("lede", "tension") for b in script["beats"]))
+        check("one sentence per beat",
+              len(script["sentences"]) == len(script["beats"]),
+              f"{len(script['sentences'])} sentences vs "
+              f"{len(script['beats'])} beats")
+        check("style was reviewed and recorded", "style" in script,
+              "script.json carries no style record")
+        check("style problems are logged even when the script ships",
+              isinstance(script.get("style", {}).get("problems"), list))
         check("every recorded response was consumed", not replay,
               f"{len(replay)} unused")
         print(f"\n     {script['script_text'][:150]}...")
@@ -184,19 +198,19 @@ def _selftest() -> int:
               f"claims {script['counts_by_type']}")
     finally:
         llm.json_call = original
-        stages.draft.llm.json_call = original
+        stages.legacy.draft.llm.json_call = original
         claim_checks.llm.json_call = original
 
     print("\n--- erosion floor (no model) ---")
     first = [{"slot": s} for s in ("lede", "number", "number", "quote", "tension")]
     check("half the beats surviving passes",
-          stages.check.erosion_problem(first, first[:3]) is None)
+          stages.legacy.check.erosion_problem(first, first[:3]) is None)
     check("fewer than half fails",
-          stages.check.erosion_problem(first, first[:2]) is not None)
+          stages.legacy.check.erosion_problem(first, first[:2]) is not None)
     check("losing the lede fails",
-          stages.check.erosion_problem(first, [{"slot": "tension"}]) is not None)
+          stages.legacy.check.erosion_problem(first, [{"slot": "tension"}]) is not None)
     check("no proof beat fails",
-          stages.check.erosion_problem(
+          stages.legacy.check.erosion_problem(
               first, [{"slot": "lede"}, {"slot": "tension"}]) is not None)
 
     print()
@@ -235,7 +249,7 @@ def _flush_logs_per_line() -> None:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         prog="run.py",
-        description="HyperFeed: one fresh AI news story per day into a short video.")
+        description="HyperFeed: a daily news briefing, as a podcast episode.")
     parser.add_argument("--stage", metavar="NAME",
                         help=f"run a single stage (registered: {', '.join(STAGES) or 'none yet'})")
     parser.add_argument("--run-id", metavar="ID",
@@ -249,13 +263,11 @@ def main(argv=None) -> int:
     parser.add_argument("--selftest", action="store_true",
                         help="run the pipeline against committed fixtures with "
                              "all model calls stubbed; zero API calls")
-    parser.add_argument("--update-props", action="store_true",
-                        help="write renderer/props.json from the most recent "
-                             "narrated run, so npm start previews something real")
-    parser.add_argument("--render", action="store_true",
-                        help="render video.mp4 into the run directory")
     parser.add_argument("--force-tts", action="store_true",
                         help="narrate stage: bypass the audio cache")
+    parser.add_argument("--feed", metavar="NICHE", nargs="?",
+                        const=niches.DEFAULT_NICHE,
+                        help="print the podcast RSS feed for a niche and exit")
     args = parser.parse_args(argv)
 
     # Keys live in .env, which nothing else opens. Real environment variables
@@ -269,26 +281,14 @@ def main(argv=None) -> int:
                             format="%(levelname)s %(name)s: %(message)s")
         return _selftest()
 
-    if args.update_props or args.render:
-        import render
-        logging.basicConfig(
-            level=logging.DEBUG if args.verbose else logging.INFO,
-            format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-        target = runs.Run.resume(args.run_id) if args.run_id else None
-        try:
-            if args.update_props and not args.render:
-                print(render.update_props(target))
-                return 0
-            run = target or render.latest_narrated_run()
-            video = render.render(run)
-            problems = render.verify(video, run)
-            for problem in problems:
-                log.error("%s", problem)
-            print(video)
-            return 1 if problems else 0
-        except render.RenderError as e:
-            log.error("%s", e)
-            return 1
+    if args.feed:
+        import os
+
+        from publish import feed
+        audio_base_url, feed_url = feed.default_urls(args.feed)
+        print(feed.build(args.feed, feed.episodes_for(args.feed),
+                         audio_base_url=audio_base_url, feed_url=feed_url))
+        return 0
 
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,

@@ -1,0 +1,1 @@
+"""The per-story path: draft writes one story, check verifies it. No longer pipeline stages — the segment writes every story at once — but both stay live for bench.py, and check is what will verify the segment's claims."""

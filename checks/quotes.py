@@ -30,6 +30,27 @@ def canonical(text: str) -> str:
     return re.sub(r"\s+", " ", (text or "").translate(_SMART_PUNCTUATION)).strip()
 
 
+# A FULL STOP TOO. The list used to be ",;:" while the docstring promised
+# trailing punctuation did not count, and the two disagreed: a briefing quoted
+# "There's a lot going on." where the article printed "There's a lot going
+# on," said Hassan Shahidi — identical words, refuted on the period. Trimming
+# a quote at a clause boundary and closing the sentence is ordinary
+# journalism; the WORDS are what must be verbatim.
+#
+# ONE SET, because there were two. `report.py` trimmed extracted quotes with
+# its own ",;: " and this module verified them with ".,;:!?" — the fix for the
+# period landed in one copy, so an extraction could still hand verification a
+# quote it would refuse. A quote is trimmed the same way wherever it is
+# touched, or the two ends disagree again on the next character added.
+_DANGLING = ".,;:!?"
+
+
+def trim_dangling(text: str) -> str:
+    """A quote without its trailing punctuation, and without the space
+    that trailing punctuation was hiding."""
+    return (text or "").strip().rstrip(_DANGLING).strip()
+
+
 def verify(quote: str, source_text: str) -> bool:
     """Does this quote appear character for character in the source?
 
@@ -37,8 +58,7 @@ def verify(quote: str, source_text: str) -> bool:
     trailing punctuation on the quote itself is not, since a quote lifted
     from '"...constructed," she says' arrives with the comma attached.
     """
-    needle = canonical(quote).strip('"\'').strip()
-    needle = needle.rstrip(",;:").strip()
+    needle = trim_dangling(canonical(quote).strip('"\''))
     if not needle:
         return False
     return needle in canonical(source_text)

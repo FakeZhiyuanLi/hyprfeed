@@ -21,8 +21,11 @@ from concurrent.futures import ThreadPoolExecutor
 import feedparser
 
 import config
-import ledger
-import sources
+import outcomes
+from storage import ledger
+import niches
+from discovery import tldr as tldr_source
+from storage import sources
 
 log = logging.getLogger(__name__)
 
@@ -74,12 +77,14 @@ def _signal_score(hn_item: dict, now: _dt.datetime) -> float:
     return round(weighted / (age_hours + config.HN_AGE_OFFSET_HOURS), 2)
 
 
-def _feed_candidates() -> list[dict]:
+def _feed_candidates(niche_slug: str) -> list[dict]:
     candidates = []
     for src in sources.all_sources():
         feed_url = src["feed_url"]
         if feed_url is None:
             continue  # allowlist-only entry (e.g. an image CDN), not a feed
+        if src.get("niche") != niche_slug:
+            continue  # another show's sources
         if not sources.is_allowed(feed_url):
             raise RuntimeError(
                 f"feed for {src['domain']} fails its own allowlist: {feed_url}")
@@ -109,12 +114,92 @@ def _feed_candidates() -> list[dict]:
     return candidates
 
 
+class _GatedRedirects(urllib.request.HTTPRedirectHandler):
+    """Refuse a redirect that leaves the discovery source.
+
+    urlopen follows redirects on its own, so gating only the URL passed in
+    judges the one address the fetch might not end up at.
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not sources.is_discovery_target(newurl):
+            raise urllib.error.HTTPError(
+                newurl, code, "redirect to a non-discovery URL", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_opener = urllib.request.build_opener(_GatedRedirects)
+
+
+def _fetch_text(url: str) -> str:
+    """A DISCOVERY page as text. urllib, like _fetch_json above — this module
+    has never pulled in requests and one caller is no reason to start.
+
+    GATED, like every other fetch in the pipeline. The issue URL is read out
+    of TLDR's own feed — a document this project does not control — so it is
+    as much a claim about where to send a request as a link in an article is,
+    and it went straight to urlopen with nothing judging it.
+    """
+    if not sources.is_discovery_target(url):
+        raise RuntimeError(f"refusing to fetch non-discovery URL: {url}")
+    request = urllib.request.Request(
+        url, headers={"User-Agent": config.HTTP_USER_AGENT})
+    with _opener.open(request, timeout=config.FETCH_TIMEOUT_SECONDS) as resp:
+        charset = resp.headers.get_content_charset() or "utf-8"
+        return resp.read().decode(charset, errors="replace")
+
+
+def _tldr_candidates(niche_slug: str) -> list[dict]:
+    """Stories cited by the latest TLDR issue, or [] if it cannot be read.
+
+    DISCOVERY ONLY — every candidate points at the publisher TLDR links to,
+    which then goes through the same fetch gate, extraction and verification
+    as anything else. TLDR's own summary is deliberately dropped.
+
+    Two fetches a day, and a failure is not fatal: the feeds are the floor and
+    a newsletter being down must not cost the morning its episode.
+    """
+    if niche_slug != tldr_source.NICHE:
+        return []
+    try:
+        issue_url, issue_date = tldr_source.newest_issue(
+            _fetch_text(sources.tldr_feed_url()))
+        if not issue_url or not issue_date:
+            log.warning("TLDR feed carried no issue")
+            return []
+        found = tldr_source.stories_in(_fetch_text(issue_url),
+                                       issue_date=issue_date)
+        log.info("TLDR %s: %d cited stories", issue_date, len(found))
+        return found
+    except Exception as e:  # noqa: BLE001 - discovery is best effort
+        log.warning("TLDR discovery failed (%s); continuing on feeds alone", e)
+        return []
+
+
 def run(run) -> None:
     now = _dt.datetime.now(_dt.timezone.utc)
-    candidates = _feed_candidates()
+    niche = niches.for_run(run)
+    candidates = _feed_candidates(niche.slug)
+
+    # TLDR is ADDITIVE and deduped by normalised URL: the same article often
+    # arrives from a publisher's own feed and from the newsletter, and the
+    # feed entry is preferred because it carries the publisher's own summary.
+    known = {ledger.normalize_url(c["url"]) for c in candidates}
+    added = 0
+    for candidate in _tldr_candidates(niche.slug):
+        key = ledger.normalize_url(candidate["url"])
+        if key in known:
+            continue
+        known.add(key)
+        candidates.append(candidate)
+        added += 1
+    if added:
+        log.info("TLDR contributed %d candidates the feeds did not have", added)
+
     if not candidates:
-        raise RuntimeError("no allowlisted feed yielded a single entry — "
-                           "refusing to write an empty candidates artifact")
+        raise outcomes.NoCandidates(
+            f"no allowlisted {niche.slug} feed yielded a single entry — "
+            "refusing to write an empty candidates artifact")
 
     hn_items = _fetch_hn_items()
     if hn_items is not None:
@@ -145,7 +230,7 @@ def run(run) -> None:
 if __name__ == "__main__":
     import argparse
 
-    import runs
+    from storage import runs
 
     parser = argparse.ArgumentParser(description="run the find stage standalone")
     parser.add_argument("--run-id", help="write into an existing run (default: new run)")

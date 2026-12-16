@@ -1,6 +1,6 @@
 """The allowlist must deny by default and resist hostname spoofing."""
 
-import sources
+from storage import sources
 
 
 def test_allowlisted_domains_pass():

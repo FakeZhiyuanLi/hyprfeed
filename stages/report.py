@@ -15,6 +15,7 @@ Every fetch — article and image alike — is gated by sources.is_allowed.
 """
 
 import datetime as _dt
+from concurrent.futures import ThreadPoolExecutor
 import logging
 import re
 from urllib.parse import urljoin
@@ -23,9 +24,11 @@ import requests
 from bs4 import BeautifulSoup
 
 import config
-import llm
-import sources
+import outcomes
+from providers import llm
+from storage import sources
 from checks import numbers as number_checks
+from checks import quotes as quote_checks
 
 log = logging.getLogger(__name__)
 
@@ -76,10 +79,12 @@ Slots:
   There is no target count — one entry and twelve are both correct answers
   when that is what the article supports, and ZERO is a correct answer for an
   article that carries no meaningful numbers.
-  Every entry must stand alone as a sentence a person would say: carry the
-  unit and what it measures, not just the figure. "1.1" is not a number in
-  this sense — it is a fragment, and a bare fragment invites the writer to
-  invent a meaning for it. Drop it rather than emit it.
+  Every entry carries the unit and what it measures, not just the figure: a
+  bare "1.1" is a fragment, and it invites the writer to invent a meaning for
+  it. Keep each entry under ten words, and do not write it as finished
+  narration — the writer turns these into spoken lines, and an entry that
+  already reads as a line comes back unchanged. An entry with no figure in it
+  at all is not a number. Drop it rather than emit it.
 - scale_anchor: ONE of the numbers restated in human terms using one of the
   reference values listed below, and nothing else. The RESULT must be a
   number a person can picture — roughly 0.1 to 1,000 of the reference unit.
@@ -118,13 +123,72 @@ already covered.
 
 # --- article body ----------------------------------------------------------
 
-def _fetch(url: str) -> requests.Response:
-    if not sources.is_allowed(url):
-        raise RuntimeError(f"refusing to fetch non-allowlisted URL: {url}")
-    resp = requests.get(url, timeout=config.FETCH_TIMEOUT_SECONDS,
-                        headers={"User-Agent": config.HTTP_USER_AGENT})
+def _gated_get(url: str, run=None, *, stream: bool = False,
+               extra_headers: dict | None = None) -> requests.Response:
+    """GET, with EVERY hop gated.
+
+    THE GATE ONLY EVER SAW THE FIRST ADDRESS. `requests` follows redirects
+    itself, so a page that passed `is_allowed` could answer 302 and send the
+    fetch anywhere — `http://169.254.169.254/latest/meta-data/` included —
+    with nothing in the pipeline judging the address it actually reached.
+    Every URL here comes from a page nobody in this project controls, which
+    is exactly the material that gets to choose a Location header.
+
+    So redirects are followed BY HAND: one hop at a time, each new address
+    through `sources.is_allowed` before a socket is opened for it.
+
+    `run` only so a first-time reputation verdict is written into this run's
+    transcript beside the calls that produced the episode.
+    """
+    headers = {"User-Agent": config.HTTP_USER_AGENT, **(extra_headers or {})}
+    current = url
+    for _ in range(config.MAX_REDIRECTS + 1):
+        if not sources.is_allowed(current, run=run):
+            raise RuntimeError(
+                f"refusing to fetch non-allowlisted URL: {current}"
+                + ("" if current == url else f" (redirected from {url})"))
+        resp = requests.get(current, timeout=config.FETCH_TIMEOUT_SECONDS,
+                            headers=headers, stream=stream,
+                            allow_redirects=False)
+        if not resp.is_redirect and not resp.is_permanent_redirect:
+            return resp
+        location = resp.headers.get("Location")
+        resp.close()
+        # Relative Locations are the common case, and joining them against
+        # the hop they came from is what keeps the next gate honest.
+        current = urljoin(current, location or "")
+    raise RuntimeError(f"too many redirects fetching {url}")
+
+
+def _capped_text(resp: requests.Response) -> str:
+    """The body, read in chunks and cut at config.MAX_ARTICLE_BYTES.
+
+    `resp.text` holds whatever the origin sends, and these fetches run
+    several to a thread pool. The cap costs a truncated article at worst —
+    and an article that long has said what it came to say well before it.
+    """
+    chunks, total = [], 0
+    for chunk in resp.iter_content(8192):
+        chunks.append(chunk)
+        total += len(chunk)
+        if total >= config.MAX_ARTICLE_BYTES:
+            log.warning("body exceeded %d bytes; reading no further",
+                        config.MAX_ARTICLE_BYTES)
+            break
+    body = b"".join(chunks)[:config.MAX_ARTICLE_BYTES]
+    # `apparent_encoding` would pull the WHOLE body through chardet, which is
+    # the thing being avoided here.
+    return body.decode(resp.encoding or "utf-8", errors="replace")
+
+
+def _fetch(url: str, run=None) -> str:
+    """One article's HTML, gated at every hop and capped."""
+    resp = _gated_get(url, run=run, stream=True)
     resp.raise_for_status()
-    return resp
+    try:
+        return _capped_text(resp)
+    finally:
+        resp.close()
 
 
 def _article_body(soup: BeautifulSoup):
@@ -207,18 +271,21 @@ def _largest_srcset_url(el) -> str | None:
     return max(entries)[1] if entries else None
 
 
-def _fetched_dimensions(url: str) -> tuple[int, int] | None:
-    resp = requests.get(url, timeout=config.FETCH_TIMEOUT_SECONDS,
-                        headers={"User-Agent": config.HTTP_USER_AGENT,
-                                 "Range": f"bytes=0-{config.IMAGE_DIM_FETCH_BYTES - 1}"},
-                        stream=True)
+def _fetched_dimensions(url: str, run=None) -> tuple[int, int] | None:
+    # Gated per hop like the article fetch: an image URL is chosen by the
+    # same page, and a redirecting <img src> reaches an address nobody judged
+    # just as easily as a redirecting link does.
+    resp = _gated_get(
+        url, run=run, stream=True,
+        extra_headers={"Range": f"bytes=0-{config.IMAGE_DIM_FETCH_BYTES - 1}"})
     resp.raise_for_status()
     data = resp.raw.read(config.IMAGE_DIM_FETCH_BYTES)
     resp.close()
     return _parse_image_dimensions(data)
 
 
-def _collect_images(body, base_url: str) -> tuple[list[dict], list[dict]]:
+def _collect_images(body, base_url: str,
+                    run=None) -> tuple[list[dict], list[dict]]:
     kept, rejected = [], []
     seen = set()
     fetches = 0
@@ -243,7 +310,7 @@ def _collect_images(body, base_url: str) -> tuple[list[dict], list[dict]]:
         width, height = _int_attr(img, "width"), _int_attr(img, "height")
         if width is None or height is None:
             # dimensions absent from markup: fetch the image's own header
-            if not sources.is_allowed(url):
+            if not sources.is_allowed(url, run=run):
                 reject("dimensions absent and host not allowlisted")
                 continue
             if fetches >= config.MAX_IMAGE_DIM_FETCHES:
@@ -251,8 +318,10 @@ def _collect_images(body, base_url: str) -> tuple[list[dict], list[dict]]:
                 continue
             fetches += 1
             try:
-                dims = _fetched_dimensions(url)
-            except requests.RequestException as e:
+                dims = _fetched_dimensions(url, run=run)
+            except (requests.RequestException, RuntimeError) as e:
+                # RuntimeError is _gated_get refusing a hop: a redirecting
+                # image costs that image, never the story.
                 reject(f"dimension fetch failed: {e.__class__.__name__}")
                 continue
             if dims is None:
@@ -269,7 +338,8 @@ def _collect_images(body, base_url: str) -> tuple[list[dict], list[dict]]:
 
 # --- slots -----------------------------------------------------------------
 
-def _extract_slots(story: dict, source_text: str, run) -> dict:
+def _extract_slots(story: dict, source_text: str, run, *,
+                   label: str | None = None) -> dict:
     scales = "\n".join(
         f"- {key}: {s['value']} {s['unit']} ({s['source']}, as of {s['as_of']})"
         for key, s in config.REFERENCE_SCALES.items())
@@ -279,7 +349,10 @@ def _extract_slots(story: dict, source_text: str, run) -> dict:
             prior_slots=", ".join(story["prior_slots"]) or "unknown")
     prompt = _PROMPT.format(scales=scales, update_context=update_context,
                             title=story["title"], text=source_text)
-    slots = llm.json_call("report", prompt, _REPORT_SCHEMA, run=run)
+    # label keeps one story's transcript apart from the next when a run
+    # reports on several — without it they overwrite by purpose name.
+    slots = llm.json_call("report", prompt, _REPORT_SCHEMA, run=run,
+                          label=label)
 
     quote = slots.get("quote")
     if quote and quote["text"] not in source_text:
@@ -291,7 +364,7 @@ def _extract_slots(story: dict, source_text: str, run) -> dict:
         # Quotes lifted from '"...constructed," she says' arrive with the
         # dangling comma attached. Asking the writer to reproduce a fragment
         # ending mid-punctuation is asking for text nobody would write.
-        trimmed = quote["text"].strip().rstrip(",;: ").strip()
+        trimmed = quote_checks.trim_dangling(quote["text"])
         if trimmed != quote["text"]:
             log.info("trimmed dangling punctuation from quote")
             quote["text"] = trimmed
@@ -306,13 +379,19 @@ def _extract_slots(story: dict, source_text: str, run) -> dict:
     return slots
 
 
-def run(run) -> None:
-    story = run.read("story")
+def report_one(story: dict, run, *, label: str | None = None) -> dict:
+    """Fetch and extract ONE story. Returns the report; writes nothing.
+
+    Separate from `run` so the orchestrator can fan these out. They are
+    independent by construction: each report comes from exactly one article
+    and is verified against that same article later.
+    """
     log.info("reporting on: %s", story["url"])
-    resp = _fetch(story["url"])
-    soup = BeautifulSoup(resp.text, "html.parser")
+    html = _fetch(story["url"], run=run)
+    soup = BeautifulSoup(html, "html.parser")
     body = _article_body(soup)
-    images, rejected_images = _collect_images(body, base_url=story["url"])
+    images, rejected_images = _collect_images(body, base_url=story["url"],
+                                              run=run)
     source_text = _body_text(body)
     if len(source_text) < config.MIN_ARTICLE_CHARS:
         raise RuntimeError(
@@ -321,11 +400,11 @@ def run(run) -> None:
     log.info("extracted %d chars, %d images kept, %d rejected",
              len(source_text), len(images), len(rejected_images))
 
-    slots = _extract_slots(story, source_text, run)
+    slots = _extract_slots(story, source_text, run, label=label)
     populated = [s for s in config.REPORT_SLOTS if slots.get(s)]
     log.info("populated slots: %s", ", ".join(populated) or "none")
 
-    run.write("report", {
+    return {
         "story": {"title": story["title"], "url": story["url"],
                   "is_update": story.get("is_update", False),
                   "prior_slots": story.get("prior_slots", [])},
@@ -334,7 +413,74 @@ def run(run) -> None:
         "images": images,
         "rejected_images": rejected_images,
         "slots": slots,
-    })
+    }
+
+
+def collect(stories: list[dict], results: list, run) -> dict:
+    """Turn per-story outcomes into the `reports` artifact, and write it.
+
+    THE ONE PLACE THAT DECIDES WHAT A DROPPED STORY MEANS. The orchestrator
+    fans these out as Prefect tasks and the CLI fans them out over a thread
+    pool, but both hand their results here — otherwise the drop rule, the
+    minimum and the artifact shape exist twice and drift, which they already
+    had begun to (one path named the dropped stories in its error, the other
+    did not).
+
+    `results` is positional against `stories`: a report dict, or the
+    exception that killed it. A story that cannot be fetched or extracted is
+    DROPPED, not fatal — one paywalled article must not cost the morning its
+    episode — and the minimum is enforced afterwards, because a briefing needs
+    one either way.
+    """
+    reports, dropped = [], []
+    for i, (story, result) in enumerate(zip(stories, results), 1):
+        if isinstance(result, Exception):
+            log.warning("dropping story %d/%d (%s): %s", i, len(stories),
+                        story["title"][:48], result)
+            dropped.append({"title": story["title"], "url": story["url"],
+                            "error": f"{type(result).__name__}: {result}"})
+        else:
+            reports.append(result)
+
+    if len(reports) < config.MIN_STORIES_PER_SEGMENT:
+        raise outcomes.ThinNewsDay(
+            f"only {len(reports)} of {len(stories)} stories survived "
+            f"extraction; a briefing needs {config.MIN_STORIES_PER_SEGMENT}. "
+            f"Dropped: {dropped}")
+
+    log.info("reported %d of %d stories", len(reports), len(stories))
+    artifact = {"reports": reports, "dropped": dropped}
+    run.write("reports", artifact)
+    return artifact
+
+
+def run(run) -> None:
+    """Report every picked story into one `reports` artifact.
+
+    Fanned out over a thread pool: each story is an HTTP fetch plus one model
+    call, both IO-bound, and running eight of them in series made the CLI take
+    several times as long as the same work under the orchestrator.
+    """
+    stories = run.read("stories")["stories"]
+
+    def attempt(indexed):
+        i, story = indexed
+        try:
+            return report_one(story, run, label=f"report-{i}")
+        except (TypeError, AttributeError, KeyError, NameError):
+            # A BUG, not a dropped story — the same inversion segment.py uses.
+            # A renamed key raises KeyError for EVERY story at once, each one
+            # logs as "dropping story N", and `collect` then refuses the run as
+            # a THIN NEWS DAY: an editorial outcome that "will happen again
+            # next week and there is nothing to fix". The operator gets told
+            # the news was quiet when the code is broken.
+            raise
+        except Exception as e:  # collect() decides what a drop means
+            return e
+
+    with ThreadPoolExecutor(max_workers=config.REPORT_CONCURRENCY) as pool:
+        results = list(pool.map(attempt, enumerate(stories, 1)))
+    collect(stories, results, run)
 
 
 # --- standalone ------------------------------------------------------------
@@ -366,16 +512,18 @@ def _print_report(report: dict) -> None:
 def _print_null_slot_trend() -> None:
     """quote/tension coming back null across most sources is a finding about
     the source list, and it should be impossible to miss."""
-    import runs
+    from storage import runs
     totals = {"quote": 0, "tension": 0}
     reports = 0
     for run_id in runs.all_run_ids():
         prior = runs.Run.resume(run_id)
-        if prior.exists("report"):
-            reports += 1
-            slots = prior.read("report")["slots"]
-            for name in totals:
-                totals[name] += slots[name] is None
+        # `reports`, plural: the artifact holds every story's report now, so
+        # this scanned zero runs and the finding could never fire again.
+        if prior.exists("reports"):
+            for report in prior.read("reports")["reports"]:
+                reports += 1
+                for name in totals:
+                    totals[name] += report["slots"][name] is None
     if reports >= 3:
         for name, nulls in totals.items():
             if nulls / reports > 0.5:
@@ -386,7 +534,7 @@ def _print_null_slot_trend() -> None:
 if __name__ == "__main__":
     import argparse
 
-    import runs
+    from storage import runs
 
     parser = argparse.ArgumentParser(description="run the report stage standalone")
     parser.add_argument("--run-id", help="run to report within (default: latest)")
@@ -398,7 +546,8 @@ if __name__ == "__main__":
     runs.load_env()
     current = runs.Run.resume(args.run_id) if args.run_id else runs.Run.latest()
     print(f"run {current.run_id}")
-    if not current.exists("report"):
+    if not current.exists("reports"):
         run(current)
-    _print_report(current.read("report"))
+    for report in current.read("reports")["reports"]:
+        _print_report(report)
     _print_null_slot_trend()

@@ -43,3 +43,7 @@ audio/
 *.swp
 .idea/
 .vscode/
+
+# Xcode derived data for the phone dev tool
+ios/.build/
+ios/**/xcuserdata/

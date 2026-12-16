@@ -6,7 +6,8 @@
       "name": "OpenAI News",
       "added_by": "seed",
       "added_at": "2026-07-25",
-      "slot_yield": {}
+      "slot_yield": {},
+      "niche": "tech"
     },
     {
       "domain": "huggingface.co",
@@ -14,7 +15,8 @@
       "name": "Hugging Face Blog",
       "added_by": "seed",
       "added_at": "2026-07-25",
-      "slot_yield": {}
+      "slot_yield": {},
+      "niche": "tech"
     },
     {
       "domain": "blog.google",
@@ -22,7 +24,8 @@
       "name": "Google AI Blog",
       "added_by": "seed",
       "added_at": "2026-07-25",
-      "slot_yield": {}
+      "slot_yield": {},
+      "niche": "tech"
     },
     {
       "domain": "cdn.arstechnica.net",
@@ -30,7 +33,8 @@
       "name": "Ars Technica image CDN (fetch-only, no feed)",
       "added_by": "report-stage finding",
       "added_at": "2026-07-27",
-      "slot_yield": {}
+      "slot_yield": {},
+      "niche": "tech"
     },
     {
       "domain": "arstechnica.com",
@@ -38,7 +42,8 @@
       "name": "Ars Technica AI",
       "added_by": "seed",
       "added_at": "2026-07-25",
-      "slot_yield": {}
+      "slot_yield": {},
+      "niche": "tech"
     },
     {
       "domain": "theverge.com",
@@ -46,7 +51,160 @@
       "name": "The Verge AI",
       "added_by": "seed",
       "added_at": "2026-07-25",
-      "slot_yield": {}
+      "slot_yield": {},
+      "niche": "tech"
     }
-  ]
+  ],
+  "verdicts": {
+    "venturebeat.com": {
+      "reputable": true,
+      "reason": "VentureBeat is an established technology news site and trade publication, fitting the REPUTABLE definition.",
+      "decided_at": "2026-08-19",
+      "decided_by": "dots-studio/dots-3-note-preview:free"
+    },
+    "bloomberg.com": {
+      "reputable": true,
+      "reason": "Bloomberg is an established news organization, falling under the REPUTABLE category.",
+      "decided_at": "2026-08-19",
+      "decided_by": "dots-studio/dots-3-note-preview:free"
+    },
+    "cursor.com": {
+      "reputable": true,
+      "reason": "cursor.com is the official website for the Cursor AI code editor. It functions as a primary source (vendor blog) where the company publishes its own announcements, product updates, and documentation. ",
+      "decided_at": "2026-08-19",
+      "decided_by": "dots-studio/dots-3-note-preview:free"
+    },
+    "liquid.ai": {
+      "reputable": true,
+      "reason": "The domain liquid.ai is the official website of Liquid AI, an AI research company (spun out of MIT). It is a primary source — a vendor blog / company newsroom — which the guidelines treat as reputable",
+      "decided_at": "2026-08-19",
+      "decided_by": "dots-studio/dots-3-note-preview:free"
+    },
+    "bytebytego.com": {
+      "reputable": false,
+      "reason": "bytebytego.com is a technical blog focused on system design and software architecture, primarily created by Alex Xu for educational purposes. It is not an established news organization, trade press, o",
+      "decided_at": "2026-08-19",
+      "decided_by": "dots-studio/dots-3-note-preview:free"
+    },
+    "arxiv.org": {
+      "reputable": true,
+      "reason": "arxiv.org is a preprint server, which is a primary source. The guidelines explicitly list primary sources (including preprints) as REPUTABLE, so its claims can be stated as fact without human checking",
+      "decided_at": "2026-08-19",
+      "decided_by": "dots-studio/dots-3-note-preview:free"
+    },
+    "lmsys.org": {
+      "reputable": true,
+      "reason": "The domain lmsys.org is the official website of the Large Model Systems Organization (LMSYS), a well-known non-profit research lab that focuses on large language models and related AI systems. It func",
+      "decided_at": "2026-08-19",
+      "decided_by": "dots-studio/dots-3-note-preview:free"
+    },
+    "markrussinovich.github.io": {
+      "reputable": false,
+      "reason": "The domain markrussinovich.github.io appears to be a personal blog hosted on GitHub Pages. While Mark Russinovich is a recognized technical expert, this site lacks the editorial process and institutio",
+      "decided_at": "2026-08-19",
+      "decided_by": "dots-studio/dots-3-note-preview:free"
+    },
+    "mbi-deepdives.com": {
+      "reputable": false,
+      "reason": "The domain 'mbi-deepdives.com' is not recognized as an established news organization, trade press, primary source, or well-known technical publication. Without specific knowledge of its editorial proc",
+      "decided_at": "2026-08-19",
+      "decided_by": "dots-studio/dots-3-note-preview:free"
+    },
+    "cnbc.com": {
+      "reputable": true,
+      "reason": "cnbc.com is an established news organisation, part of NBCUniversal, and falls under the REPUTABLE category as defined.",
+      "decided_at": "2026-08-19",
+      "decided_by": "dots-studio/dots-3-note-preview:free"
+    },
+    "tomtunguz.com": {
+      "reputable": false,
+      "reason": "tomtunguz.com is a personal blog by a venture capitalist, not an established news organization, trade press, or primary source with an editorial process. It falls under 'personal blogs with no editori",
+      "decided_at": "2026-08-19",
+      "decided_by": "dots-studio/dots-3-note-preview:free"
+    },
+    "etched.com": {
+      "reputable": false,
+      "reason": "The domain etched.com is not a recognized news organization, trade publication, or primary source with a known editorial process. It appears to be an obscure or personal site, which falls under the NO",
+      "decided_at": "2026-08-19",
+      "decided_by": "dots-studio/dots-3-note-preview:free"
+    },
+    "harvey.ai": {
+      "reputable": true,
+      "reason": "The domain harvey.ai is the official website of Harvey, an AI-powered legal assistant. Under the provided criteria, this qualifies as a primary source (a company's own newsroom or vendor blog). Primar",
+      "decided_at": "2026-08-19",
+      "decided_by": "dots-studio/dots-3-note-preview:free"
+    },
+    "yahoo.com": {
+      "reputable": false,
+      "reason": "yahoo.com is primarily a web portal and news aggregator, not a primary news organization. Its content often republishes other sources without original reporting, making it unreliable for stating claim",
+      "decided_at": "2026-08-19",
+      "decided_by": "dots-studio/dots-3-note-preview:free"
+    },
+    "techcrunch.com": {
+      "reputable": true,
+      "reason": "TechCrunch is an established technology news organisation with an editorial process, fitting the REPUTABLE category.",
+      "decided_at": "2026-08-19",
+      "decided_by": "dots-studio/dots-3-note-preview:free"
+    },
+    "vercel.com": {
+      "reputable": true,
+      "reason": "vercel.com is the official website of Vercel, a well-known company; its blog and newsroom are primary sources, which are considered REPUTABLE per the provided criteria. Therefore, an article from this",
+      "decided_at": "2026-08-19",
+      "decided_by": "dots-studio/dots-3-note-preview:free"
+    },
+    "ctfassets.net": {
+      "reputable": false,
+      "reason": "The domain ctfassets.net is not a news publisher. It is a content delivery network (CDN) used by various websites to host assets like images, videos, and documents. It does not produce original report",
+      "decided_at": "2026-08-19",
+      "decided_by": "dots-studio/dots-3-note-preview:free"
+    },
+    "testingcatalog.com": {
+      "reputable": false,
+      "reason": "The domain testingcatalog.com is not a recognized news organization, primary source, or established technical publication. It appears to be a content farm or SEO aggregator that republishes informatio",
+      "decided_at": "2026-08-20",
+      "decided_by": "dots-studio/dots-3-note-preview:free"
+    },
+    "x.com": {
+      "reputable": false,
+      "reason": "x.com is a social media platform, not a recognized news publisher; its content is user-generated and lacks editorial oversight, so it cannot be treated as fact without human verification.",
+      "decided_at": "2026-08-21",
+      "decided_by": "dots-studio/dots-3-note-preview:free"
+    },
+    "9to5mac.com": {
+      "reputable": false,
+      "reason": "9to5mac.com is a well-known technology news and rumor site, but it is not an established news organization, trade press, or primary source. It frequently publishes unverified leaks and rumors, so its ",
+      "decided_at": "2026-08-21",
+      "decided_by": "dots-studio/dots-3-note-preview:free"
+    },
+    "antigravity.google": {
+      "reputable": false,
+      "reason": "The domain antigravity.google is not a recognised established news organisation, primary source, or well-known technical publication. It appears to be an unofficial or personal project, possibly a par",
+      "decided_at": "2026-08-22",
+      "decided_by": "dots-studio/dots-3-note-preview:free"
+    },
+    "mistral.ai": {
+      "reputable": true,
+      "reason": "mistral.ai is the official domain of Mistral AI, a primary source (a company's own newsroom/blog). According to the provided criteria, primary sources are considered REPUTABLE for their own claims, ev",
+      "decided_at": "2026-08-22",
+      "decided_by": "dots-studio/dots-3-note-preview:free"
+    },
+    "sanity.io": {
+      "reputable": false,
+      "reason": "The domain sanity.io belongs to Sanity, a company that provides a headless content management system (CMS). It is not an established news organization, trade press, or recognized technical publication",
+      "decided_at": "2026-08-22",
+      "decided_by": "dots-studio/dots-3-note-preview:free"
+    },
+    "runtimewire.com": {
+      "reputable": false,
+      "reason": "The domain runtimewire.com is not a recognised established news organisation, trade press, primary source, or well‑known technical publication. It does not appear in the REPUTABLE categories, and beca",
+      "decided_at": "2026-08-25",
+      "decided_by": "dots-studio/dots-3-note-preview:free"
+    },
+    "boydkane.com": {
+      "reputable": false,
+      "reason": "The domain boydkane.com does not appear to be an established news organization, trade press, or recognized primary source. It is likely a personal blog or an unknown site without a formal editorial pr",
+      "decided_at": "2026-08-25",
+      "decided_by": "dots-studio/dots-3-note-preview:free"
+    }
+  }
 }
