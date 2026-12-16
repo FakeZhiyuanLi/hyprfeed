@@ -50,6 +50,9 @@ SCANNED_TREES = ("hyperfeed", "probes")
 UNSCANNED_TREES = {
     "tests": "tests may name models, open fixtures and stub transports",
     "var": "runtime data written by the gateway and probes, never source",
+    "services": ("separately deployed hosts (verifier on rack1, labeller on ms1): they "
+                 "serve HTTP and load model libraries, and hyperfeed/ must never "
+                 "import them (test_pipeline_never_imports_services)"),
 }
 
 # ---------------------------------------------------------------- rule 1 data
@@ -863,3 +866,22 @@ if __name__ == "__main__":
         for line in v:
             print(f"  {line}")
     sys.exit(1 if any(results.values()) else 0)
+
+
+def test_pipeline_never_imports_services():
+    """hyperfeed/ and probes/ reach services only over HTTP, never by import."""
+    import ast as _ast
+    bad = []
+    for tree in SCANNED_TREES:
+        for path in sorted((ROOT / tree).rglob("*.py")):
+            mod = _ast.parse(path.read_text(), str(path))
+            for node in _ast.walk(mod):
+                names = []
+                if isinstance(node, _ast.Import):
+                    names = [a.name for a in node.names]
+                elif isinstance(node, _ast.ImportFrom) and node.module:
+                    names = [node.module]
+                for n in names:
+                    if n == "services" or n.startswith("services."):
+                        bad.append(f"{path.relative_to(ROOT)}:{node.lineno} imports {n}")
+    assert not bad, "pipeline code imports a service: " + "; ".join(bad)
