@@ -43,6 +43,13 @@ ENDPOINTS: dict[str, Endpoint] = {
         os.environ.get("HYPERFEED_OMLX_URL", "http://127.0.0.1:8000/v1"),
         "HYPERFEED_OMLX_API_KEY",
     ),
+    # FactCG + Granite Guardian on rack1's hyperfeed container (services/verifier).
+    # Reached from ms1 through an SSH tunnel during development (docs/verifier.md).
+    "verifier": Endpoint(
+        "verifier",
+        os.environ.get("HYPERFEED_VERIFIER_URL", "http://127.0.0.1:18090"),
+        None,
+    ),
 }
 
 QWEN4 = "Qwen4-35B-A3B-oQ3e-mtp"
@@ -79,6 +86,22 @@ FETCH_MAX_BYTES = 5_000_000
 FETCH_MAX_REDIRECTS = 5
 FETCH_PORTS = (80, 443)
 FETCH_USER_AGENT = "HyperFeedBot/0.1 (private, non-commercial)"
+
+
+# Eval data holds copyrighted article snapshots: keep it outside the repo.
+EVAL_DIR = Path(os.environ.get("HYPERFEED_EVAL_DIR", Path.home() / "data/hyperfeed-eval"))
+V1_DATA_DIR = Path(os.environ.get("HYPERFEED_V1_DIR", Path.home() / "data/hyperfeed-v1"))
+
+
+# Verification thresholds. Uncalibrated until the owner labels ~200 claim/span
+# pairs (M1); the harness reports how sensitive results are to them.
+FACTCG_SUPPORTED = 0.5            # FactCG score at or above: supported
+FACTCG_BORDERLINE = (0.35, 0.65)  # scores in this band also go to Granite
+GRANITE_NIGHTLY_CAP = 40          # measured 9.3 s/check with a cached prefix (M0)
+CITATION_WINDOW = 1               # a sentence may match its cited spans +/- this many
+MAX_FACTS_PER_STORY = 12
+MIN_FACT_SENTENCES = 2            # fewer verified fact sentences: the story is dropped
+MAX_STORY_SENTENCES = 14          # ceiling; per-variant ceiling is min(2 + 2*facts, this)
 
 
 def load_env(path: Path = ENV_FILE) -> None:

@@ -1,0 +1,146 @@
+"""The data that flows between stages. Plain dataclasses, JSON round-trippable.
+
+The contract (design doc, "Quality and fact-checking"): source sentences are
+numbered SPANS; FACTS cite span ids; written SENTENCES cite fact ids. Every
+check goes back to the source spans, never to the fact sheet.
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field, fields
+from typing import Any
+
+STATUS_WORDS = ("announced", "available", "shipped", "proposed", "reported", "rumored", "n/a")
+FACT_KINDS = ("event", "figure", "quote", "claim")
+SENTENCE_TYPES = ("fact", "context", "transition")
+VARIANT_KINDS = ("full", "update")
+
+
+@dataclass(frozen=True)
+class Span:
+    id: int          # 1-based, stable for the life of the source
+    text: str
+
+
+@dataclass
+class Source:
+    url: str
+    title: str
+    outlet: str
+    published: str           # ISO 8601, or "" when unknown
+    text: str                # extracted article text
+    spans: list[Span] = field(default_factory=list)
+
+
+@dataclass
+class Figure:
+    value: str               # as written in the source, e.g. "5,000", "$5B", "38.3%"
+    unit: str = ""           # "", "%", "USD", "GB", "people", ...
+    name: str = ""           # the entity the figure belongs to, as the source names it
+
+
+@dataclass
+class Fact:
+    id: str                  # "f1", "f2", ... unique within an edition
+    text: str
+    kind: str                # one of FACT_KINDS
+    span_ids: list[int]
+    status: str = "n/a"      # one of STATUS_WORDS
+    names: list[str] = field(default_factory=list)
+    figures: list[Figure] = field(default_factory=list)
+    quote: str | None = None     # verbatim quoted words, when kind == "quote"
+    speaker: str | None = None   # who the source says said them
+    checks: dict[str, Any] = field(default_factory=dict)  # check name -> result
+    ok: bool = True          # False once any blocking fact check fails
+
+
+@dataclass
+class Sentence:
+    idx: int
+    text: str
+    type: str                # one of SENTENCE_TYPES
+    fact_ids: list[str] = field(default_factory=list)
+    verdicts: dict[str, Any] = field(default_factory=dict)  # check name -> result
+    repaired: bool = False
+    deleted: bool = False
+    delete_reason: str = ""
+
+
+@dataclass
+class Variant:
+    story_id: str
+    kind: str                # one of VARIANT_KINDS
+    fact_ids: list[str]
+    headline: str = ""
+    bullets: list[Sentence] = field(default_factory=list)
+    sentences: list[Sentence] = field(default_factory=list)
+    dropped: str = ""        # "" or a drop kind: thin, undraftable, unverifiable, ...
+    detail: str = ""
+
+
+@dataclass
+class Packet:
+    """A frozen story for the eval harness."""
+    id: str
+    tags: list[str]          # e.g. ["v1_failure", "ai"], ["regular", "sports"]
+    source: Source
+    prior_facts: list[Fact] = field(default_factory=list)  # earlier edition, for update variants
+    notes: str = ""          # what this packet is meant to exercise
+
+
+def to_dict(obj: Any) -> Any:
+    return asdict(obj)
+
+
+def _build(cls, data: dict):
+    kwargs = {}
+    hints = {f.name: f for f in fields(cls)}
+    for key, value in data.items():
+        if key not in hints:
+            raise KeyError(f"{cls.__name__} has no field {key!r}")
+        kwargs[key] = value
+    return cls(**kwargs)
+
+
+def span_from(d: dict) -> Span:
+    return _build(Span, d)
+
+
+def source_from(d: dict) -> Source:
+    d = dict(d)
+    d["spans"] = [span_from(s) for s in d.get("spans", [])]
+    return _build(Source, d)
+
+
+def fact_from(d: dict) -> Fact:
+    d = dict(d)
+    d["figures"] = [_build(Figure, f) for f in d.get("figures", [])]
+    return _build(Fact, d)
+
+
+def sentence_from(d: dict) -> Sentence:
+    return _build(Sentence, d)
+
+
+def variant_from(d: dict) -> Variant:
+    d = dict(d)
+    d["bullets"] = [sentence_from(s) for s in d.get("bullets", [])]
+    d["sentences"] = [sentence_from(s) for s in d.get("sentences", [])]
+    return _build(Variant, d)
+
+
+def packet_from(d: dict) -> Packet:
+    d = dict(d)
+    d["source"] = source_from(d["source"])
+    d["prior_facts"] = [fact_from(f) for f in d.get("prior_facts", [])]
+    return _build(Packet, d)
+
+
+if __name__ == "__main__":
+    p = Packet("p1", ["regular"], Source("https://example.com/a", "T", "example.com", "",
+               "One. Two.", [Span(1, "One."), Span(2, "Two.")]),
+               [Fact("f1", "One.", "event", [1], figures=[Figure("5", "", "X")])])
+    assert packet_from(to_dict(p)) == p
+    v = Variant("s1", "full", ["f1"], "H", [Sentence(0, "b", "fact", ["f1"])], [Sentence(0, "s", "fact", ["f1"])])
+    assert variant_from(to_dict(v)) == v
+    print("types OK")
