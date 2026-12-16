@@ -47,18 +47,28 @@ ENDPOINTS: dict[str, Endpoint] = {
 
 QWEN4 = "Qwen4-35B-A3B-oQ3e-mtp"
 
+# Qwen4 reasons by default and bills reasoning as output: an enum probe took 107
+# tokens (95 reasoning) and 12.3 s with it, 8 tokens and 0.5 s without, schema
+# enforced both ways (M0 probe, 2026-12-16). Reasoning is OFF except for rank,
+# where v1 measured that turning it off reorders the ranking. The M1 eval
+# harness decides each purpose; max_tokens is sized for reasoning where it is on.
+NO_THINKING = {"enable_thinking": False}
+
 PURPOSES: dict[str, Purpose] = {
     "probe": Purpose("omlx", QWEN4, temperature=0.0, max_tokens=4096),
-    "compile": Purpose("omlx", QWEN4, temperature=0.2),
-    "rank": Purpose("omlx", QWEN4, temperature=0.0),
-    "extract": Purpose("omlx", QWEN4, temperature=0.0, max_tokens=16384),
-    "write": Purpose("omlx", QWEN4, temperature=0.7),
-    "repair": Purpose("omlx", QWEN4, temperature=0.3),
+    "compile": Purpose("omlx", QWEN4, temperature=0.2, extra=NO_THINKING),
+    "rank": Purpose("omlx", QWEN4, temperature=0.0, max_tokens=8192),
+    "extract": Purpose("omlx", QWEN4, temperature=0.0, max_tokens=8192, extra=NO_THINKING),
+    "write": Purpose("omlx", QWEN4, temperature=0.7, max_tokens=4096, extra=NO_THINKING),
+    "repair": Purpose("omlx", QWEN4, temperature=0.3, max_tokens=4096, extra=NO_THINKING),
 }
 
 # Transport policy. The timeout is per HTTP attempt; the budget is absolute per
 # call and is the only retry loop (no SDK retries underneath it).
-REQUEST_TIMEOUT_SECONDS = 300.0
+# Per HTTP attempt. oMLX sends nothing until a non-streamed reply is done, so
+# this is a wall clock per attempt: 8,192 tokens at the ~29 tok/s measured
+# under shared load is ~280 s, and 600 s leaves room for a slow night.
+REQUEST_TIMEOUT_SECONDS = 600.0
 CALL_ATTEMPT_BUDGET = 3
 BACKOFF_BASE_SECONDS = 2.0
 BACKOFF_CAP_SECONDS = 30.0
