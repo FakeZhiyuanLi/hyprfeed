@@ -296,9 +296,9 @@ different places.
 
 1. **Rotate** the Gemini and ElevenLabs keys exposed in public git history, and delete the
    unused secrets in `.env` and `.env.backup-before-two-voice`.
-2. ~~Archive this working tree~~. Done 2026-12-16: local branch `archive/podcast-v1`, not
-   pushed. It branches from the OLD local history, which contains the `.env` commit, so do not
-   push it as is. `runs/` and `audio/` are still gitignored and exist only on this Mac.
+2. ~~Archive this working tree~~. Done 2026-12-16: branch `archive/podcast-v1` on GitHub. It
+   is built on GitHub's cleaned `main`, so no `.env` commit is in its ancestry. `runs/` and
+   `audio/` are still gitignored and exist only on this Mac.
 3. Decide whether the 7 published episodes at `s3.tetrisatuci.org/hyperfeed/tech.xml` should
    stay up. A naive republish from a fresh machine will overwrite that feed.
 4. Correct the LabMon project record: the "Airflow + self-hosted" version is not in this repo.
