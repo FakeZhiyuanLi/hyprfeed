@@ -2,7 +2,7 @@
 
 # HyperFeed
 
-**One AI news story a day, fact-checked and narrated as a short vertical video.**
+**Tech, AI and robotics news, turned into a narrated daily video briefing.**
 
 Turns one fresh AI news story per day into a short vertical video: finds the story,
 extracts reporting notes from the source article, writes a script, verifies every
