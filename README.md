@@ -1,4 +1,8 @@
+![HyprFeed demo](docs/demo.gif)
+
 # HyperFeed
+
+**One AI news story a day, fact-checked and narrated as a short vertical video.**
 
 Turns one fresh AI news story per day into a short vertical video: finds the story,
 extracts reporting notes from the source article, writes a script, verifies every
