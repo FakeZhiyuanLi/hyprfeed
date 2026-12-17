@@ -1,0 +1,451 @@
+"""The eval harness, offline: two synthetic packets through the REAL stages and
+checks with the model, FactCG and Granite stubbed. Proves the run files and
+summary come out, mutation recall is computed, and diff/promote apply the
+promotion rule."""
+
+from __future__ import annotations
+
+import copy
+import json
+import re
+
+import pytest
+
+from hyperfeed import config
+from hyperfeed.eval import harness, labels
+from hyperfeed.eval import packets as packet_lib
+from hyperfeed.providers import gateway
+from hyperfeed.records import Fact, Packet, Source, Span
+from hyperfeed.storage import files
+
+SPANS_A = [
+    "Harbor Robotics said on Monday it will ship its Tern 3 arm in March.",
+    "The arm costs $4,200, the company said.",
+    "Rivals sell similar arms for about twice that price.",
+    "Chief executive Ada Moss said small workshops had asked for a cheaper arm.",
+    "Harbor Robotics employs 140 people in Leeds.",
+]
+SPANS_B = SPANS_A + ["Harbor Robotics also opened a second factory in Bradford."]
+
+FACTS = {
+    "f_ship": {"text": "Harbor Robotics will ship the Tern 3 arm in March.", "kind": "event",
+               "span_ids": [1], "status": "announced", "names": ["Harbor Robotics"],
+               "figures": [], "quote": None, "speaker": None},
+    "f_price": {"text": "The Tern 3 arm costs $4,200.", "kind": "figure", "span_ids": [2],
+                "status": "n/a", "names": [],
+                "figures": [{"value": "$4,200", "unit": "USD", "name": "Tern 3"}],
+                "quote": None, "speaker": None},
+    "f_staff": {"text": "Harbor Robotics employs 140 people in Leeds.", "kind": "figure",
+                "span_ids": [5], "status": "n/a", "names": ["Harbor Robotics"],
+                "figures": [{"value": "140", "unit": "people", "name": "Harbor Robotics"}],
+                "quote": None, "speaker": None},
+    # Invented figure: fails checks.facts' figure check and is never offered.
+    "f_bad": {"text": "The Tern 3 arm costs $9,999.", "kind": "figure", "span_ids": [2],
+              "status": "n/a", "names": [],
+              "figures": [{"value": "$9,999", "unit": "USD", "name": "Tern 3"}],
+              "quote": None, "speaker": None},
+    "f_factory": {"text": "Harbor Robotics opened a second factory in Bradford.", "kind": "event",
+                  "span_ids": [6], "status": "n/a", "names": ["Harbor Robotics"],
+                  "figures": [], "quote": None, "speaker": None},
+}
+
+_WORD = re.compile(r"[a-z0-9$][a-z0-9$,.]*[a-z0-9]|[a-z0-9]")
+_SOFT = frozenset("the a an its it is was that this of in on for to and said".split())
+
+
+def _words(text: str) -> set[str]:
+    return {w for w in _WORD.findall(text.lower()) if w not in _SOFT}
+
+
+def supported(premise: str, claim: str) -> bool:
+    return _words(claim) <= _words(premise)
+
+
+class Stubs:
+    """The model, FactCG and Granite. Every call is recorded through the
+    harness's recorder, the way the real gateway and verifiers do."""
+
+    def __init__(self, fail_write: Exception | None = None):
+        self.names: list[str] = []
+        self.fail_write = fail_write
+
+    def _record(self, recorder, purpose, name, **extra):
+        if recorder is not None:
+            recorder({"purpose": purpose, "name": name, "status": "ok", "latency_s": 0.01,
+                      "prompt_tokens": 100, "completion_tokens": 20, **extra})
+
+    def call(self, purpose, messages, schema, *, name, recorder=None, **_):
+        self.names.append(name)
+        self._record(recorder, purpose, name)
+        user = messages[1]["content"]
+        if name == "extract_facts":
+            keys = ["f_ship", "f_price", "f_staff", "f_bad"]
+            if "Bradford" in user:
+                keys.append("f_factory")
+            return {"facts": [FACTS[k] for k in keys]}
+        if name.startswith("write_"):
+            if self.fail_write is not None:
+                raise self.fail_write
+            enum = schema["properties"]["sentences"]["items"]["properties"]["fact_ids"]["items"]["enum"]
+            text = {m.group(1): m.group(2)
+                    for m in re.finditer(r"^(f\d+) \(.*?\): (.*)$", user, re.M)}
+            ids = [i for i in enum if i in text]
+            return {"headline": text[ids[0]].rstrip(".")[:120],
+                    "bullets": [{"text": text[ids[0]], "fact_ids": [ids[0]]}],
+                    "sentences": [{"text": text[i], "type": "fact", "fact_ids": [i]} for i in ids]}
+        if name == "decontext":
+            items = json.loads(user.split("Items:\n", 1)[1])
+            return {"items": [{"i": it["i"], "standalone": it["sentence"],
+                               "kind": "claim" if any(ch.isdigit() for ch in it["sentence"])
+                               or it["sentence"].lower().startswith(("that", "it", "this"))
+                               else "judgment"} for it in items]}
+        if name == "repair":
+            raise gateway.BadJSON("stub repair declines", "")
+        raise AssertionError(f"unexpected call {name}")
+
+    def factcg(self, pairs, *, recorder=None):
+        self._record(recorder, "verify.factcg", "factcg")
+        return [0.9 if supported(p, c) else 0.1 for p, c in pairs]
+
+    def granite(self, document, claim, *, recorder=None):
+        self._record(recorder, "verify.granite", "granite")
+        return {"supported": supported(document, claim), "raw": "stub", "seconds": 0.01}
+
+    def health(self, *, recorder=None):
+        self._record(recorder, "verify.health", "health")
+        return {"ok": True, "models": {"factcg": {"repo": "stub"}, "granite": {"repo": "stub"}}}
+
+
+def _packet(pid: str, tags: list[str], texts: list[str], prior: list[Fact] = ()) -> Packet:
+    text = " ".join(texts)
+    src = Source(f"https://example.test/{pid}", "Harbor ships Tern 3", "example.test", "2026-12-01",
+                 text, [Span(i, t) for i, t in enumerate(texts, 1)])
+    return Packet(pid, tags, src, list(prior), notes="synthetic")
+
+
+@pytest.fixture
+def evaldir(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "EVAL_DIR", tmp_path / "eval")
+    monkeypatch.setattr(config, "CITATION_WINDOW", 1)
+    monkeypatch.setattr(config, "FACTCG_SUPPORTED", 0.5)
+    monkeypatch.setattr(config, "FACTCG_BORDERLINE", (0.35, 0.65))
+    monkeypatch.setattr(config, "GRANITE_NIGHTLY_CAP", 40)
+    prior = [Fact("p1", "Harbor Robotics will ship its Tern 3 arm in March.", "claim", [])]
+    packet_lib.save_packets([
+        _packet("pkt-a", ["regular", "tech"], SPANS_A),
+        _packet("pkt-b-update", ["regular", "tech", "update"], SPANS_B, prior),
+    ])
+    return tmp_path / "eval"
+
+
+def _run(stubs: Stubs, **kw):
+    lines: list[str] = []
+    run_dir = harness.run(call=stubs.call, factcg=stubs.factcg, granite=stubs.granite,
+                          health=stubs.health, forward_calls=None, log=lines.append, **kw)
+    return run_dir, lines
+
+
+# ---------------------------------------------------------------- end to end
+
+
+def test_run_writes_packet_files_and_summary(evaldir):
+    stubs = Stubs()
+    run_dir, lines = _run(stubs, with_mutations=True)
+    assert run_dir.parent == evaldir / "runs"
+    names = sorted(p.name for p in files.list_files(run_dir / "packets", "*.json"))
+    assert names == ["pkt-a.json", "pkt-b-update.json"]
+    a = files.read_json(run_dir / "packets" / "pkt-a.json")
+    for key in ("packet_id", "facts", "spans", "variant", "mutations", "timings", "calls"):
+        assert key in a, key
+    assert a["packet_id"] == "pkt-a" and len(a["spans"]) == 5
+    assert {"extract", "write_full", "verify_full", "mutations"} <= set(a["timings"])
+    assert a["calls"] > 0 and a["usage"]["extract"]["attempts"] == 1
+    bad = next(f for f in a["facts"] if "$9,999" in f["text"])
+    assert bad["ok"] is False and bad["checks"]["figures"]["ok"] is False
+    assert bad["id"] not in a["variant"]["fact_ids"]          # never offered to the writer
+    assert a["variant"]["kind"] == "full" and not a["variant"]["dropped"]
+
+    summary = files.read_json(run_dir / "summary.json")
+    m = summary["metrics"]
+    assert m["packets"] == 2
+    assert m["facts"]["extracted"] == 9 and m["facts"]["failing_by_check"]["figures"] == 2
+    assert m["variants"]["attempted"] == 3                  # full, full, update
+    assert m["variants"]["by_kind"]["update"]["attempted"] == 1
+    assert m["variants"]["drop_rate"] is not None
+    assert sum(m["factcg_histogram"].values()) > 0
+    assert m["usage"]["llm"]["attempts"] == sum(1 for n in stubs.names)
+    assert m["usage"]["llm"]["prompt_tokens"] == 100 * len(stubs.names)
+    assert m["usage"]["verifier"]["attempts"] > 0
+    assert len(summary["config_hash"]) == 16
+    assert summary["config"]["verifier_models"] == {"factcg": {"repo": "stub"}, "granite": {"repo": "stub"}}
+    assert summary["config"]["purposes"]["extract"]["model"] == config.PURPOSES["extract"].model
+    assert files.read_json(run_dir / "manifest.json")["config_hash"] == summary["config_hash"]
+    # Slim call log: no prompts in the run directory.
+    calls = files.read_jsonl(run_dir / "calls.jsonl")
+    assert calls and all("request_messages" not in c for c in calls)
+    assert any("pkt-a" in line for line in lines) and any("mutations" in line for line in lines)
+
+
+def test_update_variant_is_offered_only_new_facts(evaldir):
+    run_dir, _ = _run(Stubs())
+    b = files.read_json(run_dir / "packets" / "pkt-b-update.json")
+    kinds = [v["kind"] for v in b["variants"]]
+    assert kinds == ["full", "update"]
+    by_text = {f["text"]: f["id"] for f in b["facts"]}
+    ship = by_text["Harbor Robotics will ship the Tern 3 arm in March."]
+    assert b["novelty"][ship] == "p1"
+    update = b["variants"][1]
+    assert ship not in update["fact_ids"]
+    assert by_text["Harbor Robotics opened a second factory in Bradford."] in update["fact_ids"]
+    assert b["variant"] == b["variants"][0]
+    # The labeller queues claims from BOTH variants (the "variants" list wins).
+    added = labels.build_queue(run_dir, limit=100)
+    claims = {i["claim"] for i in labels.read_queue()}
+    assert added == len(labels.read_queue()) > 0
+    assert "Harbor Robotics opened a second factory in Bradford." in claims
+    # Identical claim text in both variants is one item; the update variant is still read.
+    only_update = {k: v for k, v in b.items() if k != "variant"}
+    only_update["variants"] = [update]
+    assert {c["story_id"] for c in labels.candidates_from_packet(only_update)} == {"pkt-b-update#update"}
+    both = copy.deepcopy(b)                      # "variant" AND "variants": the list wins
+    both["variants"][1]["sentences"][0]["text"] = "A claim only the update makes."
+    assert "pkt-b-update#update" in {c["story_id"] for c in labels.candidates_from_packet(both)}
+
+
+def test_mutation_recall_is_computed_per_class_and_catcher(evaldir):
+    stubs = Stubs()
+    run_dir, _ = _run(stubs, with_mutations=True)
+    a = files.read_json(run_dir / "packets" / "pkt-a.json")
+    assert a["mutation_control"]["sentences"] >= 2 and a["mutation_control"]["other"] == "pkt-b-update"
+    muts = a["mutations"]
+    assert len(muts) >= 3 and len({m["cls"] for m in muts}) == len(muts)
+    swap = next(m for m in muts if m["cls"] == "figure_swap")
+    assert swap["caught"] is True and swap["mutated"] != swap["original"]
+    assert "deterministic" in swap["caught_by"]
+    m = files.read_json(run_dir / "summary.json")["metrics"]["mutations"]
+    fs = m["by_class"]["figure_swap"]
+    assert fs["n"] >= 1 and fs["recall"] == round(fs["caught"] / fs["n"], 4)
+    assert set(m["by_expected"]) <= {"deterministic", "model"}
+    assert m["overall"]["n"] == sum(c["n"] for c in m["by_class"].values())
+    assert m["applied"] == sum(len(files.read_json(p)["mutations"])
+                               for p in files.list_files(run_dir / "packets", "*.json"))
+    # Detection only: no repair call is ever made while scoring mutations.
+    calls = files.read_jsonl(run_dir / "calls.jsonl")
+    assert not [c for c in calls if c["harness_stage"] == "mutations" and c["name"] == "repair"]
+    assert [c for c in calls if c["harness_stage"] == "mutations"]
+
+
+def test_confounded_mutations_are_left_out_of_recall():
+    rec = {"packet_id": "x", "variants": [], "drafted": {},
+           "mutation_control": {"sentences": 3, "flagged": {"1": ["entailment"]}},
+           "mutations": [
+               {"cls": "figure_swap", "expected_catcher": "deterministic", "caught": True,
+                "confounded": True, "caught_by": ["deterministic"]},
+               {"cls": "figure_swap", "expected_catcher": "deterministic", "caught": False,
+                "confounded": False, "caught_by": []},
+               {"cls": "status_flip", "expected_catcher": "model", "caught": None,
+                "confounded": False, "error": {"stage": "mutation"}},
+           ]}
+    m = harness.mutation_metrics([rec])
+    fs = m["by_class"]["figure_swap"]
+    assert (fs["n"], fs["caught"], fs["recall"], fs["confounded"]) == (1, 0, 0.0, 1)
+    assert m["by_class"]["status_flip"]["errors"] == 1 and m["by_class"]["status_flip"]["recall"] is None
+    assert m["control"]["false_flag_rate"] == round(1 / 3, 4)
+
+
+# ---------------------------------------------------------- promote / diff
+
+
+def test_promote_and_diff_apply_the_promotion_rule(evaldir, capsys):
+    run_dir, _ = _run(Stubs(), with_mutations=True)
+    rid = run_dir.name
+    out: list[str] = []
+    assert harness.promote(rid, log=out.append) == 0
+    golden = files.read_json(evaldir / "golden.json")
+    assert golden["run_id"] == rid and golden["config_hash"]
+    assert harness.diff(rid, log=out.append) == 0 and "PASS: promotable" in out[-1]
+
+    summary = files.read_json(run_dir / "summary.json")
+    worse = copy.deepcopy(summary)
+    cls = next(iter(worse["metrics"]["mutations"]["by_class"]))
+    worse["metrics"]["mutations"]["by_class"][cls]["recall"] = -1.0
+    d = harness.diff_summaries(worse, golden)
+    assert any(r.startswith(f"mutations.by_class.{cls}.recall") for r in d["regressions"])
+
+    ok = copy.deepcopy(summary)
+    ok["metrics"]["variants"]["drop_rate"] = summary["metrics"]["variants"]["drop_rate"] + 0.05
+    assert harness.diff_summaries(ok, golden)["regressions"] == []
+    ok["metrics"]["variants"]["drop_rate"] += 0.01
+    assert [r for r in harness.diff_summaries(ok, golden)["regressions"] if "drop_rate" in r]
+
+    # A run without mutations cannot show the safety metrics are no worse.
+    bare_dir, _ = _run(Stubs())
+    d = harness.diff_summaries(files.read_json(bare_dir / "summary.json"), golden)
+    assert any("not measured" in r for r in d["regressions"])
+    assert harness.diff(bare_dir.name, log=out.append) == 1
+    assert harness.promote(bare_dir.name, log=out.append) == 1          # refused
+    assert files.read_json(evaldir / "golden.json")["run_id"] == rid
+    assert harness.promote(bare_dir.name, force=True, log=out.append) == 0
+    assert files.read_json(evaldir / "golden.json")["run_id"] == bare_dir.name
+    assert files.read_jsonl(evaldir / "golden-history.jsonl")[0]["golden"]["run_id"] == rid
+    assert harness.diff(bare_dir.name, against=rid, log=out.append) == 1
+
+
+def test_report_and_latest(evaldir, capsys):
+    run_dir, _ = _run(Stubs())
+    assert harness.resolve_run("latest") == run_dir
+    assert harness.main(["report", "latest"]) == 0
+    text = capsys.readouterr().out
+    assert run_dir.name in text and "drop rate" in text
+    assert harness.main(["report", "no-such-run"]) == 2
+
+
+def test_report_recomputes_an_unfinished_run(evaldir):
+    run_dir, _ = _run(Stubs())
+    whole = files.read_json(run_dir / "summary.json")
+    rebuilt = harness.load_summary(run_dir)
+    assert rebuilt["metrics"] == whole["metrics"]          # summary.json present: read as is
+    recs = [files.read_json(p) for p in files.list_files(run_dir / "packets", "*.json")]
+    assert harness.summarise(sorted(recs, key=lambda r: r["packet_id"]))["facts"] == whole["metrics"]["facts"]
+
+
+# --------------------------------------------------------------- samples
+
+
+def test_samples_write_one_file_per_sample_and_report_medians(evaldir):
+    run_dir, _ = _run(Stubs(), samples=2, packet_ids=["pkt-a"])
+    names = sorted(p.name for p in files.list_files(run_dir / "packets", "*.json"))
+    assert names == ["pkt-a.json", "pkt-a.s2.json"]
+    summary = files.read_json(run_dir / "summary.json")
+    assert summary["samples"] == 2 and len(summary["per_sample"]) == 2
+    assert summary["metrics"]["facts"]["extracted"] == 4
+
+
+# ----------------------------------------------------------- failure paths
+
+
+def test_a_stage_fault_is_a_drop_not_a_dead_run(evaldir):
+    stubs = Stubs(fail_write=gateway.BudgetExhausted(3, gateway.EmptyResponse("nothing")))
+    run_dir, _ = _run(stubs, tags=["update"])
+    b = files.read_json(run_dir / "packets" / "pkt-b-update.json")
+    assert [v["dropped"] for v in b["variants"]] == ["error:budget_exhausted"] * 2
+    m = files.read_json(run_dir / "summary.json")["metrics"]
+    assert m["variants"]["dropped_by_kind"] == {"error:budget_exhausted": 2}
+    assert m["variants"]["drop_rate"] == 1.0 and m["variants"]["drafted"] == 0
+
+
+def test_a_code_bug_stops_the_run(evaldir):
+    with pytest.raises(TypeError):
+        _run(Stubs(fail_write=TypeError("wrong call")), packet_ids=["pkt-a"])
+
+
+def test_unhealthy_or_unreachable_verifier_refuses_to_start(evaldir):
+    stubs = Stubs()
+    stubs.health = lambda *, recorder=None: {"ok": False, "llama_server": "down"}
+    with pytest.raises(harness.HarnessError, match="not healthy"):
+        _run(stubs)
+
+    def down(*, recorder=None):
+        raise gateway.BudgetExhausted(3, gateway.TransportFault("refused", "connection"))
+    stubs.health = down
+    with pytest.raises(harness.HarnessError, match="docs/verifier.md"):
+        _run(stubs)
+    assert not files.list_files(evaldir / "runs", "*")
+
+
+def test_unknown_packet_id_is_refused(evaldir):
+    with pytest.raises(harness.HarnessError, match="unknown packet"):
+        _run(Stubs(), packet_ids=["nope"])
+
+
+def test_granite_off_spends_no_granite(evaldir):
+    stubs = Stubs()
+    run_dir, _ = _run(stubs, use_granite=False, with_mutations=True)
+    summary = files.read_json(run_dir / "summary.json")
+    assert summary["granite_budget"]["used"] == 0 and summary["metrics"]["granite"]["checks"] == 0
+
+
+# ------------------------------------------------------------- pure parts
+
+
+@pytest.mark.parametrize("text,new", [
+    ("Asana completed the five-year engineering project in just two weeks.", False),
+    ("Asana completed the five-year engineering project in three weeks.", True),   # figure changed
+    ("Asana said customers can now buy its agent as a separate product.", True),  # words changed
+    # Live run 20261216T211759Z: a richer restatement of a prior note is not news.
+    ("Asana believes the five-year engineering project took just two weeks with AI "
+     "coding agents working in parallel.", False),
+])
+def test_novelty_rule(text, new):
+    prior = [Fact("p1", "Asana used AI to complete a five-year engineering project in just two weeks.",
+                  "claim", [])]
+    assert harness.is_new(Fact("f1", text, "claim", [1]), prior) is new
+
+
+def test_novelty_shares_over_the_smaller_fact_and_folds_plurals():
+    prior = [Fact("p4", "AI solution cost $12,000 compared to $6 million for staffing.", "claim", [])]
+    richer = Fact("f6", "Model and infrastructure costs came to about $12,000, compared with Asana's "
+                        "roughly $6 million estimate for the previous staffing plan.", "claim", [1])
+    assert harness.matching_prior(richer, prior) == "p4"
+    # Same words, different figure: still news.
+    assert harness.is_new(Fact("f7", "AI solution cost $15,000 compared to $6 million for staffing.",
+                               "claim", [1]), prior)
+
+
+def test_caches_do_not_resend_and_refund_granite_budget():
+    from hyperfeed.stages.verify import GraniteBudget
+    sent = []
+    fc = harness.CachedFactCG(lambda pairs, recorder=None: sent.append(list(pairs)) or [0.5] * len(pairs),
+                              recorder=None)
+    assert fc([("p", "a"), ("p", "b")]) == [0.5, 0.5]
+    assert fc([("p", "a"), ("p", "c")]) == [0.5, 0.5]
+    assert sent == [[("p", "a"), ("p", "b")], [("p", "c")]] and fc.hits == 1
+
+    budget = GraniteBudget(5)
+    g = harness.CachedGranite(lambda d, c, recorder=None: {"supported": True}, None, budget)
+    assert budget.take() and g("d", "c") == {"supported": True}
+    assert budget.take() and g("d", "c") == {"supported": True}
+    assert (budget.used, budget.remaining, g.hits) == (1, 4, 1)
+
+
+def test_median_tree_counts_missing_ints_as_zero():
+    got = harness.median_tree([{"d": {"thin": 2}}, {"d": {}}, {"d": {"thin": 1}}])
+    assert got == {"d": {"thin": 1}}
+    assert harness.median_tree([{"r": None}, {"r": 0.5}]) == {"r": 0.5}
+
+
+def test_config_hash_tracks_prompts_and_thresholds(monkeypatch):
+    base = harness.config_hash(harness.config_snapshot())
+    monkeypatch.setattr(config, "FACTCG_SUPPORTED", 0.55)
+    assert harness.config_hash(harness.config_snapshot()) != base
+    monkeypatch.undo()
+    from hyperfeed.stages import write
+    monkeypatch.setattr(write, "SYSTEM_PROMPT", write.SYSTEM_PROMPT + " ")
+    assert harness.config_hash(harness.config_snapshot()) != base
+
+
+def test_a_deleted_headline_is_restored_for_mutation_scoring():
+    from hyperfeed.records import Sentence, Variant
+    v = Variant("s", "full", ["f1"], headline="",
+                sentences=[Sentence(0, "Gone.", "fact", ["f1"], deleted=True),
+                           Sentence(1, "Kept one.", "fact", ["f1"])],
+                detail=json.dumps({"headline_deleted": "Old headline"}))
+    clean = harness.clean_variant(v)
+    assert clean.headline == "Old headline" and [s.idx for s in clean.sentences] == [0]
+    v.detail = "{}"
+    assert harness.clean_variant(v).headline == "Kept one."
+
+
+def test_a_failed_control_skips_mutations_without_killing_the_run(evaldir, monkeypatch):
+    real = harness._verify
+
+    def verify(variant, facts, spans, ctx, *, scoring=False):
+        if scoring:   # the control is the first detection-only verification
+            raise gateway.BudgetExhausted(3, gateway.TransportFault("gone", "connection"))
+        return real(variant, facts, spans, ctx, scoring=scoring)
+    monkeypatch.setattr(harness, "_verify", verify)
+    run_dir, _ = _run(Stubs(), with_mutations=True, packet_ids=["pkt-a"])
+    a = files.read_json(run_dir / "packets" / "pkt-a.json")
+    assert a["mutation_control"]["skipped"] == "control verification failed"
+    assert a["mutation_control"]["error"]["kind"] == "budget_exhausted"
+    assert a["mutations"] == [] and files.read_json(run_dir / "summary.json")

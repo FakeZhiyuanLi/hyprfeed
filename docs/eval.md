@@ -1,0 +1,205 @@
+# The eval harness
+
+The harness runs frozen story packets through the real pipeline stages
+(extract, write, verify) and scores the result. It is how a change to a
+model, a prompt, a threshold or a check is judged before it is trusted. M1
+runs it on frozen packets only; there is no live pipeline yet.
+
+Code: `hyperfeed/eval/harness.py`. Packets: `hyperfeed/eval/packets.py`
+(stored in `$HYPERFEED_EVAL_DIR/packets/`, default `~/data/hyperfeed-eval/`).
+Mutations: `hyperfeed/eval/mutations.py`. Tests: `tests/test_harness.py`.
+
+## Before you run: the verifier tunnel
+
+The harness calls oMLX on ms1 (extract, write, decontext, repair) and the
+verifier host on rack1 (FactCG and Granite Guardian). On ms1 the verifier is
+reached through an SSH tunnel. Start it and check it as described in
+[verifier.md](verifier.md#reach-it-from-ms1-development-tunnel):
+
+```sh
+pgrep -f '18090:10.80.72.166:8090' >/dev/null || \
+  ssh -f -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 \
+      -L 127.0.0.1:18090:10.80.72.166:8090 rack1
+curl -s http://127.0.0.1:18090/health | head -c 200; echo
+```
+
+A run calls `/health` first. If the verifier is unreachable or not healthy,
+the run stops before it writes anything (exit code 2).
+
+oMLX on ms1 is shared with another project. Keep runs small unless you need
+the whole set.
+
+## Run
+
+All commands run on ms1 in `~/code/hyperfeed`.
+
+```sh
+~/.local/bin/uv run python -m hyperfeed.eval.harness run \
+    [--samples N] [--packets id,id] [--tags t,t] [--no-granite] [--mutations]
+```
+
+- `--packets`: comma-separated packet ids. List them with
+  `uv run python -m hyperfeed.eval.packets list`.
+- `--tags`: keep packets that carry ALL the given tags (for example
+  `v1_failure`, `update`, `regular`, `sports`).
+- `--samples N`: run each packet N times. The summary reports the median of
+  each metric. Packet files for sample k > 1 are `<id>.s<k>.json`.
+- `--no-granite`: set the Granite budget to 0, so FactCG decides alone. Use
+  it for a fast run; its safety numbers are not comparable with a Granite run.
+- `--mutations`: also measure how many planted errors the verifier catches
+  (see below). This makes the most calls: one control verification plus one
+  verification per mutation, per packet.
+
+What happens per packet:
+
+1. `extract` turns the source spans into facts, and `checks.facts` checks
+   each fact against its cited spans.
+2. `write` drafts a `full` variant from the facts that passed.
+3. For a packet with `prior_facts` (tag `update`), `write` also drafts an
+   `update` variant. It is offered only the facts that are new (rule below).
+4. `verify` checks every variant: deterministic checks, decontextualisation,
+   FactCG, and Granite while the budget lasts. Then one repair, a recheck,
+   deletion, and the drop rule.
+5. With `--mutations`, the surviving sentences of the verified full variant
+   are mutated and re-verified.
+
+One `GraniteBudget` (`config.GRANITE_NIGHTLY_CAP`) is shared by the whole run,
+mutations included. A Granite verdict already paid for in the run is reused
+and does not spend budget. FactCG scores are cached the same way, because the
+model is deterministic.
+
+A stage that fails (a transport fault, a provider refusal, the verifier going
+down) drops that story as `error:<kind>`, and the run goes on. A `TypeError`,
+`AttributeError`, `KeyError` or `NameError` means the code is wrong, so it
+stops the run.
+
+### The update novelty rule
+
+A fact is NOT new when some prior fact has:
+
+- the same figures, in both directions (`checks.numbers.same_figure`), and
+- shared content words covering at least 60% of the SMALLER fact's content
+  words (`NOVELTY_MIN_SHARED`). The smaller side, because a new article
+  restates an old note with more detail: measured against the new fact's own
+  words, "$12,000 compared with Asana's roughly $6 million estimate for the
+  previous staffing plan" scored 25% against the prior "AI solution cost
+  $12,000 compared to $6 million for staffing" and was offered as news.
+
+Content words are lowercase tokens of 3 or more characters that are not
+stopwords and not bare digits, with a trailing plural "s" dropped, cut to a
+5-character prefix so that "applied" and "applications", and "cost" and
+"costs", match. Each packet file records the decision in
+`novelty` (fact id to the matching prior fact id, or null when new).
+
+Prior facts are not offered as recap facts. They carry no spans of this
+source, so a recap sentence could not be verified.
+
+### Mutations
+
+`eval.mutations.mutate_all` plants at most one error per class (figure swap,
+near-miss name, status flip, fabricated quote, sign-off padding, prompt echo,
+and others) in a fact sentence. `other` is the next packet by id that is a
+different story. Only verification runs on a mutated variant: the repair call
+is refused, so the score measures detection, not repair.
+
+- **Caught**: round one fails the mutated sentence, or adds a story-level
+  blocking defect that the control did not have.
+- **Control**: the same sentences, unmutated, verified the same way. A
+  sentence that the control already fails is a false flag (reported as
+  `control.false_flag_rate`).
+- **Confounded**: the mutation landed on a sentence that the control already
+  failed. Nothing can be learned from it, so it is left out of recall.
+- **caught_by**: `model` when the blocking check came from a model
+  (entailment, context/transition claim, decontext failure), otherwise
+  `deterministic`. Compare it with each mutation's `expected_catcher`.
+
+## Read the results
+
+A run writes `$HYPERFEED_EVAL_DIR/runs/<UTC run id>/`:
+
+| File | Contents |
+| --- | --- |
+| `manifest.json` | arguments, config snapshot and its hash; written first |
+| `packets/<id>.json` | `packet_id`, `facts` (with every check result), `spans`, `variant` (full), `variants` (full and update), `novelty`, `mutation_control`, `mutations`, `timings` per stage in seconds, `calls`, `usage`, `error` |
+| `calls.jsonl` | every model and verifier call record, tagged with packet and stage, prompts and bodies stripped (the full records also go to `var/calls.jsonl`) |
+| `summary.json` | the metrics below, the config, its hash and the Granite budget |
+
+Print a summary with:
+
+```sh
+~/.local/bin/uv run python -m hyperfeed.eval.harness report RUN_ID   # or: latest
+```
+
+If a run stopped before it wrote `summary.json`, `report` recomputes the
+metrics from the packet files it did write.
+
+Metrics in `summary.json` under `metrics`:
+
+- `facts`: extracted, ok, and `failing_by_check` (blocking and advisory checks).
+- `variants`: attempted, drafted, published (kept), `dropped_by_kind`
+  (`thin`, `undraftable`, `unverifiable`, `error:<kind>`), `drop_rate`, and
+  the same per kind.
+- `sentences`: spoken, deleted, `deleted_by_check` (from `delete_reason`),
+  deleted headlines and bullets, and repairs attempted and accepted.
+- `granite`: checks run, verdicts skipped for budget, and memo reuses.
+- `factcg_histogram`: final FactCG scores in 0.1 bins (headline, bullets and
+  spoken sentences).
+- `mutations`: recall `overall`, `by_expected` catcher, `by_class` (each with
+  `caught_by`, `confounded` and `errors`), and the control false-flag rate.
+- `usage`: LLM attempts, tokens and seconds; verifier attempts and seconds;
+  and the same per purpose.
+- `timings`: seconds per stage, summed over packets.
+
+The config hash covers the model and settings of each purpose, the verifier
+models reported by `/health`, the thresholds in `config.py`, the stage
+constants, and a hash of every prompt. Two runs with the same hash ran the
+same configuration.
+
+## Promote and diff
+
+The golden summary (`$HYPERFEED_EVAL_DIR/golden.json`) is the baseline a
+change must not make worse.
+
+```sh
+~/.local/bin/uv run python -m hyperfeed.eval.harness diff RUN_ID            # against golden
+~/.local/bin/uv run python -m hyperfeed.eval.harness diff RUN_ID --against OTHER_RUN_ID
+~/.local/bin/uv run python -m hyperfeed.eval.harness promote RUN_ID [--force]
+```
+
+The promotion rule:
+
+- No safety metric is worse. The safety metrics are the mutation recalls:
+  overall, per expected catcher, and per class. A recall that the golden run
+  measured and the new run did not is a regression, so a run without
+  `--mutations` cannot be promoted over one with it.
+- The drop rate rises by at most 5 points (`DROP_RATE_SLACK`).
+
+`diff` prints each regression, a note for each new metric, and every other
+metric that changed. It exits 1 when there is a regression. `promote` runs the
+same diff against the current golden and refuses (exit 1) when it finds a
+regression, unless you pass `--force`. The old golden is appended to
+`golden-history.jsonl` before it is replaced.
+
+With few packets, a recall moves in large steps (one mutation out of three is
+33 points). Compare runs with the same packets and samples, and use
+`--samples` when a decision depends on a small difference.
+
+## Label
+
+The FactCG thresholds are uncalibrated until the owner labels about 200
+claims. Every run directory is a labelling source:
+
+```sh
+~/.local/bin/uv run python -m services.labeller.server --build-from RUN_DIR --limit 200
+```
+
+It reads `packets/*.json` and queues claims from every variant (the
+`variants` list). See [labelling.md](labelling.md) for the labeller and for
+`calibrate`.
+
+## Tests
+
+```sh
+~/.local/bin/uv run pytest -q tests/test_harness.py      # offline, stubbed models
+~/.local/bin/uv run python -m hyperfeed.eval.harness selfcheck
+```
