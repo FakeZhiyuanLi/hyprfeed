@@ -52,6 +52,7 @@ import copy
 import json
 import re
 from dataclasses import dataclass, field
+from collections.abc import Sequence
 from typing import Any, Callable
 
 from hyperfeed import config
@@ -151,6 +152,12 @@ def _check_sentence(sentence: Sentence, facts: dict[str, Fact], spans: dict[int,
     return sentence_checks.check_sentence(sentence, facts, spans, window=config.CITATION_WINDOW)
 
 
+def _anchor_span_ids(claims, fact_ids, facts: dict[str, Fact], spans: dict[int, Span],
+                     window: int) -> set[int]:
+    from hyperfeed.checks import sentences as sentence_checks
+    return sentence_checks.anchor_span_ids(claims, fact_ids, facts, spans, window)
+
+
 def _story_problems(sentences: list[Sentence]) -> list:
     from hyperfeed.checks import prose
     return prose.story_problems(sentences)
@@ -204,9 +211,13 @@ def headline_sentence(variant: Variant) -> Sentence:
     return Sentence(0, variant.headline, "fact", ids)
 
 
-def premise(fact_ids: list[str], facts: dict[str, Fact], spans: dict[int, Span],
-            window: int = config.CITATION_WINDOW) -> str:
-    """The cited facts' spans +/- window, joined in source order."""
+def premise_ids(fact_ids: list[str], facts: dict[str, Fact], spans: dict[int, Span],
+                window: int = config.CITATION_WINDOW, claims: Sequence[str] = ()) -> list[int]:
+    """The cited facts' spans +/- window, plus the span that first names any
+    name a claim takes from a cited fact but the window never names
+    (checks.sentences.anchor_span_ids), in source order."""
+    if not any(f in facts for f in fact_ids):
+        return []
     wanted: set[int] = set()
     for fid in fact_ids:
         fact = facts.get(fid)
@@ -214,7 +225,15 @@ def premise(fact_ids: list[str], facts: dict[str, Fact], spans: dict[int, Span],
             continue
         for sid in fact.span_ids:
             wanted.update(range(sid - window, sid + window + 1))
-    return " ".join(spans[i].text for i in sorted(wanted) if i in spans)
+    if claims:
+        wanted |= _anchor_span_ids(claims, fact_ids, facts, spans, window)
+    return [i for i in sorted(wanted) if i in spans]
+
+
+def premise(fact_ids: list[str], facts: dict[str, Fact], spans: dict[int, Span],
+            window: int = config.CITATION_WINDOW, claims: Sequence[str] = ()) -> str:
+    """premise_ids' spans joined in source order."""
+    return " ".join(spans[i].text for i in premise_ids(fact_ids, facts, spans, window, claims))
 
 
 # ----------------------------------------------------------- decontext
@@ -370,13 +389,17 @@ def _check_round(units: list[_Unit], facts: dict[str, Fact], spans: dict[int, Sp
     pairs: list[tuple[str, str]] = []
     scored: list[tuple[_Unit, str, list[int]]] = []
     for u in claimable:
-        text = premise(u.sentence.fact_ids, facts, spans)
+        claims = [u.sentence.verdicts.get("decontext") or u.sentence.text]
+        ids = premise_ids(u.sentence.fact_ids, facts, spans,
+                          claims=list(dict.fromkeys([u.sentence.text, claims[0]])))
+        # Recorded so the label queue shows the owner exactly this evidence.
+        u.sentence.verdicts["premise_spans"] = ids
+        text = " ".join(spans[i].text for i in ids)
         if not text:
             u.sentence.verdicts.update(factcg=None, granite=None, entailment=UNSUPPORTED)
             u.defects.append({"check": "entailment", "blocking": True,
                               "detail": "no cited source sentences to check against"})
             continue
-        claims = [u.sentence.verdicts.get("decontext") or u.sentence.text]
         drift = decontext_drift(u.sentence.text, claims[0]) if claims[0] != u.sentence.text else []
         if drift:
             # The rewrite changed more than the subject: check what will be

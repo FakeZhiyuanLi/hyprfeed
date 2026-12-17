@@ -4,7 +4,7 @@ Run on ms1 in ~/code/hyperfeed (docs/eval.md; the verifier tunnel of
 docs/verifier.md must be up):
 
     python -m hyperfeed.eval.harness run [--samples N] [--packets id,id] [--tags t,t]
-                                         [--no-granite] [--mutations]
+                                         [--no-granite | --granite-cap N] [--mutations]
     python -m hyperfeed.eval.harness promote RUN_ID [--force]
     python -m hyperfeed.eval.harness diff RUN_ID [--against golden|RUN_ID]
     python -m hyperfeed.eval.harness report RUN_ID
@@ -20,7 +20,10 @@ RUN_ID may be "latest". A run writes config.EVAL_DIR/runs/<UTC run id>/:
 Per packet: extract(source) -> facts; a "full" variant from the ok facts;
 for a packet with prior_facts also an "update" variant offered only the facts
 that are NEW (see is_new); each variant is written then verified. One
-GraniteBudget (config.GRANITE_NIGHTLY_CAP) is shared by the whole run.
+GraniteBudget (config.GRANITE_NIGHTLY_CAP, or --granite-cap) is shared by the
+whole run. The nightly cap is sized for one night's ~15 stories; a run over
+all 55 packets spent it early (the first full baseline wanted 160 checks and
+got 40), so calibration runs raise it.
 
 With --mutations the verified full variant's surviving sentences are mutated
 (eval.mutations.mutate_all, `other` = a different story's packet) and ONLY the
@@ -846,7 +849,7 @@ def select_packets(all_packets: list[Packet], packet_ids: list[str] | None,
 
 
 def run(*, samples: int = 1, packet_ids: list[str] | None = None, tags: list[str] | None = None,
-        use_granite: bool = True, with_mutations: bool = False,
+        use_granite: bool = True, with_mutations: bool = False, granite_cap: int | None = None,
         call: Callable = gateway.json_call, factcg: Callable = verifiers.factcg,
         granite: Callable = verifiers.granite, health: Callable | None = verifiers.health,
         forward_calls: Callable[[dict], None] | None = gateway.log_call,
@@ -855,6 +858,9 @@ def run(*, samples: int = 1, packet_ids: list[str] | None = None, tags: list[str
     gateway/verifier signatures, including the `recorder=` keyword."""
     if samples < 1:
         raise HarnessError("--samples must be at least 1")
+    if granite_cap is not None and granite_cap < 0:
+        raise HarnessError("--granite-cap must be at least 0")
+    cap = 0 if not use_granite else (config.GRANITE_NIGHTLY_CAP if granite_cap is None else granite_cap)
     all_packets = packet_lib.load_packets()
     chosen = select_packets(all_packets, packet_ids, tags)
     run_id = run_id or _new_run_id()
@@ -879,16 +885,16 @@ def run(*, samples: int = 1, packet_ids: list[str] | None = None, tags: list[str
         calls.stage = ""
 
     snapshot = config_snapshot(models)
-    budget = verify_stage.GraniteBudget(None if use_granite else 0)
+    budget = verify_stage.GraniteBudget(cap)
     args = {"samples": samples, "packets": [p.id for p in chosen], "tags": tags or [],
-            "granite": use_granite, "mutations": with_mutations}
+            "granite": use_granite, "granite_cap": cap, "mutations": with_mutations}
     files.write_json(run_dir / "manifest.json",
                      {"run_id": run_id, "started": _now(), "args": args,
                       "config": snapshot, "config_hash": config_hash(snapshot)}, immutable=True)
     ctx = _Context(call=call, factcg=factcg, granite=granite, budget=budget, calls=calls,
                    with_mutations=with_mutations, all_packets=all_packets)
     log(f"run {run_id}: {len(chosen)} packet(s) x {samples} sample(s), "
-        f"granite {'on' if use_granite else 'off'}, mutations {'on' if with_mutations else 'off'}")
+        f"granite {f'on (cap {cap})' if use_granite else 'off'}, mutations {'on' if with_mutations else 'off'}")
     started = time.monotonic()
     per_sample: list[list[dict]] = []
     for sample in range(1, samples + 1):
@@ -906,7 +912,7 @@ def run(*, samples: int = 1, packet_ids: list[str] | None = None, tags: list[str
     summary = {
         "run_id": run_id, "finished": _now(), "seconds": round(time.monotonic() - started, 1),
         "args": args, "samples": samples, "config": snapshot, "config_hash": config_hash(snapshot),
-        "granite_budget": {"enabled": use_granite, "cap": config.GRANITE_NIGHTLY_CAP if use_granite else 0,
+        "granite_budget": {"enabled": use_granite, "cap": cap,
                            "used": budget.used, "remaining": budget.remaining,
                            "run_cache_hits": ctx.granite.hits},
         "factcg_run_cache_hits": ctx.factcg.hits,
@@ -1046,7 +1052,10 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--samples", type=int, default=1)
     r.add_argument("--packets", help="comma-separated packet ids")
     r.add_argument("--tags", help="comma-separated tags; a packet must carry all of them")
-    r.add_argument("--no-granite", action="store_true", help="Granite budget 0 (FactCG only)")
+    g = r.add_mutually_exclusive_group()
+    g.add_argument("--no-granite", action="store_true", help="Granite budget 0 (FactCG only)")
+    g.add_argument("--granite-cap", type=int, default=None,
+                   help=f"Granite checks for the whole run (default {config.GRANITE_NIGHTLY_CAP})")
     r.add_argument("--mutations", action="store_true", help="score mutation recall too")
     p = sub.add_parser("promote", help="make a run's summary the golden one")
     p.add_argument("run_id")
@@ -1061,7 +1070,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if a.cmd == "run":
             run(samples=a.samples, packet_ids=_csv(a.packets), tags=_csv(a.tags),
-                use_granite=not a.no_granite, with_mutations=a.mutations)
+                use_granite=not a.no_granite, with_mutations=a.mutations,
+                granite_cap=a.granite_cap)
             return 0
         if a.cmd == "promote":
             return promote(a.run_id, force=a.force)

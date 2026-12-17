@@ -397,3 +397,15 @@ def test_an_idle_connection_does_not_block_the_server():
         idle.close()
         httpd.shutdown()
         httpd.server_close()
+
+
+
+def test_evidence_includes_the_verifiers_recorded_premise_spans(tmp_path):
+    # verify may add a span that first names the claim's subject; the owner
+    # must see the evidence the score was computed on, not just the window.
+    s = sentence(0, "Acme X1 costs $5.", ["f6"], score=0.9)
+    s["verdicts"]["premise_spans"] = [1, 5, 6, 7]
+    labels.build_queue(write_run(tmp_path, [packet("p1", [s])]))
+    item = labels.read_queue()[0]
+    assert [e["id"] for e in item["evidence"]] == [1, 5, 6, 7]
+    assert [e["id"] for e in item["evidence"] if e["cited"]] == [6]

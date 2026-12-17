@@ -35,7 +35,7 @@ All commands run on ms1 in `~/code/hyperfeed`.
 
 ```sh
 ~/.local/bin/uv run python -m hyperfeed.eval.harness run \
-    [--samples N] [--packets id,id] [--tags t,t] [--no-granite] [--mutations]
+    [--samples N] [--packets id,id] [--tags t,t] [--no-granite | --granite-cap N] [--mutations]
 ```
 
 - `--packets`: comma-separated packet ids. List them with
@@ -46,6 +46,12 @@ All commands run on ms1 in `~/code/hyperfeed`.
   each metric. Packet files for sample k > 1 are `<id>.s<k>.json`.
 - `--no-granite`: set the Granite budget to 0, so FactCG decides alone. Use
   it for a fast run; its safety numbers are not comparable with a Granite run.
+- `--granite-cap N`: Granite checks for the whole run (default
+  `GRANITE_NIGHTLY_CAP`, 40). The default is sized for one night of ~15
+  stories. A run over all 55 packets spends it early: the first full
+  baseline wanted 160 checks and got 40, so 61 of its 63 FactCG deletions
+  never had a second opinion. Use about 250 for a calibration run (~1 hour
+  more at 9-28 s per check).
 - `--mutations`: also measure how many planted errors the verifier catches
   (see below). This makes the most calls: one control verification plus one
   verification per mutation, per packet.

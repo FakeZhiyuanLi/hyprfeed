@@ -38,7 +38,7 @@ from hyperfeed.checks.facts import BLOCKING_FACT_CHECKS
 from hyperfeed.checks.prose import Defect
 from hyperfeed.records import SENTENCE_TYPES, Fact, Sentence, Span
 
-__all__ = ["Defect", "check_sentence", "quoted_in"]
+__all__ = ["Defect", "anchor_span_ids", "check_sentence", "quoted_in"]
 
 _QUOTED_RE = re.compile(r"[“\"]([^”\"]+)[”\"]|‘(.+?)’(?![A-Za-z])")
 
@@ -137,10 +137,7 @@ def _fact_defects(sentence: Sentence, facts: dict[str, Fact],
 
     # Names.
     known = [n for s in all_spans for n in names_mod.names_in(s.text)]
-    fact_names = " ".join([f.text for f in cited_facts]
-                          + [n for f in cited_facts for n in f.names]
-                          + [f.speaker or "" for f in cited_facts]
-                          + [g.name for f in cited_facts for g in f.figures])
+    fact_names = _carried(cited_facts)
     for name in names_mod.name_spans(text):
         found = {s.id for s in all_spans if _mentioned(name.text, s.text, known)}
         where = _where(found, cited, window_ids)
@@ -234,6 +231,43 @@ def _fact_defects(sentence: Sentence, facts: dict[str, Fact],
 
 def _unquoted(text: str) -> str:
     return _QUOTED_RE.sub(" ", text or "")
+
+
+def _carried(cited_facts: list[Fact]) -> str:
+    """Everything the cited facts say a name with: a name found here was
+    resolved by the extractor, not borrowed by the writer."""
+    return " ".join([f.text for f in cited_facts]
+                    + [n for f in cited_facts for n in f.names]
+                    + [f.speaker or "" for f in cited_facts]
+                    + [g.name for f in cited_facts for g in f.figures])
+
+
+def anchor_span_ids(claims: Sequence[str], fact_ids: Sequence[str], facts: dict[str, Fact],
+                    spans: dict[int, Span], window: int = config.CITATION_WINDOW) -> set[int]:
+    """The span that first names each name a claim uses, when the cited spans
+    (+/- window) never name it but a cited fact carries it. That is the
+    advisory name_from_elsewhere case: the source says "It achieves ..." and
+    named the subject paragraphs earlier, and the extractor resolved it. A
+    verifier shown only the cited spans cannot resolve "It" and fails a true
+    claim: 27 of the 63 FactCG deletions in the first full M1 baseline were
+    this. A name no cited fact carries gets no anchor; check_sentence already
+    blocks it."""
+    cited_facts = [facts[f] for f in fact_ids if f in facts]
+    cited = {i for f in cited_facts for i in f.span_ids if i in spans}
+    if not cited:
+        return set()
+    window_ids = _window_ids(cited, spans, window)
+    all_spans = [spans[k] for k in sorted(spans)]
+    known = [n for s in all_spans for n in names_mod.names_in(s.text)]
+    carried = _carried(cited_facts)
+    out: set[int] = set()
+    for claim in claims:
+        for name in names_mod.name_spans(claim or ""):
+            found = {s.id for s in all_spans if _mentioned(name.text, s.text, known)}
+            if _where(found, cited, window_ids) == "elsewhere" \
+                    and _mentioned(name.text, carried, known):
+                out.add(min(found))
+    return out
 
 
 def _mentioned(name: str, text: str, known: list[str]) -> bool:

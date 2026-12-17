@@ -732,3 +732,42 @@ def test_live_decontext_and_repair_schemas_are_accepted(clean_checks):
     print(out.dropped, [(s.text, s.deleted, s.verdicts.get("decontext")) for s in out.sentences])
     print(json.loads(out.detail)["repair"].get("accepted"), json.loads(out.detail)["repair"].get("reason"))
     assert json.loads(out.detail)["repair"]["attempted"] is True
+
+
+# ------------------------------------------------------------ premise anchors
+# The first full M1 baseline deleted "Harvey Tenet achieves state-of-the-art
+# performance on LAB Contracts" at FactCG 0.04: the cited span says "It
+# achieves ...", and the span naming Harvey Tenet sat paragraphs earlier.
+
+ANCHOR_SPANS = {
+    1: Span(1, "Harvey introduced Harvey Tenet, its first open-weight model."),
+    2: Span(2, "The firm trained it with outside researchers."),
+    3: Span(3, "Training took four months."),
+    4: Span(4, "The data came from public filings."),
+    5: Span(5, "It achieves the top score on LAB Contracts."),
+    6: Span(6, "Pricing was not disclosed."),
+}
+ANCHOR_FACTS = {
+    "f1": Fact("f1", "Harvey Tenet achieves the top score on LAB Contracts.", "claim", [5],
+               names=["Harvey Tenet", "LAB Contracts"]),
+    "f2": Fact("f2", "It achieves the top score on LAB Contracts.", "claim", [5]),
+}
+
+
+def test_premise_adds_the_span_that_first_names_a_carried_subject():
+    claim = "Harvey Tenet achieves the top score on LAB Contracts."
+    assert vf.premise_ids(["f1"], ANCHOR_FACTS, ANCHOR_SPANS, window=1, claims=[claim]) == [1, 4, 5, 6]
+    assert vf.premise(["f1"], ANCHOR_FACTS, ANCHOR_SPANS, window=1, claims=[claim]).startswith(
+        ANCHOR_SPANS[1].text + " " + ANCHOR_SPANS[4].text)
+
+
+def test_premise_adds_no_anchor_for_a_name_no_cited_fact_carries():
+    # A borrowed name: check_sentence blocks it, and the premise must not
+    # hand the verifier the context that would make it look supported.
+    claim = "Harvey Tenet achieves the top score on LAB Contracts."
+    assert vf.premise_ids(["f2"], ANCHOR_FACTS, ANCHOR_SPANS, window=1, claims=[claim]) == [4, 5, 6]
+
+
+def test_premise_without_claims_is_the_window_alone():
+    assert vf.premise_ids(["f1"], ANCHOR_FACTS, ANCHOR_SPANS, window=1) == [4, 5, 6]
+    assert vf.premise_ids(["f9"], ANCHOR_FACTS, ANCHOR_SPANS, claims=["Harvey Tenet."]) == []

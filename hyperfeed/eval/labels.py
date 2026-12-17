@@ -188,12 +188,18 @@ def candidates_from_packet(packet: dict, window: int | None = None) -> list[dict
                                for fid in fids):
                 continue
             cited = sorted({i for fid in fids for i in fact_spans[fid]})
+            verdicts = s.get("verdicts") or {}
             shown = sorted({j for i in cited for j in range(i - window, i + window + 1) if j in spans})
+            # The verifier's own premise when it recorded one: it may add the
+            # span that first names the claim's subject, and the owner must
+            # judge the same evidence the score was computed on.
+            recorded = verdicts.get("premise_spans")
+            if isinstance(recorded, list):
+                shown = sorted(set(shown) | {int(j) for j in recorded if int(j) in spans})
             iid = item_id_for(packet_id, text)
             if iid in seen:
                 continue
             seen.add(iid)
-            verdicts = s.get("verdicts") or {}
             out.append({
                 "item_id": iid,
                 "packet_id": packet_id,

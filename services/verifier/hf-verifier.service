@@ -25,9 +25,10 @@ Environment=HF_VERIFIER_PORT=8090
 WorkingDirectory=/opt/hyperfeed-verifier
 ExecStart=/home/ubuntu/bench/.venv/bin/python /opt/hyperfeed-verifier/server.py
 # The llama-server child is in this unit's cgroup: stopping the unit stops it,
-# and MemoryMax covers both models (~2 GB FactCG + ~5.7 GB Guardian at ctx 4096,
-# plus ~1.7 GB of FactCG attention for one max-length pair; server.py batches
-# so that no forward pass needs more).
+# and MemoryMax covers both models (~2.4 GB FactCG + ~6.3 GB Guardian at ctx 4096,
+# plus ~1.2 GB of FactCG attention for one max-length pair, measured on rack1;
+# server.py batches so that no forward pass needs more, and caps Guardian's
+# host-RAM prompt cache at 256 MiB: its 8 GiB default OOM-killed this unit).
 KillMode=control-group
 TimeoutStopSec=40
 Restart=on-failure

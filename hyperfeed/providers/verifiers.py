@@ -62,6 +62,12 @@ FACTCG_PAIRS_PER_REQUEST = 8
 # Small on purpose: a host that is down for three attempts is down for the
 # night, and the caller fails the claims closed.
 ATTEMPT_BUDGET = 3
+# Waits before attempts 2 and 3. They must outlast a RESTART, not a blip: the
+# full M1 baseline lost a story when systemd OOM-killed the host and its three
+# attempts all landed in the ~21 s it took to come back (RestartSec=10 plus
+# ~11 s of model load), the gateway's 2 s and 4 s waits spanning only 6 s of
+# it. 15 s then 30 s reaches 45 s past the first failure.
+BACKOFF_SECONDS = (15.0, 30.0)
 _SNIPPET = 500
 
 
@@ -119,7 +125,7 @@ def _client(timeout: float) -> httpx.Client:
 
 
 def _backoff(attempt: int) -> float:
-    return min(config.BACKOFF_BASE_SECONDS * (2 ** (attempt - 1)), config.BACKOFF_CAP_SECONDS)
+    return BACKOFF_SECONDS[min(attempt, len(BACKOFF_SECONDS)) - 1]
 
 
 def _request(method: str, path: str, *, name: str, body: dict | None, timeout: float,

@@ -87,6 +87,8 @@ FACTCG_DIR = MODELS / "FactCG-DeBERTa-v3-Large"
 FACTCG_REPO = "yaxili96/FactCG-DeBERTa-v3-Large"
 FACTCG_BATCH = 8
 FACTCG_MAX_TOKENS = 2048
+# Granite's host-RAM prompt cache, MiB (llama-server --cache-ram; default 8192).
+GRANITE_CACHE_RAM_MIB = 256
 # DeBERTa's attention memory grows with batch * longest_sequence**2. A fixed
 # batch of 8 is fine for cited-span premises (~100-300 tokens) and fatal for
 # long ones: 8 pairs of ~1,650 tokens OOM-killed the whole unit (MemoryMax=10G)
@@ -289,13 +291,22 @@ class Granite:
         args = [str(LLAMA_BIN), "-m", str(GRANITE_GGUF), "-t", str(THREADS), "-tb", str(THREADS),
                 "-c", str(CTX), "-np", "1", "--host", "127.0.0.1", "--port", str(LLAMA_PORT),
                 "--no-webui", "--cache-prompt"]
+        help_text = subprocess.run([str(LLAMA_BIN), "--help"], capture_output=True,
+                                   text=True).stdout
         # Anonymous memory instead of a file mapping: M0 measured RSS ~5.6 GB
         # either way, but with no page cache to be evicted under pressure.
-        if "--load-mode" in subprocess.run([str(LLAMA_BIN), "--help"], capture_output=True,
-                                           text=True).stdout:
+        if "--load-mode" in help_text:
             args += ["--load-mode", "none"]
         else:
             args += ["--no-mmap"]
+        # llama-server keeps every finished prompt's KV state in a host-RAM
+        # cache that defaults to 8 GiB, on top of the ~6 GB model. It grew
+        # 0.4 GB in three minutes of replayed traffic and, in the first full
+        # M1 baseline, reached MemoryMax: systemd OOM-killed the unit and a
+        # story was lost. The prefix reuse that makes a check ~9 s instead of
+        # ~28 s lives in the single slot's own KV, not in this cache.
+        if "--cache-ram" in help_text:
+            args += ["--cache-ram", str(GRANITE_CACHE_RAM_MIB)]
         self.args = args
         self.stopping = False
         self.proc = subprocess.Popen(args, stdin=subprocess.DEVNULL)

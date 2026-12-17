@@ -82,10 +82,18 @@ request and reply). The token never enters a record.
 | FactCG, 1 pair of ~2,000 tokens | 10.4 s |
 | FactCG, 8 pairs of ~2,000 tokens (one per forward pass) | 75.7 s |
 
-Memory: python+FactCG ~1.8 GB RSS (up to ~3.7 GB during a max-length pair),
-llama-server ~5.7 GB RSS at ctx 4,096; unit `MemoryMax=10G`. A max-length
-pair still pushes the cgroup to its limit and the kernel reclaims page cache
-(memory.events `max` rises) without an OOM kill.
+Memory: python+FactCG ~2.4 GB RSS (up to ~3.6 GB during a ~1,900-token
+pair), llama-server ~6.05 GB RSS at ctx 4,096 once warm; unit `MemoryMax=10G`.
+The cgroup's `memory.current` sits near 10 GB because it counts page cache
+(the GGUF read at load); the kernel reclaims that without an OOM kill.
+
+`--cache-ram 256` is required. llama-server keeps finished prompts' KV state
+in a host-RAM cache that defaults to 8 GiB. In the first full M1 baseline
+(2026-12-17) it grew until systemd OOM-killed the unit after 7.5 hours. The
+client's three attempts all fell inside the ~21 s restart, and one story was
+dropped. With the cap, 40 replayed Guardian checks held llama-server flat at
+~6.05 GB after the first 90 s. The client now waits 15 s, then 30 s, between
+attempts (`verifiers.BACKOFF_SECONDS`), which outlasts a restart.
 
 *One live run measured Guardian at 32-48 s per check: prompt evaluation was
 normal (17-21 tok/s) but generation fell from 5.4 to 0.3 tok/s. The

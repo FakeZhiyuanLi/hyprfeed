@@ -207,7 +207,7 @@ def test_transport_error_retries_then_succeeds(monkeypatch, sleeps):
     assert len(server.requests) == 3
     assert [r["status"] for r in records] == ["connection", "http_503", "ok"]
     assert [r["attempt"] for r in records] == [1, 2, 3]
-    assert sleeps == [config.BACKOFF_BASE_SECONDS, config.BACKOFF_BASE_SECONDS * 2]
+    assert sleeps == list(verifiers.BACKOFF_SECONDS)
 
 
 def test_budget_is_absolute(monkeypatch, sleeps):
@@ -542,3 +542,10 @@ def test_live_wrong_token_is_rejected(monkeypatch):
     with pytest.raises(verifiers.Rejected) as info:
         verifiers.factcg([(DOC, "x")], recorder=lambda r: None)
     assert info.value.status == 401
+
+
+def test_retries_outlast_a_service_restart():
+    # systemd restarts an OOM-killed host after RestartSec=10 and its models
+    # load in ~11 s; the attempts must still be trying past that.
+    assert len(verifiers.BACKOFF_SECONDS) == verifiers.ATTEMPT_BUDGET - 1
+    assert sum(verifiers.BACKOFF_SECONDS) >= 40

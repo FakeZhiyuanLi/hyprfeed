@@ -449,3 +449,18 @@ def test_a_failed_control_skips_mutations_without_killing_the_run(evaldir, monke
     assert a["mutation_control"]["skipped"] == "control verification failed"
     assert a["mutation_control"]["error"]["kind"] == "budget_exhausted"
     assert a["mutations"] == [] and files.read_json(run_dir / "summary.json")
+
+
+
+def test_granite_cap_sets_the_run_budget(evaldir):
+    run_dir, _ = _run(Stubs(), granite_cap=1)
+    summary = files.read_json(run_dir / "summary.json")
+    assert summary["granite_budget"]["cap"] == 1 and summary["args"]["granite_cap"] == 1
+    assert summary["granite_budget"]["used"] <= 1
+    with pytest.raises(harness.HarnessError):
+        _run(Stubs(), granite_cap=-1)
+
+
+def test_default_granite_cap_is_the_nightly_cap(evaldir):
+    run_dir, _ = _run(Stubs())
+    assert files.read_json(run_dir / "summary.json")["granite_budget"]["cap"] == 40
