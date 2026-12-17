@@ -85,6 +85,30 @@ def test_build_queue_items_carry_windowed_source_evidence(tmp_path):
     assert [e["id"] for e in queue["Acme X1 is out."]["evidence"]] == [2, 3, 4, 5, 6]
 
 
+def test_deleted_claims_are_queued_separately_with_full_weight(tmp_path):
+    p = packet("p1", [
+        sentence(0, "Kept one.", ["f2"], score=0.9),
+        sentence(1, "It was deleted.", ["f4"], score=0.1, deleted=True),
+        sentence(2, "Gone context.", ["f4"], type="context", deleted=True),
+        sentence(3, "Also deleted.", ["f6"], score=0.3, deleted=True),
+        sentence(4, "Kept two.", ["f7"], score=0.8),
+    ])
+    p["variant"]["sentences"][1]["delete_reason"] = "entailment"
+    assert [i["claim"] for i in labels.candidates_from_packet(p)] == ["Kept one.", "Kept two."]
+    gone = {i["claim"]: i for i in labels.candidates_from_packet(p, deleted=True)}
+    assert set(gone) == {"It was deleted.", "Also deleted."}
+    # A deleted line was never heard: the context is the last line that survived.
+    assert gone["Also deleted."]["previous"] == "Kept one."
+    assert gone["It was deleted."]["deleted"] and gone["It was deleted."]["delete_reason"] == "entailment"
+    run = write_run(tmp_path, [p])
+    assert labels.build_queue(run) == 2
+    assert all(not i["deleted"] for i in labels.read_queue())
+    assert labels.add_deleted(run) == 2
+    assert labels.add_deleted(run) == 0                 # already queued
+    added = [i for i in labels.read_queue() if i["deleted"]]
+    assert {(i["stratum"], i["weight"]) for i in added} == {("deleted", 1.0)}
+
+
 def test_a_claim_with_incomplete_evidence_is_left_out():
     # Showing part of a claim's evidence invites an "unsupported" label for a
     # claim whose support simply was not shown; it would skew the threshold.
@@ -188,6 +212,37 @@ def test_latest_label_wins_and_the_file_is_append_only():
     labels.record("i2", "judgment")
     assert labels.next_item() is None
     assert len(labels.export_pairs(include=labels.LABELS)) == 3
+
+
+def test_a_model_labeller_is_recorded_and_an_owner_answer_overrides_it():
+    _queue(2)
+    labels.record("i0", "supported", "fine", by="claude-opus-5-5")
+    labels.record("i1", "unsupported", by="claude-opus-5-5")
+    assert labels.latest_labels()["i0"]["by"] == "claude-opus-5-5"
+    report = labels.calibrate()
+    assert report["labelled_by"] == {"claude-opus-5-5": 2}
+    assert any("stand-in for the owner" in w for w in report["warnings"])
+    labels.record("i1", "supported")                   # the page answers as the owner
+    assert labels.latest_labels()["i1"]["by"] == "owner"
+    assert labels.calibrate()["labelled_by"] == {"claude-opus-5-5": 1, "owner": 1}
+    with pytest.raises(ValueError):
+        labels.record("i0", "supported", by="  ")
+
+
+def test_agreement_compares_the_owner_with_a_side_file(eval_dir):
+    _queue(3)
+    side = eval_dir / "labels" / "side.jsonl"
+    for iid, label in (("i0", "supported"), ("i1", "unsupported"), ("i2", "supported")):
+        files.append_jsonl(side, {"item_id": iid, "label": label, "note": "", "by": "model"})
+    labels.record("i0", "supported")
+    labels.record("i1", "supported", "fine")
+    labels.record("i2", "supported", by="model")        # not the owner's: ignored
+    report = labels.agreement(side)
+    assert (report["compared"], report["agree"], report["rate"]) == (2, 1, 0.5)
+    assert report["waiting"] == ["i2"]
+    assert report["pairs"] == {"supported/supported": 1, "supported/unsupported": 1}
+    [d] = report["disagreements"]
+    assert (d["item_id"], d["owner"], d["other"], d["note"]) == ("i1", "supported", "unsupported", "fine")
 
 
 def test_record_refuses_unknown_labels_and_items():

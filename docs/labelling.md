@@ -34,6 +34,18 @@ rest is a random sample. Every item records a weight for its group, and
 If you run the command again, it adds only items that are not already queued
 or labelled.
 
+`--build-from` queues only the claims that survived verification. A
+threshold is judged by the claims it drops as well, so also queue the claims
+the verifier deleted:
+
+```sh
+~/.local/bin/uv run python -m services.labeller.server --add-deleted-from RUN_DIR
+```
+
+This adds every deleted claim of the run, not a sample, as stratum `deleted`
+with weight 1. The page does not show that an item was deleted, so this does
+not change your answer.
+
 ## Start and stop
 
 Run on ms1:
@@ -119,6 +131,19 @@ Use the note to say why. Skipped items are not used for calibration.
 
 Use the optional note for anything a later reader needs, for example "wrong
 name: base vs Pro" or "status: announced, not shipped".
+
+## Labels written by a model
+
+Each line in `labels.jsonl` records who answered in `by`. The page writes
+`owner`. A model can stand in for the owner (`labels.record(..., by="<model>")`),
+but its labels are not ground truth. `calibrate` counts the labels by labeller
+in `labelled_by` and gives a warning when a model wrote any of them. When you
+answer an item that a model labelled, your answer wins, because the latest
+answer always wins.
+
+To measure how much a model's labels can be trusted, hold out a random sample.
+The model's answers for those items go in a side file. The owner labels them
+blind on the page, and then the two are compared.
 
 ## Target counts
 

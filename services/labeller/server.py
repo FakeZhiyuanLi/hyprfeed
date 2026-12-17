@@ -420,6 +420,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--allow-host", action="append", default=[], metavar="NAME",
                     help="another host name the page may be reached by (repeatable)")
     ap.add_argument("--build-from", type=Path, metavar="RUN_DIR", help="append items from a harness run, then exit")
+    ap.add_argument("--add-deleted-from", type=Path, metavar="RUN_DIR",
+                    help="append every claim the verifier deleted in a harness run, then exit")
+    ap.add_argument("--agreement", type=Path, metavar="SIDE_FILE",
+                    help="compare the owner's answers with another labeller's side file, then exit")
     ap.add_argument("--limit", type=int, default=200)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--calibrate", action="store_true", help="print the threshold sweep as JSON, then exit")
@@ -431,6 +435,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.build_from:
         added = labels.build_queue(args.build_from, limit=args.limit, seed=args.seed)
         print(f"queued {added} new items -> {labels.queue_path()}; progress {labels.progress()}")
+        return 0
+    if args.add_deleted_from:
+        added = labels.add_deleted(args.add_deleted_from, seed=args.seed)
+        print(f"queued {added} deleted claims -> {labels.queue_path()}; progress {labels.progress()}")
+        return 0
+    if args.agreement:
+        print(json.dumps(labels.agreement(args.agreement), indent=1, ensure_ascii=False))
         return 0
     if args.calibrate:
         print(json.dumps(labels.calibrate(), indent=1))

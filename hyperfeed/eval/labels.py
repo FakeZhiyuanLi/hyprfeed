@@ -152,13 +152,19 @@ def _variants(packet: dict) -> list[dict]:
     return []
 
 
-def candidates_from_packet(packet: dict, window: int | None = None) -> list[dict]:
+def candidates_from_packet(packet: dict, window: int | None = None, *, deleted: bool = False) -> list[dict]:
     """Labelling items for one harness packet. Pure.
 
     Every non-deleted bullet, and every non-deleted sentence of type "fact",
     whose cited facts all exist and all have spans in the source. A claim
     citing nothing has no evidence to judge it by, and the verifiers fail it
     closed anyway; a claim whose evidence is incomplete would be mislabelled.
+
+    With deleted=True, the DELETED claims instead, under the same rules. A
+    queue of survivors only cannot measure a false drop: every claim the
+    verifier wrongly deleted is missing from it, and those are the claims a
+    threshold is calibrated against. A deleted line was never heard, so its
+    "previous" is the last line that survived.
     """
     window = config.CITATION_WINDOW if window is None else window
     packet_id = str(packet["packet_id"])
@@ -172,11 +178,16 @@ def candidates_from_packet(packet: dict, window: int | None = None) -> list[dict
         previous = {"bullet": "", "sentence": variant.get("headline", "")}
         for s, where in rows:
             text = (s.get("text") or "").strip()
-            if s.get("deleted") or not text:
+            if not text:
                 continue
+            gone = bool(s.get("deleted"))
             # The line before, as the reader heard it: a pronoun subject is
             # claim-bearing and only resolvable against it (v1 pitfall).
-            prior, previous[where] = previous[where], text
+            prior = previous[where]
+            if not gone:
+                previous[where] = text
+            if gone != deleted:
+                continue
             if where == "sentence" and s.get("type") != "fact":
                 continue
             fids = s.get("fact_ids", [])
@@ -210,6 +221,8 @@ def candidates_from_packet(packet: dict, window: int | None = None) -> list[dict
                 "decontext": verdicts.get("decontext"),
                 "evidence": [{"id": j, "text": spans[j], "cited": j in cited} for j in shown],
                 "cited_ids": cited,
+                "deleted": gone,
+                "delete_reason": s.get("delete_reason") or "",
                 "model": {
                     "factcg": factcg_score(verdicts.get("factcg")),
                     "granite": verdicts.get("granite"),
@@ -281,6 +294,25 @@ def build_queue(run_dir: Path, *, limit: int = 200, seed: int = 0) -> int:
     return added
 
 
+def add_deleted(run_dir: Path, *, seed: int = 0) -> int:
+    """Append EVERY deleted claim of a harness run as stratum "deleted", weight
+    1.0; returns how many. The run's kept claims were sampled from a pool
+    that never held these, so taking all of them, rather than a sample,
+    leaves the kept strata's weights correct. Already queued or labelled
+    items are skipped."""
+    run_dir = Path(run_dir)
+    known = {i["item_id"] for i in read_queue()} | set(latest_labels())
+    found: list[dict] = []
+    for path in files.list_files(run_dir / "packets", "*.json"):
+        packet = files.read_json(path)
+        found += [c for c in candidates_from_packet(packet, deleted=True) if c["item_id"] not in known]
+    found.sort(key=lambda c: c["item_id"])
+    random.Random(seed).shuffle(found)
+    for item in found:
+        files.append_jsonl(queue_path(), {**item, "stratum": "deleted", "weight": 1.0, "run": run_dir.name})
+    return len(found)
+
+
 # ------------------------------------------------------------------ answering
 
 def get_item(item_id: str) -> dict | None:
@@ -299,14 +331,21 @@ def next_item() -> dict | None:
     return None
 
 
-def record(item_id: str, label: str, note: str = "") -> dict:
+def record(item_id: str, label: str, note: str = "", by: str = "owner") -> dict:
     """Append one answer. Raises on an unknown label or item: a typo must not
-    become a silent row that calibrate() quietly ignores."""
+    become a silent row that calibrate() quietly ignores.
+
+    `by` says who answered ("owner" from the page, or a model name). A model's
+    labels are a stand-in for the owner's, so calibrate() reports the mix; an
+    owner answer given later for the same item still wins, as any later one does."""
     if label not in LABELS:
         raise BadLabel(f"label must be one of {LABELS}, got {label!r}")
     if get_item(item_id) is None:
         raise UnknownItem(f"no queued item {item_id!r}")
-    rec = {"item_id": item_id, "label": label, "note": (note or "").strip(),
+    by = (by or "").strip()
+    if not by:
+        raise ValueError("by must name who answered")
+    rec = {"item_id": item_id, "label": label, "note": (note or "").strip(), "by": by,
            "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     files.append_jsonl(labels_path(), rec)
     return rec
@@ -320,6 +359,30 @@ def progress() -> dict:
     for rec in done.values():
         counts[rec["label"]] += 1
     return {"total": len(queue), "labelled": len(done), "remaining": len(queue) - len(done), **counts}
+
+
+def agreement(other: Path, *, by: str = "owner") -> dict:
+    """Compare the latest `by` answers in labels.jsonl with another labeller's
+    answers kept in a side file (same record shape, e.g. a model's answers
+    for a held-out sample the owner then labels blind). Only items both have
+    answered count. Returns counts and every disagreement."""
+    mine = {k: v for k, v in latest_labels().items() if (v.get("by") or "owner") == by}
+    theirs: dict[str, dict] = {}
+    for rec in files.read_jsonl(Path(other)):
+        theirs[rec["item_id"]] = rec
+    both = sorted(set(mine) & set(theirs))
+    claims = {i["item_id"]: i["claim"] for i in read_queue()}
+    pairs: dict[str, int] = {}
+    differ = []
+    for iid in both:
+        a, b = mine[iid]["label"], theirs[iid]["label"]
+        pairs[f"{a}/{b}"] = pairs.get(f"{a}/{b}", 0) + 1
+        if a != b:
+            differ.append({"item_id": iid, "claim": claims.get(iid, ""), by: a, "other": b,
+                           "note": mine[iid].get("note", ""), "other_note": theirs[iid].get("note", "")})
+    agree = len(both) - len(differ)
+    return {"compared": len(both), "agree": agree, "rate": _ratio(agree, len(both)),
+            "waiting": sorted(set(theirs) - set(mine)), "pairs": pairs, "disagreements": differ}
 
 
 def evidence_text(item: dict) -> str:
@@ -387,6 +450,7 @@ def calibrate(*, thresholds: tuple[float, ...] = SWEEP, max_false_drop: float = 
     """
     done = latest_labels()
     counts = {label: 0 for label in LABELS}
+    by: dict[str, int] = {}
     points: list[tuple[float, str, float]] = []
     final_points: list[tuple[float, str, float]] = []
     unscored = 0
@@ -395,6 +459,8 @@ def calibrate(*, thresholds: tuple[float, ...] = SWEEP, max_false_drop: float = 
         if rec is None:
             continue
         counts[rec["label"]] += 1
+        who = rec.get("by") or "owner"       # rows from before `by` existed came from the page
+        by[who] = by.get(who, 0) + 1
         if rec["label"] not in ("supported", "unsupported"):
             continue
         w = float(item.get("weight") or 1.0) if weighted else 1.0
@@ -416,8 +482,12 @@ def calibrate(*, thresholds: tuple[float, ...] = SWEEP, max_false_drop: float = 
                         f"want at least {MIN_PER_CLASS} of each before trusting a threshold")
     if unscored:
         warnings.append(f"{unscored} labelled items have no FactCG score")
+    if set(by) - {"owner"}:
+        warnings.append("labels by " + ", ".join(f"{k}: {v}" for k, v in sorted(by.items()))
+                        + "; a model labeller is a stand-in for the owner, not ground truth")
     return {
         "labels": counts,
+        "labelled_by": by,
         "n_scored": len(points),
         "n_supported": n_sup,
         "n_unsupported": n_uns,
