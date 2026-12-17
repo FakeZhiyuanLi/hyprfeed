@@ -1,0 +1,192 @@
+"""hyperfeed.checks.facts: a fact is checked against its cited SOURCE spans."""
+
+from __future__ import annotations
+
+import pytest
+
+from hyperfeed.checks.facts import BLOCKING_FACT_CHECKS, check_fact
+from hyperfeed.records import Fact, Figure, Span
+
+SPANS = {s.id: s for s in [
+    Span(1, "Gemini Robotics 2 includes three models."),
+    Span(2, "Gemini Robotics ER 2 identifies key moments with almost 90 percent accuracy."),
+    Span(3, "Google notes that ER 2 can classify video frames with almost 60 percent accuracy."),
+    Span(4, "Nvidia calls the Vera Rubin platform extreme-codesigned."),
+    Span(5, "“We are shipping it now,” said Jensen Huang, Nvidia’s chief executive."),
+    Span(6, "He added that it is in full production."),
+    Span(7, "Apple shipped macOS 26.2 last December."),
+    Span(8, "Over 5,000 labs applied and 278 were selected, at a cost of $5B."),
+    Span(9, "Apple reportedly plans to launch a foldable iPhone next year."),
+    Span(10, "OpenAI Chief Executive Sam Altman said OpenAI Codex now resolves 90% of issues."),
+]}
+
+
+def fact(text, span_ids, **kw):
+    kw.setdefault("kind", "claim")
+    return check_fact(Fact("f1", text, span_ids=span_ids, **kw), SPANS)
+
+
+def failed(f):
+    return {k for k, v in f.checks.items() if not v["ok"]}
+
+
+def test_every_check_is_recorded_with_ok_and_detail():
+    f = fact("Over 5,000 labs applied.", [8], kind="figure")
+    assert set(BLOCKING_FACT_CHECKS) <= set(f.checks)
+    for v in f.checks.values():
+        assert isinstance(v["ok"], bool) and isinstance(v["detail"], str)
+    assert f.ok
+
+
+def test_a_clean_figure_fact_passes():
+    f = fact("Gemini Robotics ER 2 identifies key moments with almost 90% accuracy.", [2],
+             kind="figure", figures=[Figure("90%", "%", "Gemini Robotics ER 2")],
+             names=["Gemini Robotics ER 2"])
+    assert f.ok, f.checks
+
+
+@pytest.mark.parametrize("span_ids, problem", [
+    ([], "citations"),
+    ([99], "citations"),
+    ([2, 99], "citations"),
+])
+def test_citations_must_exist(span_ids, problem):
+    f = fact("Gemini Robotics ER 2 hits 90%.", span_ids)
+    assert problem in failed(f) and not f.ok
+
+
+def test_shape():
+    assert "shape" in failed(fact("", [2]))
+    assert "shape" in failed(fact("x", [2], kind="opinion"))
+    assert "shape" in failed(fact("x", [2], status="launched"))
+
+
+def test_a_figure_absent_from_the_cited_spans_fails():
+    f = fact("Over 5,000 labs applied.", [7], kind="figure")
+    assert "figures" in failed(f)
+    assert "uncited span 8" in f.checks["figures"]["detail"]
+
+
+def test_an_invented_figure_in_the_figures_list_fails():
+    f = fact("Labs applied.", [8], kind="figure", figures=[Figure("6,000")])
+    assert "figures" in failed(f)
+
+
+def test_a_rounded_figure_passes_but_a_more_precise_one_does_not():
+    assert fact("About 5,000 labs applied.", [8]).ok
+    assert "figures" in failed(fact("Exactly 5,012 labs applied.", [8]))
+
+
+def test_figure_units_and_scales():
+    assert fact("It cost $5 billion.", [8], figures=[Figure("$5 billion", "USD")]).ok
+    assert "figures" in failed(fact("It cost 5 billion.", [8], figures=[Figure("5", "%")]))
+
+
+def test_run6_name_figure_misattribution_fails_binding():
+    f = fact("Gemini Robotics 2 identifies key moments with almost 90% accuracy.", [2],
+             figures=[Figure("90%", "%", "Gemini Robotics 2")])
+    assert {"binding", "near_miss"} <= failed(f)
+    assert "Gemini Robotics ER 2" in f.checks["binding"]["detail"]
+
+
+def test_shorthand_in_the_source_still_binds_the_full_name():
+    assert fact("Gemini Robotics ER 2 classifies video frames with almost 60% accuracy.",
+                [3], figures=[Figure("60%", "%", "Gemini Robotics ER 2")]).ok
+
+
+def test_a_title_between_names_does_not_refute():
+    assert fact("OpenAI Codex resolves 90% of issues.", [10],
+                figures=[Figure("90%", "%", "OpenAI Codex")]).ok
+
+
+def test_a_name_the_spans_do_not_use_is_advisory_unless_a_near_miss():
+    f = fact("Alphabet's Gemini Robotics ER 2 identifies key moments.", [2],
+             names=["Alphabet"])
+    assert f.ok and not f.checks["names_unsourced"]["ok"]
+
+
+def test_quote_must_be_verbatim_in_a_cited_span():
+    good = fact("Huang said they are shipping it now.", [5], kind="quote",
+                quote="We are shipping it now", speaker="Jensen Huang", status="shipped")
+    assert good.ok, good.checks
+    changed = fact("Huang said it ships now.", [5], kind="quote",
+                   quote="We are shipping all of it now", speaker="Jensen Huang")
+    assert "quote" in failed(changed)
+    uncited = fact("Huang said it ships.", [6], kind="quote",
+                   quote="We are shipping it now", speaker="Jensen Huang")
+    assert "quote" in failed(uncited)
+
+
+def test_curly_apostrophe_quote_passes():
+    spans = {1: Span(1, "“There’s a lot going on,” said Hassan Shahidi.")}
+    f = check_fact(Fact("f1", "Shahidi said a lot is going on.", "quote", [1],
+                        quote="There's a lot going on.", speaker="Hassan Shahidi"), spans)
+    assert f.ok, f.checks
+
+
+def test_quote_speaker_may_be_named_in_the_neighbouring_span():
+    spans = {1: Span(1, "Hassan Shahidi runs the lab."),
+             2: Span(2, "“There’s a lot going on,” he said.")}
+    f = check_fact(Fact("f1", "Shahidi said a lot is going on.", "quote", [2],
+                        quote="There's a lot going on", speaker="Hassan Shahidi"), spans)
+    assert f.ok, f.checks
+    f = check_fact(Fact("f1", "Someone said a lot is going on.", "quote", [2],
+                        quote="There's a lot going on", speaker="Sam Altman"), spans)
+    assert "quote" in failed(f)
+
+
+def test_quote_without_speaker_or_words_fails():
+    assert "quote" in failed(fact("Huang spoke.", [5], kind="quote",
+                                  quote="We are shipping it now"))
+    assert "quote" in failed(fact("Huang spoke.", [5], kind="quote"))
+
+
+def test_status_conflict_fails_the_fact():
+    f = fact("macOS 26.2 is arriving in December.", [7], kind="event", status="announced")
+    assert "status" in failed(f)
+    assert fact("Apple shipped macOS 26.2 last December.", [7], kind="event",
+                status="shipped").ok
+
+
+def test_rumor_stated_as_fact_fails():
+    f = fact("Apple plans to launch a foldable iPhone next year.", [9], kind="event",
+             status="announced")
+    assert "status" in failed(f)
+    assert fact("Apple reportedly plans to launch a foldable iPhone next year.", [9],
+                kind="event", status="rumored").ok
+
+
+@pytest.mark.parametrize("text", [
+    "Nvidia says Vera Rubin is extreme-codesigned.",
+    "The platform is revolutionary and best-in-class.",
+    "Nvidia calls Vera Rubin an industry-leading, cutting-edge platform.",
+])
+def test_marketing_only_claims_fail(text):
+    f = fact(text, [4])
+    assert "marketing" in failed(f) and not f.ok
+
+
+@pytest.mark.parametrize("text, span_ids", [
+    ("Nvidia's Vera Rubin, which it calls revolutionary, delivers 50 petaflops.", [4]),
+    ("Gemini Robotics ER 2 identifies key moments, a breakthrough for robot training "
+     "on household tasks.", [2]),
+    ("Apple shipped macOS 26.2 last December.", [7]),
+])
+def test_claims_with_checkable_content_are_not_marketing(text, span_ids):
+    assert "marketing" not in failed(fact(text, span_ids))
+
+
+def test_a_quoted_superlative_is_not_marketing():
+    f = check_fact(Fact("f1", "Huang called it revolutionary.", "quote", [1],
+                        quote="revolutionary", speaker="Jensen Huang"),
+                   {1: Span(1, "“It is revolutionary,” said Jensen Huang.")})
+    assert "marketing" not in failed(f)
+
+
+def test_recheck_replaces_old_results():
+    f = Fact("f1", "Over 5,000 labs applied.", "figure", [7])
+    check_fact(f, SPANS)
+    assert not f.ok
+    f.span_ids = [8]
+    check_fact(f, SPANS)
+    assert f.ok, f.checks

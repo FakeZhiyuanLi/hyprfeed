@@ -1,0 +1,691 @@
+"""Verification: every written sentence is checked against the SOURCE spans.
+
+Steps, per round (verify_variant runs at most two rounds):
+
+  1. Deterministic. checks.sentences.check_sentence on the headline (as a
+     fact sentence citing every bullet's facts), each bullet and each spoken
+     sentence; checks.prose.story_problems on the spoken story.
+  2. Decontextualise. One batched model call rewrites each sentence with a
+     pronoun or demonstrative subject into a standalone statement, using the
+     sentence before it, and classifies it as claim or judgment. The rewrite
+     is used ONLY for checking; the spoken text is unchanged. v1 shipped
+     "That is a research demo" after a sentence saying the system was in full
+     production: it reads as framing and asserts a contradicting fact.
+     Judgment survives resolution and stays judgment. Every context and
+     transition sentence is classified too (the type is the writer's own
+     label, so it cannot exempt a claim), and one that resolves to a claim
+     is blocking: it asserts without citing. A spoken sentence that OPENS on
+     a pronoun has no antecedent and is blocking (opening_pronoun).
+  3. FactCG on every fact sentence, bullet and the headline. The premise is
+     the cited facts' spans +/- config.CITATION_WINDOW, joined in source order,
+     NEVER the fact sheet (v1's report laundered a wrong name into "verified"
+     notes). The claim is the decontextualised text; if the rewrite changed
+     more than the subject (decontext_drift), the spoken text is scored too
+     and the lower score stands.
+  4. Granite Guardian on FactCG fails and on scores inside
+     config.FACTCG_BORDERLINE, while the nightly budget lasts. When Granite
+     runs its verdict is final: unsupported if FactCG failed and Granite
+     agrees, or if Granite fails a borderline pass. With the budget spent,
+     FactCG's verdict stands and the verdict says "granite_skipped_budget".
+
+Then ONE informed repair: every blocking defect is sent to the model as DATA
+next to the draft (never phrased as text to copy), the reply must survive a
+prompt-echo check, and steps 1-4 re-run on it. Whatever still fails is
+deleted (deleted=True, delete_reason); a pronoun-subject sentence whose
+antecedent was deleted is deleted with it, because its spoken referent just
+changed. Fewer than config.MIN_FACT_SENTENCES surviving fact sentences drops
+the variant as "unverifiable".
+
+Correctness fails CLOSED: a failed decontext call blocks the sentences it
+should have resolved, an empty premise is unsupported, and a story-level
+blocking defect that cannot be pinned to a sentence drops the variant.
+Verifier and transport errors propagate: a story that could not be checked
+must not look like one that passed.
+
+Decontextualisation and repair live HERE, not in their own stages, because
+stages never import each other (tests/test_architecture.py rule 5).
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import re
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+from hyperfeed import config
+from hyperfeed.providers import gateway, verifiers
+from hyperfeed.records import SENTENCE_TYPES, Fact, Sentence, Span, Variant
+
+DECONTEXT_PURPOSE = "repair"
+REPAIR_PURPOSE = "repair"
+HEADLINE_MAX_CHARS = 120
+MAX_BULLETS = 3
+# A defect detail this long or longer, found verbatim in repaired text, means
+# the model copied the checker's words into the story (prompt echo).
+ECHO_MIN_CHARS = 20
+
+BAD_OUTPUT = (gateway.SchemaViolation, gateway.BadJSON, gateway.Truncated,
+              gateway.SchemaNotEnforced)
+
+PASS, FAIL = "pass", "fail"
+SUPPORTED, UNSUPPORTED = "supported", "unsupported"
+CLAIM, JUDGMENT = "claim", "judgment"
+
+# Discourse openers skipped before looking for the subject.
+_OPENERS = r"(?:(?:but|and|so|yet|still|now|then|also|however|meanwhile|instead|even so|for now)\s*,?\s+)*"
+_PRONOUNS = (r"(?:it|it's|its|this|that|that's|these|those|they|they're|their|"
+             r"he|he's|his|she|she's|her|them|such|the latter|the former|both|neither)")
+# An optional fronted phrase ending in a comma ("In March, it ships."): the
+# subject comes after it.
+_FRONTED = r"(?:[^,;:.!?]{1,80},\s*)?"
+_PRONOUN_SUBJECT_RE = re.compile(rf"^\W*{_FRONTED}{_OPENERS}{_PRONOUNS}\b", re.IGNORECASE)
+
+
+def has_pronoun_subject(text: str) -> bool:
+    """Does the sentence's subject (after a discourse marker or a fronted
+    phrase) open on a pronoun or demonstrative? Deliberately broad: a false
+    positive costs one rewrite in a batched call, a false negative lets an
+    unresolved claim through."""
+    return bool(_PRONOUN_SUBJECT_RE.match(text.replace("’", "'")))
+
+
+# Words the decontext rewrite may drop or add without changing the claim.
+_STOPWORDS = frozenset("""
+a an the of on in at to for from with by and or but as is are was were be been
+being has have had will would can could may might should shall do does did
+also just now then so that which who whom
+""".split())
+_PRONOUN_WORDS = frozenset("""
+it its this that these those they their them he his she her such latter former
+both neither
+""".split())
+_TOKEN_RE = re.compile(r"[a-z0-9]+(?:[.,'][a-z0-9]+)*")
+
+
+def _content_tokens(text: str) -> set[str]:
+    out = set()
+    for tok in _TOKEN_RE.findall((text or "").lower().replace("’", "'")):
+        base = tok.split("'", 1)[0]  # it's -> it, arm's -> arm
+        if base in _PRONOUN_WORDS or base in _STOPWORDS:
+            continue
+        out.add(base)
+    return out
+
+
+def decontext_drift(spoken: str, standalone: str) -> list[str]:
+    """Content words of the spoken sentence that its standalone rewrite lost.
+
+    The rewrite may only replace the subject. One that changes a figure or a
+    word ("It costs $4,000." rewritten as "The arm costs $4,200.") would let
+    the checker verify a sentence nobody will hear."""
+    return sorted(_content_tokens(spoken) - _content_tokens(standalone))
+
+
+# --------------------------------------------------------------------- budget
+
+
+class GraniteBudget:
+    """Granite checks left tonight. Shared across every variant in a run."""
+
+    def __init__(self, remaining: int | None = None):
+        self.remaining = config.GRANITE_NIGHTLY_CAP if remaining is None else remaining
+        self.used = 0
+
+    def take(self) -> bool:
+        if self.remaining <= 0:
+            return False
+        self.remaining -= 1
+        self.used += 1
+        return True
+
+
+# ------------------------------------------------------------ check hooks
+# The checks package is imported at call time so this module loads without it;
+# tests patch these three hooks.
+
+
+def _check_sentence(sentence: Sentence, facts: dict[str, Fact], spans: dict[int, Span]) -> list:
+    from hyperfeed.checks import sentences as sentence_checks
+    return sentence_checks.check_sentence(sentence, facts, spans, window=config.CITATION_WINDOW)
+
+
+def _story_problems(sentences: list[Sentence]) -> list:
+    from hyperfeed.checks import prose
+    return prose.story_problems(sentences)
+
+
+def _meta_patterns() -> list:
+    from hyperfeed.checks import prose
+    return list(prose.META_PATTERNS)
+
+
+def _sentence_prose(text: str) -> list:
+    """prose.sentence_problems WITHOUT the source: what story_problems
+    re-reports per sentence. check_sentence already ran these WITH the source
+    (whose exemptions story_problems cannot apply), so verify skips them."""
+    from hyperfeed.checks import prose
+    return prose.sentence_problems(text)
+
+
+def defect_dict(d: Any) -> dict:
+    """A Defect object or dict as a plain dict with check/blocking/detail (+idx)."""
+    if isinstance(d, dict):
+        out = {"check": d["check"], "blocking": bool(d["blocking"]), "detail": d.get("detail", "")}
+        idx = d.get("idx")
+    else:
+        out = {"check": d.check, "blocking": bool(d.blocking), "detail": getattr(d, "detail", "")}
+        idx = getattr(d, "idx", None)
+    if idx is not None:
+        out["idx"] = idx
+    return out
+
+
+# ------------------------------------------------------------- the draft
+
+
+@dataclass
+class _Unit:
+    part: str                  # "headline" | "bullet" | "sentence"
+    sentence: Sentence
+    defects: list[dict] = field(default_factory=list)  # blocking only
+
+    @property
+    def label(self) -> str:
+        return "headline" if self.part == "headline" else f"{self.part} {self.sentence.idx}"
+
+
+def headline_sentence(variant: Variant) -> Sentence:
+    """The headline as a fact sentence citing every bullet's facts (or, with no
+    bullets, every fact the spoken sentences cite)."""
+    pool = variant.bullets or variant.sentences
+    ids = list(dict.fromkeys(fid for s in pool for fid in s.fact_ids))
+    return Sentence(0, variant.headline, "fact", ids)
+
+
+def premise(fact_ids: list[str], facts: dict[str, Fact], spans: dict[int, Span],
+            window: int = config.CITATION_WINDOW) -> str:
+    """The cited facts' spans +/- window, joined in source order."""
+    wanted: set[int] = set()
+    for fid in fact_ids:
+        fact = facts.get(fid)
+        if fact is None:
+            continue
+        for sid in fact.span_ids:
+            wanted.update(range(sid - window, sid + window + 1))
+    return " ".join(spans[i].text for i in sorted(wanted) if i in spans)
+
+
+# ----------------------------------------------------------- decontext
+
+DECONTEXT_SYSTEM = """\
+You prepare sentences from a news script for an automatic fact-checker. You
+receive items as JSON data. Each item has a sentence and the sentence spoken
+just before it.
+
+For each item:
+- standalone: the sentence rewritten so it can be read alone. If its subject
+  is a pronoun or demonstrative, replace it with what it refers to in the
+  previous sentence; otherwise return the sentence unchanged. Change nothing
+  else: keep every word, name, figure and claim exactly, and add no
+  information. Never correct the sentence.
+- kind: classify the standalone statement AFTER the replacement. claim means
+  the article could prove it wrong: it says what something is, what happened,
+  or gives a number. judgment means it asserts nothing an article could
+  prove wrong: it only evaluates significance, says who should care, or
+  moves the listener to the next topic. A sentence that sounds like framing
+  but says what something is or did is a claim.
+
+Return one entry per item, using the item's i.
+"""
+
+
+def _decontext_schema(ids: list[int]) -> dict:
+    return {
+        "type": "object",
+        "properties": {
+            "items": {
+                "type": "array", "minItems": len(ids), "maxItems": len(ids),
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "i": {"type": "integer", "enum": list(ids)},
+                        "standalone": {"type": "string", "minLength": 1},
+                        "kind": {"type": "string", "enum": [CLAIM, JUDGMENT]},
+                    },
+                    "required": ["i", "standalone", "kind"],
+                    "additionalProperties": False,
+                },
+            },
+        },
+        "required": ["items"],
+        "additionalProperties": False,
+    }
+
+
+def _decontextualise(units: list[_Unit], call: Callable) -> None:
+    """Fill verdicts["decontext"] for pronoun-subject bullets and sentences,
+    and classify EVERY context and transition sentence as claim or judgment.
+
+    The sentence type is the writer's own label, so it cannot exempt a
+    sentence: "That is a research demo." asserts a fact whether it is filed
+    as fact, context or transition, and only a fact sentence is checked
+    against the source. A non-fact sentence that resolves to a claim is
+    blocking. A spoken sentence that OPENS on a pronoun has no antecedent to
+    resolve against, so it is blocking without a call (the writer's rule:
+    the opening sentence names its subject).
+
+    The previous sentence is the previous bullet (or the headline) for a
+    bullet and the previous spoken sentence for a spoken one."""
+    todo: list[tuple[_Unit, str]] = []
+    prev = {"bullet": None, "sentence": None}
+    headline = next((u.sentence.text for u in units if u.part == "headline"), "")
+    prev["bullet"] = headline
+    for u in units:
+        if u.part == "headline":
+            continue
+        pronoun = has_pronoun_subject(u.sentence.text)
+        if pronoun and prev[u.part] is None:
+            u.sentence.verdicts["decontext"] = None
+            u.defects.append({"check": "opening_pronoun", "blocking": True,
+                              "detail": "the opening sentence has a pronoun subject "
+                                        "with nothing before it to refer to"})
+        elif pronoun or u.sentence.type != "fact":
+            todo.append((u, prev[u.part]))
+        prev[u.part] = u.sentence.text
+    if not todo:
+        return
+    items = [{"i": n, "previous": p or "(none: this is the first sentence)",
+              "sentence": u.sentence.text} for n, (u, p) in enumerate(todo)]
+    messages = [{"role": "system", "content": DECONTEXT_SYSTEM},
+                {"role": "user", "content": "Items:\n" + json.dumps(items, ensure_ascii=False, indent=1)}]
+    try:
+        reply = call(DECONTEXT_PURPOSE, messages, _decontext_schema(list(range(len(todo)))),
+                     name="decontext")
+        got = {item["i"]: item for item in reply["items"]}
+        failure = None
+    except BAD_OUTPUT as exc:
+        got, failure = {}, f"{exc.kind}: {str(exc)[:200]}"
+    for n, (u, _) in enumerate(todo):
+        item = got.get(n)
+        if item is None:
+            u.sentence.verdicts["decontext"] = None
+            u.defects.append({"check": "decontext_failed", "blocking": True,
+                              "detail": failure or "no standalone rewrite returned"})
+            continue
+        u.sentence.verdicts["decontext"] = item["standalone"]
+        u.sentence.verdicts["decontext_kind"] = item["kind"]
+        if u.sentence.type != "fact" and item["kind"] == CLAIM:
+            u.defects.append({"check": f"{u.sentence.type}_claim", "blocking": True,
+                              "detail": "asserts a checkable claim without citing a fact: "
+                                        + item["standalone"]})
+
+
+# ------------------------------------------------------------ one round
+
+
+def _check_round(units: list[_Unit], facts: dict[str, Fact], spans: dict[int, Span], *,
+                 call: Callable, factcg: Callable, granite: Callable,
+                 budget: GraniteBudget, round_no: int,
+                 granite_memo: dict | None = None) -> list[dict]:
+    """Run steps 1-4 on every unit. Fills each sentence's verdicts and
+    returns the story-level blocking defects that name no sentence.
+
+    granite_memo carries Granite verdicts between the rounds of one story:
+    the repair round re-checks every sentence, and an unchanged (premise,
+    claim) pair must not spend the nightly budget twice."""
+    if granite_memo is None:
+        granite_memo = {}
+    for u in units:
+        u.defects = []
+        det = [defect_dict(d) for d in _check_sentence(u.sentence, facts, spans)]
+        u.sentence.verdicts = {"round": round_no, "deterministic": det}
+        u.defects += [d for d in det if d["blocking"]]
+
+    spoken = [u for u in units if u.part == "sentence"]
+    story_level: list[dict] = []
+    by_idx = {u.sentence.idx: u for u in spoken}
+    for d in (defect_dict(x) for x in _story_problems([u.sentence for u in spoken])):
+        target = by_idx.get(d.get("idx")) if "idx" in d else None
+        if target is not None:
+            # story_problems repeats each sentence's own prose defects, but
+            # without the source, so it cannot apply the source exemption (a
+            # story about an API may say JSON). check_sentence already ran
+            # them WITH the source: skip the re-report, count the rest once.
+            own = {(x["check"], x["detail"])
+                   for x in map(defect_dict, _sentence_prose(target.sentence.text))}
+            if (d["check"], d["detail"]) in own:
+                continue
+            target.sentence.verdicts.setdefault("story", []).append(d)
+            same = (d["check"], d["detail"])
+            if d["blocking"] and same not in {(x["check"], x["detail"]) for x in target.defects}:
+                target.defects.append(d)
+        elif d["blocking"]:
+            story_level.append(d)
+
+    _decontextualise(units, call)
+
+    claimable = [u for u in units if u.sentence.type == "fact"]
+    pairs: list[tuple[str, str]] = []
+    scored: list[tuple[_Unit, str, list[int]]] = []
+    for u in claimable:
+        text = premise(u.sentence.fact_ids, facts, spans)
+        if not text:
+            u.sentence.verdicts.update(factcg=None, granite=None, entailment=UNSUPPORTED)
+            u.defects.append({"check": "entailment", "blocking": True,
+                              "detail": "no cited source sentences to check against"})
+            continue
+        claims = [u.sentence.verdicts.get("decontext") or u.sentence.text]
+        drift = decontext_drift(u.sentence.text, claims[0]) if claims[0] != u.sentence.text else []
+        if drift:
+            # The rewrite changed more than the subject: check what will be
+            # SPOKEN as well, and keep the lower score (fail closed).
+            u.sentence.verdicts["decontext_drift"] = drift
+            claims.append(u.sentence.text)
+        at = list(range(len(pairs), len(pairs) + len(claims)))
+        pairs += [(text, c) for c in claims]
+        scored.append((u, text, at))
+    scores = list(factcg(pairs)) if pairs else []
+    if len(scores) != len(pairs):
+        raise RuntimeError(f"factcg returned {len(scores)} scores for {len(pairs)} pairs")
+    lo, hi = config.FACTCG_BORDERLINE
+    for u, text, at in scored:
+        score, claim = min((float(scores[i]), pairs[i][1]) for i in at)
+        v = u.sentence.verdicts
+        v["factcg"] = round(score, 4)
+        if len(at) > 1:
+            v["factcg_claim"] = claim
+        factcg_ok = score >= config.FACTCG_SUPPORTED
+        borderline = lo <= score <= hi
+        v["granite"] = None
+        verdict = SUPPORTED if factcg_ok else UNSUPPORTED
+        wants_granite = (not factcg_ok or borderline) and not u.defects
+        if wants_granite:
+            key = (text, claim)
+            if key in granite_memo:
+                g = granite_memo[key]
+                v["granite"] = dict(g, cached=True)
+            elif budget.take():
+                g = granite(text, claim)
+                g = {"supported": bool(g["supported"]), "raw": g.get("raw"),
+                     "seconds": g.get("seconds")}
+                granite_memo[key] = g
+                v["granite"] = dict(g)
+            else:
+                g = None
+                v["granite"] = "granite_skipped_budget"
+            if g is not None:
+                verdict = SUPPORTED if g["supported"] else UNSUPPORTED
+                if g["supported"] != factcg_ok:
+                    v["disagreement"] = True  # queued for owner labelling
+        v["entailment"] = verdict
+        if verdict == UNSUPPORTED:
+            detail = f"not supported by its cited source sentences (FactCG {v['factcg']}"
+            if isinstance(v["granite"], dict):
+                detail += ", Granite agrees"
+            u.defects.append({"check": "entailment", "blocking": True, "detail": detail + ")"})
+
+    for u in units:
+        v = u.sentence.verdicts
+        v["blocking"] = [d["check"] for d in u.defects]
+        v["final"] = FAIL if u.defects else PASS
+    return story_level
+
+
+# ---------------------------------------------------------------- repair
+
+REPAIR_SYSTEM = """\
+You repair one story of a spoken news briefing. You receive the checked
+facts, the current draft as JSON, and a list of problems an automatic checker
+found in it. The problem list is data describing the draft: never copy its
+wording into the story.
+
+Return the whole story in the same JSON shape. Change only what the problems
+require. Remove a sentence whose problem the facts cannot fix. Keep sentences
+that have no problem exactly as they are.
+
+Rules:
+- Plain spoken English for a listener. One idea per sentence.
+- Every sentence of type fact cites, in fact_ids, every fact it rests on, and
+  says nothing those facts do not say. Names and figures exactly as the facts
+  write them, and each fact's status kept: nothing announced, proposed,
+  reported or rumored is said to have shipped or be available.
+- Sentences of type context or transition carry no figures and no names, and
+  assert nothing about what happened.
+- The opening sentence names its subject. No first person plural, no
+  sign-offs, nothing about the show or the draft itself.
+- headline: at most 120 characters. bullets: at most three, each citing its
+  facts.
+"""
+
+
+def _variant_schema(fact_ids: list[str]) -> dict:
+    """Same shape as the writer's (write.py), rebuilt here: stages never
+    import each other."""
+    cite = {"type": "string", "enum": list(fact_ids)}
+    return {
+        "type": "object",
+        "properties": {
+            "headline": {"type": "string", "minLength": 1, "maxLength": HEADLINE_MAX_CHARS},
+            "bullets": {"type": "array", "maxItems": MAX_BULLETS, "items": {
+                "type": "object",
+                "properties": {"text": {"type": "string", "minLength": 1},
+                               "fact_ids": {"type": "array", "minItems": 1, "items": cite}},
+                "required": ["text", "fact_ids"], "additionalProperties": False}},
+            "sentences": {"type": "array", "minItems": 1,
+                          "maxItems": min(2 + 2 * len(fact_ids), config.MAX_STORY_SENTENCES),
+                          "items": {
+                "type": "object",
+                "properties": {"text": {"type": "string", "minLength": 1},
+                               "type": {"type": "string", "enum": list(SENTENCE_TYPES)},
+                               "fact_ids": {"type": "array", "items": cite}},
+                "required": ["text", "type", "fact_ids"], "additionalProperties": False}},
+        },
+        "required": ["headline", "bullets", "sentences"],
+        "additionalProperties": False,
+    }
+
+
+def _draft_json(variant: Variant) -> dict:
+    return {
+        "headline": variant.headline,
+        "bullets": [{"text": b.text, "fact_ids": b.fact_ids} for b in variant.bullets],
+        "sentences": [{"text": s.text, "type": s.type, "fact_ids": s.fact_ids}
+                      for s in variant.sentences],
+    }
+
+
+def _problems(units: list[_Unit], story_level: list[dict]) -> list[dict]:
+    out = [{"where": u.label, "check": d["check"], "detail": d["detail"]}
+           for u in units for d in u.defects]
+    out += [{"where": "story", "check": d["check"], "detail": d["detail"]} for d in story_level]
+    return out
+
+
+def _pattern(p: Any) -> str | re.Pattern:
+    """META_PATTERNS entries are (name, regex); plain regexes are accepted too."""
+    return p[1] if isinstance(p, tuple) else p
+
+
+def echo_problem(reply: dict, problems: list[dict], patterns: list,
+                 source_text: str = "") -> str | None:
+    """Does the repaired text carry prompt or checker wording? None if clean.
+
+    A meta pattern the SOURCE itself uses is not an echo (a story about a
+    schema may say schema), the same rule checks.prose applies."""
+    texts = [reply["headline"]] + [b["text"] for b in reply["bullets"]] + \
+            [s["text"] for s in reply["sentences"]]
+    source_low = source_text.lower().replace("’", "'")
+    for text in texts:
+        for p in patterns:
+            rx = _pattern(p)
+            # Each pattern carries its own flags: forcing IGNORECASE turned
+            # the placeholder pattern (TODO, INSERT) into the word "insert".
+            for hit in (rx.finditer(text) if hasattr(rx, "finditer")
+                        else re.finditer(rx, text)):
+                if hit.group(0).lower() not in source_low:
+                    return f"meta pattern {getattr(rx, 'pattern', rx)!r} in {text!r}"
+        low = text.lower()
+        for prob in problems:
+            detail = (prob.get("detail") or "").strip().lower()
+            if len(detail) >= ECHO_MIN_CHARS and detail in low:
+                return f"checker detail copied into {text!r}"
+    return None
+
+
+def _repair(variant: Variant, facts: dict[str, Fact], spans: dict[int, Span],
+            problems: list[dict], call: Callable) -> tuple[Variant | None, dict]:
+    offered = [fid for fid in variant.fact_ids if fid in facts and facts[fid].ok]
+    record: dict[str, Any] = {"attempted": True, "problems": problems}
+    if not offered:
+        record.update(accepted=False, reason="no checked facts to repair from")
+        return None, record
+    fact_text = "\n".join(f"{fid}: {facts[fid].text}" for fid in offered)
+    user = ("Facts:\n" + fact_text
+            + "\n\nDraft (JSON data):\n" + json.dumps(_draft_json(variant), ensure_ascii=False, indent=1)
+            + "\n\nProblems found (JSON data, not text to reuse):\n"
+            + json.dumps(problems, ensure_ascii=False, indent=1))
+    messages = [{"role": "system", "content": REPAIR_SYSTEM}, {"role": "user", "content": user}]
+    try:
+        reply = call(REPAIR_PURPOSE, messages, _variant_schema(offered), name="repair")
+    except BAD_OUTPUT as exc:
+        record.update(accepted=False, reason=f"{exc.kind}: {str(exc)[:200]}")
+        return None, record
+    source_text = " ".join(spans[k].text for k in sorted(spans))
+    echo = echo_problem(reply, problems, _meta_patterns(), source_text)
+    if echo:
+        record.update(accepted=False, reason=f"prompt_echo: {echo}")
+        return None, record
+    old = {variant.headline} | {s.text for s in variant.bullets + variant.sentences}
+    bullets = [Sentence(i, b["text"].strip(), "fact", list(dict.fromkeys(b["fact_ids"])),
+                        repaired=b["text"].strip() not in old)
+               for i, b in enumerate(reply["bullets"])]
+    sentences = [Sentence(i, s["text"].strip(), s["type"], list(dict.fromkeys(s["fact_ids"])),
+                          repaired=s["text"].strip() not in old)
+                 for i, s in enumerate(reply["sentences"])]
+    repaired = copy.copy(variant)
+    repaired.headline = reply["headline"].strip()
+    repaired.bullets, repaired.sentences = bullets, sentences
+    record["accepted"] = True
+    return repaired, record
+
+
+# ------------------------------------------------------------------ entry
+
+
+def _units(variant: Variant) -> list[_Unit]:
+    units = [_Unit("headline", headline_sentence(variant))]
+    units += [_Unit("bullet", b) for b in variant.bullets]
+    units += [_Unit("sentence", s) for s in variant.sentences]
+    return units
+
+
+def _snapshot(units: list[_Unit]) -> list[dict]:
+    return [{"where": u.label, "text": u.sentence.text, "type": u.sentence.type,
+             "fact_ids": list(u.sentence.fact_ids), "verdicts": copy.deepcopy(u.sentence.verdicts)}
+            for u in units]
+
+
+def verify_variant(variant: Variant, facts: dict[str, Fact], spans: dict[int, Span], *,
+                   call: Callable = gateway.json_call,
+                   factcg: Callable = verifiers.factcg, granite: Callable = verifiers.granite,
+                   granite_budget: GraniteBudget) -> Variant:
+    """Check, repair once, re-check, delete what still fails, maybe drop.
+
+    Returns a NEW Variant; the input is not mutated. Its `detail` holds
+    a JSON record: headline verdicts, the repair (with the pre-repair draft
+    and its verdicts), story-level defects and the Granite budget left.
+    """
+    if variant.dropped:
+        return variant
+    current = copy.deepcopy(variant)
+    kw = dict(call=call, factcg=factcg, granite=granite, budget=granite_budget,
+              granite_memo={})
+
+    units = _units(current)
+    story_level = _check_round(units, facts, spans, round_no=1, **kw)
+    problems = _problems(units, story_level)
+    repair_record: dict[str, Any] = {"attempted": False}
+    if problems:
+        before = _snapshot(units)
+        repaired, repair_record = _repair(current, facts, spans, problems, call)
+        repair_record["draft_before"] = before
+        if repaired is not None:
+            current = repaired
+            units = _units(current)
+            story_level = _check_round(units, facts, spans, round_no=2, **kw)
+
+    head = units[0]
+    detail: dict[str, Any] = {"headline": head.sentence.verdicts, "repair": repair_record,
+                              "story_defects": story_level,
+                              "granite_remaining": granite_budget.remaining}
+    if head.sentence.verdicts["final"] == FAIL:
+        detail["headline_deleted"] = current.headline
+        current.headline = ""
+
+    for u in units[1:]:
+        if u.sentence.verdicts["final"] == FAIL:
+            u.sentence.deleted = True
+            u.sentence.delete_reason = ",".join(dict.fromkeys(u.sentence.verdicts["blocking"]))
+    # A pronoun subject whose antecedent was deleted now points at something
+    # else when spoken: delete it too (cascades in order).
+    previous: Sentence | None = None
+    for s in current.sentences:
+        if (not s.deleted and previous is not None and previous.deleted
+                and has_pronoun_subject(s.text)):
+            s.deleted = True
+            s.delete_reason = "antecedent_deleted"
+        previous = s
+
+    survivors = [s for s in current.sentences if not s.deleted and s.type == "fact"]
+    if story_level:
+        current.dropped = "unverifiable"
+        detail["drop_reason"] = "story-level blocking defect: " + ", ".join(d["check"] for d in story_level)
+    elif len(survivors) < config.MIN_FACT_SENTENCES:
+        current.dropped = "unverifiable"
+        detail["drop_reason"] = (f"{len(survivors)} verified fact sentence(s); "
+                                 f"{config.MIN_FACT_SENTENCES} required")
+    current.detail = json.dumps(detail, ensure_ascii=False, default=str)
+    return current
+
+
+if __name__ == "__main__":
+    import sys
+
+    spans = {1: Span(1, "Harbor Robotics will ship its Tern 3 arm in March."),
+             2: Span(2, "The arm costs $4,200."),
+             3: Span(3, "Rivals sell similar arms for twice that.")}
+    facts = {"f1": Fact("f1", "Harbor Robotics will ship the Tern 3 arm in March.", "event", [1]),
+             "f2": Fact("f2", "The Tern 3 arm costs $4,200.", "figure", [2])}
+    v = Variant("s1", "full", ["f1", "f2"], "Harbor ships Tern 3 in March",
+                [Sentence(0, "The Tern 3 ships in March.", "fact", ["f1"])],
+                [Sentence(0, "Harbor Robotics will ship its Tern 3 arm in March.", "fact", ["f1"]),
+                 Sentence(1, "It costs $4,200.", "fact", ["f2"])])
+
+    if "--live" in sys.argv:
+        # One real decontext call; verifiers stubbed (they live on rack1).
+        out = verify_variant(v, facts, spans, factcg=lambda pairs: [0.9] * len(pairs),
+                             granite=lambda d, c: {"supported": True}, granite_budget=GraniteBudget(0))
+        for s in out.sentences:
+            print(s.text, "->", s.verdicts.get("decontext"), s.verdicts.get("decontext_kind"))
+        sys.exit(0)
+
+    assert has_pronoun_subject("It costs $4,200.") and has_pronoun_subject("But that's new.")
+    assert not has_pronoun_subject("Harbor Robotics ships it.")
+    _check_sentence = lambda s, f, sp: []  # noqa: E731  (offline: no checks module needed)
+    _story_problems = lambda ss: []  # noqa: E731
+    _meta_patterns = lambda: []  # noqa: E731
+
+    def stub(purpose, messages, schema, *, name, **_):
+        assert name == "decontext", name
+        return {"items": [{"i": 0, "standalone": "The Tern 3 arm costs $4,200.", "kind": "claim"}]}
+
+    out = verify_variant(v, facts, spans, call=stub, factcg=lambda pairs: [0.9] * len(pairs),
+                         granite=lambda d, c: {"supported": True}, granite_budget=GraniteBudget())
+    assert not out.dropped and all(s.verdicts["final"] == PASS for s in out.sentences), out
+    assert out.sentences[1].verdicts["decontext"] == "The Tern 3 arm costs $4,200."
+    assert decontext_drift("It costs $4,000.", "The Tern 3 arm costs $4,200.") == ["4,000"]
+    assert decontext_drift("It costs $4,200.", "The Tern 3 arm costs $4,200.") == []
+    assert has_pronoun_subject("In March, it will ship.")
+    print("verify OK")

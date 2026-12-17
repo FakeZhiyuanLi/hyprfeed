@@ -1,0 +1,217 @@
+"""The writer: checked facts in, one story variant out.
+
+A variant is a headline, up to three bullets and the spoken sentences. Every
+fact sentence cites the fact ids it rests on, through an enum of the ids
+actually offered, so a citation cannot name a fact that does not exist.
+
+What the prompt deliberately does NOT contain, each a v1 failure:
+- a length or duration target. Word count as a target made the model pad and
+  then invent ("without extra fees"). The only bound is the schema ceiling
+  min(2 + 2 x facts, config.MAX_STORY_SENTENCES), and there is no minimum.
+- worked example sentences. One example closer came back reworded in 24 of
+  24 drafts, and a transition example was spoken verbatim naming a company
+  absent from the story. Rules only.
+- the spoken text as ONE string. Free models capped a one-string span at 256
+  characters and closed the JSON cleanly; an ARRAY of sentences is the shape.
+
+Bad output (schema violation, invalid JSON, truncation) earns ONE redraft that
+names the fault; then the variant is dropped as "undraftable". Transport
+faults are not bad writing and propagate to the caller unchanged.
+"""
+
+from __future__ import annotations
+
+from typing import Callable, Iterable
+
+from hyperfeed import config
+from hyperfeed.providers import gateway
+from hyperfeed.records import SENTENCE_TYPES, VARIANT_KINDS, Fact, Sentence, Variant
+
+PURPOSE = "write"
+WRITE_ATTEMPTS = 2
+HEADLINE_MAX_CHARS = 120
+MAX_BULLETS = 3
+MAX_RECAP_FACTS = 1
+
+BAD_OUTPUT = (gateway.SchemaViolation, gateway.BadJSON, gateway.Truncated,
+              gateway.SchemaNotEnforced)
+
+RULES = """\
+Rules for the spoken sentences:
+- Plain spoken English for a listener who cannot see the page. One idea per
+  sentence.
+- Every sentence of type fact cites, in fact_ids, every fact it rests on, and
+  says nothing those facts do not say. Take every name and figure from the
+  facts exactly as written there.
+- Keep each fact's status: never say something shipped, is out or is
+  available when its fact says it was only announced, proposed, reported or
+  rumored.
+- Sentences of type context or transition carry no figures and no names, and
+  assert nothing about what happened.
+- The opening sentence names its subject.
+- No first person plural. Do not address the listener about the show, and do
+  not sign off, thank, or tease what comes next.
+- Do not repeat a sentence, and do not open two sentences the same way.
+- Use only the facts you need; there is no required number of sentences.
+
+Rules for the page:
+- headline: one line, at most 120 characters, stating the main fact with
+  the same status as that fact.
+- bullets: at most three, each a single checkable statement citing its facts.
+"""
+
+UPDATE_RULES = """\
+This is an UPDATE: the listener already heard this story in an earlier
+edition. Say what is new since then. Facts marked recap are from the earlier
+edition; cite at most one of them, only to remind the listener what came
+before.
+"""
+
+SYSTEM_PROMPT = ("You write one story of a spoken news briefing from a list of "
+                 "facts that have been checked against the source article.\n\n" + RULES)
+
+
+def max_sentences(n_facts: int) -> int:
+    return min(2 + 2 * n_facts, config.MAX_STORY_SENTENCES)
+
+
+def variant_schema(fact_ids: list[str]) -> dict:
+    """The reply shape for a writer offered `fact_ids` (enum of real ids)."""
+    cite = {"type": "string", "enum": list(fact_ids)}
+    return {
+        "type": "object",
+        "properties": {
+            "headline": {"type": "string", "minLength": 1,
+                         "maxLength": HEADLINE_MAX_CHARS},
+            "bullets": {
+                "type": "array", "maxItems": MAX_BULLETS,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "text": {"type": "string", "minLength": 1},
+                        "fact_ids": {"type": "array", "minItems": 1, "items": cite},
+                    },
+                    "required": ["text", "fact_ids"],
+                    "additionalProperties": False,
+                },
+            },
+            "sentences": {
+                "type": "array", "minItems": 1,
+                "maxItems": max_sentences(len(fact_ids)),
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "text": {"type": "string", "minLength": 1},
+                        "type": {"type": "string", "enum": list(SENTENCE_TYPES)},
+                        "fact_ids": {"type": "array", "items": cite},
+                    },
+                    "required": ["text", "type", "fact_ids"],
+                    "additionalProperties": False,
+                },
+            },
+        },
+        "required": ["headline", "bullets", "sentences"],
+        "additionalProperties": False,
+    }
+
+
+def fact_lines(facts: list[Fact], recap: set[str]) -> str:
+    lines = []
+    for f in facts:
+        tags = [f.kind, f"status {f.status}"]
+        if f.id in recap:
+            tags.append("recap")
+        if f.quote:
+            tags.append(f"speaker {f.speaker or 'unknown'}")
+        lines.append(f"{f.id} ({'; '.join(tags)}): {f.text}")
+    return "\n".join(lines)
+
+
+def user_prompt(title: str, kind: str, facts: list[Fact], recap: set[str]) -> str:
+    parts = [f"Story: {title}", "", "Facts:", fact_lines(facts, recap)]
+    if kind == "update":
+        parts += ["", UPDATE_RULES]
+    return "\n".join(parts)
+
+
+def _recap_problem(reply: dict, recap: set[str]) -> str | None:
+    cited = {fid for item in reply["sentences"] + reply["bullets"] for fid in item["fact_ids"]}
+    used = sorted(cited & recap)
+    if len(used) > MAX_RECAP_FACTS:
+        return f"cites {len(used)} recap facts ({', '.join(used)}); at most {MAX_RECAP_FACTS} is allowed"
+    return None
+
+
+def to_variant(story_id: str, kind: str, offered: list[str], reply: dict) -> Variant:
+    bullets = [Sentence(i, b["text"].strip(), "fact", list(dict.fromkeys(b["fact_ids"])))
+               for i, b in enumerate(reply["bullets"])]
+    sentences = [Sentence(i, s["text"].strip(), s["type"], list(dict.fromkeys(s["fact_ids"])))
+                 for i, s in enumerate(reply["sentences"])]
+    return Variant(story_id, kind, list(offered), headline=reply["headline"].strip(),
+                   bullets=bullets, sentences=sentences)
+
+
+def write_variant(story_id: str, kind: str, facts: list[Fact], *, title: str,
+                  recap_fact_ids: Iterable[str] = (),
+                  call: Callable = gateway.json_call) -> Variant:
+    """Draft one variant from the ok facts. Never verified here: see verify.py."""
+    if kind not in VARIANT_KINDS:  # a caller bug, not a drop
+        raise ValueError(f"unknown variant kind {kind!r}; expected one of {VARIANT_KINDS}")
+    offered = [f for f in facts if f.ok]
+    ids = [f.id for f in offered]
+    if not offered:
+        return Variant(story_id, kind, [], dropped="thin", detail="no checked facts to offer")
+    recap = set(recap_fact_ids) & set(ids) if kind == "update" else set()
+    schema = variant_schema(ids)
+    messages = [{"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": user_prompt(title, kind, offered, recap)}]
+    faults: list[str] = []
+    for attempt in range(1, WRITE_ATTEMPTS + 1):
+        try:
+            reply = call(PURPOSE, messages, schema, name=f"write_{kind}")
+            problem = _recap_problem(reply, recap)
+            if problem is None:
+                return to_variant(story_id, kind, ids, reply)
+            fault = f"recap: {problem}"
+        except BAD_OUTPUT as exc:
+            fault = f"{exc.kind}: {str(exc)[:300]}"
+        faults.append(fault)
+        messages = messages + [{"role": "user", "content": (
+            "Your previous reply was rejected for this reason, given as data: "
+            f"[{fault}]. Reply again with JSON that matches the schema and the rules.")}]
+    return Variant(story_id, kind, ids, dropped="undraftable",
+                   detail=f"{WRITE_ATTEMPTS} attempts failed: " + " | ".join(faults))
+
+
+if __name__ == "__main__":
+    import sys
+
+    facts = [Fact("f1", "Harbor Robotics will ship the Tern 3 arm in March.", "event", [1],
+                  status="announced", names=["Harbor Robotics", "Tern 3"]),
+             Fact("f2", "The Tern 3 arm costs $4,200.", "figure", [2], status="n/a"),
+             Fact("f3", "bad", "claim", [3], ok=False)]
+    if "--live" in sys.argv:
+        v = write_variant("s1", "full", facts, title="Harbor ships Tern 3")
+        print(v.dropped, v.detail)
+        print("H:", v.headline)
+        for b in v.bullets:
+            print("B:", b.fact_ids, b.text)
+        for s in v.sentences:
+            print("S:", s.type, s.fact_ids, s.text)
+        sys.exit(0)
+
+    seen = []
+
+    def stub(purpose, messages, schema, *, name, **_):
+        seen.append(schema)
+        if len(seen) == 1:
+            raise gateway.Truncated("cut off")
+        return {"headline": "Harbor ships Tern 3 in March",
+                "bullets": [{"text": "The Tern 3 ships in March.", "fact_ids": ["f1"]}],
+                "sentences": [{"text": "Harbor Robotics will ship the Tern 3 arm in March.",
+                               "type": "fact", "fact_ids": ["f1"]}]}
+
+    v = write_variant("s1", "full", facts, title="Harbor ships Tern 3", call=stub)
+    assert not v.dropped and v.fact_ids == ["f1", "f2"], v
+    assert seen[0]["properties"]["sentences"]["maxItems"] == 6
+    print("write OK")

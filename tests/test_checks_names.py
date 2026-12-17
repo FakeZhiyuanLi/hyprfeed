@@ -1,0 +1,134 @@
+"""hyperfeed.checks.names: names, near misses, and figure-name binding."""
+
+from __future__ import annotations
+
+import pytest
+
+from hyperfeed.checks.names import (expand, figure_binding, mentions, name_spans,
+                                    names_in, near_miss)
+from hyperfeed.records import Span
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("OpenAI Chief Executive Sam Altman said OpenAI Codex resolves 90% of issues.",
+     ["OpenAI", "Sam Altman", "OpenAI Codex"]),
+    ("Gemini Robotics ER 2 identifies key moments.", ["Gemini Robotics ER 2"]),
+    ("The model beat ARC-AGI-3 and GPT-5.6 on the set.", ["ARC-AGI-3", "GPT-5.6"]),
+    ("Meta sold glasses while Grok leaked data.", ["Meta", "Grok"]),
+    ("Researchers at Google DeepMind and the University of Toronto agree.",
+     ["Google DeepMind", "University of Toronto"]),
+    ("Investigators at Google DeepMind agree.", ["Investigators", "Google DeepMind"]),
+    ("Nvidia CEO Jensen Huang spoke.", ["Nvidia", "Jensen Huang"]),
+    ("Google's Gemini beat Anthropic's Claude.", ["Google", "Gemini", "Anthropic", "Claude"]),
+    ("Apple updated macOS 26.2 and the iPhone 17 Pro.", ["Apple", "macOS 26.2", "iPhone 17 Pro"]),
+    ("In December 2025 Apple shipped it.", ["Apple"]),
+    ("AT&T and Johnson & Johnson", ["AT&T", "Johnson & Johnson"]),
+])
+def test_names_in(text, expected):
+    assert names_in(text) == expected
+
+
+@pytest.mark.parametrize("text", [
+    "The update shipped. This is big. It works. That was fast.",
+    "However, the chips are late. Still, they sell.",
+    "AI-focused labs use torch.compile and npm.",
+    "The AI runs on GPUs and the CEO approves.",
+    "Today, prices fell. Meanwhile, nobody noticed.",
+    "On Monday in March, nothing happened.",
+])
+def test_not_names(text):
+    assert names_in(text) == []
+
+
+def test_a_lone_sentence_initial_plain_word_is_weak():
+    spans = {n.text: n.weak for n in name_spans("Critics disagree. Meta agrees with Critics.")}
+    assert spans == {"Critics": False, "Meta": True}
+    assert name_spans("Grok was fined.")[0].weak
+    assert not name_spans("Fines hit Grok.")[-1].weak
+    assert not name_spans("Microsoft's breach widened.")[0].weak
+
+
+def test_mentions_is_case_and_hyphen_tolerant_but_whole_token():
+    assert mentions("the arc agi 3 public set", "ARC-AGI-3")
+    assert mentions("Google’s model", "Google")
+    assert not mentions("Metadata is everywhere", "Meta")
+    assert not mentions("Gemini Robotics ER 2", "Gemini Robotics 2")
+
+
+def test_expand_shorthand():
+    known = ["Gemini Robotics ER 2", "Gemini Robotics 2"]
+    assert expand("ER 2", known) == "Gemini Robotics ER 2"
+    assert expand("Gemini Robotics 2", known) == "Gemini Robotics 2"
+
+
+# ------------------------------------------------------------------ near_miss
+
+@pytest.mark.parametrize("name, candidates, expected", [
+    ("Gemini Robotics 2", ["Gemini Robotics ER 2"], "Gemini Robotics ER 2"),
+    ("GPT-5", ["GPT-5.6"], "GPT-5.6"),                     # the version is the name
+    ("iPhone 16", ["iPhone 17"], "iPhone 17"),
+    ("Google Gemini", ["Google DeepMind"], "Google DeepMind"),
+])
+def test_near_miss_fires(name, candidates, expected):
+    assert near_miss(name, candidates) == expected
+
+
+@pytest.mark.parametrize("name, candidates", [
+    ("Gemini Robotics ER 2", ["Gemini Robotics ER 2"]),     # same
+    ("gemini robotics er 2", ["Gemini Robotics ER 2"]),     # case
+    ("ER 2", ["Gemini Robotics ER 2"]),                     # shorthand
+    ("Google", ["Google DeepMind"]),                        # shortening
+    ("Gemini Robotics", ["Gemini Robotics ER 2"]),          # family prefix
+    ("Ars Technica", ["Gemini Robotics ER 2"]),             # unrelated
+    ("Meta", []),
+])
+def test_near_miss_declines(name, candidates):
+    assert near_miss(name, candidates) is None
+
+
+# ------------------------------------------------------------------ binding
+
+RUN6 = [Span(1, "Gemini Robotics 2 includes three models."),
+        Span(2, "Gemini Robotics ER 2 identifies key moments with almost 90 percent accuracy."),
+        Span(3, "Google notes that ER 2 can classify video frames with almost 60 percent accuracy.")]
+
+
+def test_run6_misattribution_is_caught():
+    problem = figure_binding("90%", "Gemini Robotics 2", RUN6)
+    assert problem and "Gemini Robotics ER 2" in problem and "span 2" in problem
+
+
+def test_the_true_name_passes():
+    assert figure_binding("90%", "Gemini Robotics ER 2", RUN6) is None
+
+
+def test_shorthand_in_the_source_is_expanded():
+    """Span 3 says only "ER 2"; the claim's full name must still match, and
+    the family name must still be refused."""
+    assert figure_binding("60%", "Gemini Robotics ER 2", RUN6) is None
+    assert figure_binding("60%", "Gemini Robotics 2", RUN6)
+
+
+def test_an_unnamed_paraphrase_is_left_alone():
+    assert figure_binding("90%", "the robot arm", RUN6) is None
+    assert figure_binding("90%", "Ars Technica", RUN6) is None
+
+
+def test_a_version_number_does_not_carry_the_figure():
+    """The "2" in the family sentence is a name, so a claim about 2 of
+    something is not bound to span 1."""
+    assert figure_binding("2", "Gemini Robotics ER 2", RUN6) is None
+
+
+def test_a_title_between_two_names_does_not_refute_a_true_claim():
+    spans = [Span(1, "OpenAI Chief Executive Sam Altman said OpenAI Codex now resolves 90% of issues.")]
+    assert figure_binding("90%", "OpenAI Codex", spans) is None
+    assert figure_binding("90%", "OpenAI", spans) is None
+
+
+def test_a_figure_no_span_carries_is_not_judged_here():
+    assert figure_binding("75%", "Gemini Robotics 2", RUN6) is None
+
+
+def test_binding_accepts_a_span_dict():
+    assert figure_binding("90%", "Gemini Robotics 2", {s.id: s for s in RUN6})

@@ -1,0 +1,734 @@
+"""verify_variant: deterministic checks, decontext, FactCG + Granite, one
+repair, deletion and the drop. Every model and verifier is a stub."""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+
+import pytest
+
+from hyperfeed import config
+from hyperfeed.providers import gateway
+from hyperfeed.records import Fact, Figure, Sentence, Span, Variant
+from hyperfeed.stages import verify as vf
+
+# The real check hooks, captured before the autouse fixture stubs them.
+REAL_HOOKS = {"_check_sentence": vf._check_sentence, "_story_problems": vf._story_problems,
+              "_meta_patterns": vf._meta_patterns, "_sentence_prose": vf._sentence_prose}
+
+SPANS = {
+    1: Span(1, "Harbor Robotics will ship its Tern 3 arm in March."),
+    2: Span(2, "The arm costs $4,200."),
+    3: Span(3, "Rivals sell similar arms for about twice that."),
+    4: Span(4, "The company has 80 employees."),
+    5: Span(5, "It was founded in 2019 in Oslo."),
+    6: Span(6, "Ada Moss is its chief executive."),
+}
+FACTS = {
+    "f1": Fact("f1", "Harbor Robotics will ship the Tern 3 arm in March.", "event", [1], status="announced"),
+    "f2": Fact("f2", "The Tern 3 arm costs $4,200.", "figure", [2]),
+    "f3": Fact("f3", "Harbor was founded in 2019.", "event", [5]),
+    "f4": Fact("f4", "A failed fact.", "claim", [6], ok=False),
+}
+
+
+def variant(sentences=None, bullets=None, headline="Harbor ships the Tern 3 in March"):
+    if sentences is None:
+        sentences = [("Harbor Robotics will ship its Tern 3 arm in March.", "fact", ["f1"]),
+                     ("The arm costs $4,200.", "fact", ["f2"]),
+                     ("Small shops are the market.", "context", [])]
+    if bullets is None:
+        bullets = [("The Tern 3 ships in March.", ["f1"])]
+    return Variant("s1", "full", ["f1", "f2", "f3"], headline,
+                   [Sentence(i, t, "fact", ids) for i, (t, ids) in enumerate(bullets)],
+                   [Sentence(i, t, k, ids) for i, (t, k, ids) in enumerate(sentences)])
+
+
+class Model:
+    """A stub json_call answering by call name; records every call.
+
+    decontext maps a sentence to (standalone, kind); a sentence it does not
+    name comes back unchanged as a judgment."""
+
+    def __init__(self, decontext=None, repair=None):
+        self.decontext = decontext or {}
+        self.repair = list(repair or [])
+        self.calls = []
+
+    def __call__(self, purpose, messages, schema, *, name, **kw):
+        self.calls.append({"purpose": purpose, "messages": messages, "schema": schema, "name": name})
+        if name == "decontext":
+            items = json.loads(messages[-1]["content"].split("Items:\n", 1)[1])
+            if isinstance(self.decontext, Exception):
+                raise self.decontext
+            out = []
+            for item in items:
+                answer = self.decontext.get(item["sentence"], (item["sentence"], "judgment"))
+                if answer is not None:  # None: leave this item out of the reply
+                    out.append({"i": item["i"], "standalone": answer[0], "kind": answer[1]})
+            r = {"items": out}
+        else:
+            assert name == "repair"
+            r = self.repair.pop(0)
+            if isinstance(r, Exception):
+                raise r
+        problems = gateway.validate(r, schema)
+        if problems:
+            raise gateway.SchemaViolation(problems, r)
+        return r
+
+    def named(self, name):
+        return [c for c in self.calls if c["name"] == name]
+
+
+class FactCG:
+    """Scores by claim: a dict claim -> score, default `default`."""
+
+    def __init__(self, scores=None, default=0.9):
+        self.scores = scores or {}
+        self.default = default
+        self.pairs = []
+
+    def __call__(self, pairs):
+        self.pairs += list(pairs)
+        return [self.scores.get(claim, self.default) for _, claim in pairs]
+
+
+class Granite:
+    def __init__(self, verdicts=None, default=True):
+        self.verdicts = verdicts or {}
+        self.default = default
+        self.calls = []
+
+    def __call__(self, document, claim):
+        self.calls.append((document, claim))
+        return {"supported": self.verdicts.get(claim, self.default), "raw": "yes", "seconds": 0.1}
+
+
+@dataclass
+class Defect:  # the attribute-style Defect checks/ may return
+    check: str
+    blocking: bool
+    detail: str = ""
+
+
+@pytest.fixture(autouse=True)
+def clean_checks(monkeypatch):
+    """Deterministic checks pass by default; a test sets BAD to flag text."""
+    state = {"bad": {}, "story": [], "meta": [("draft", r"(?i:\bthis draft\b)"), ("checker", r"(?i:\bthe checker\b)"),
+                                ("schema", r"(?i:\bschema\b)")], "seen": []}
+
+    def check_sentence(sentence, facts, spans):
+        state["seen"].append((sentence.text, sentence.type, list(sentence.fact_ids)))
+        if sentence.text in state["bad"]:
+            return [Defect(state["bad"][sentence.text], True, "flagged by test")]
+        return [{"check": "padding", "blocking": False, "detail": "logged only"}]
+
+    monkeypatch.setattr(vf, "_check_sentence", check_sentence)
+    monkeypatch.setattr(vf, "_story_problems", lambda sentences: list(state["story"]))
+    monkeypatch.setattr(vf, "_meta_patterns", lambda: list(state["meta"]))
+    monkeypatch.setattr(vf, "_sentence_prose", lambda text: [])
+    return state
+
+
+def run(v=None, *, model=None, factcg=None, granite=None, budget=None, facts=FACTS):
+    model = model or Model()
+    factcg = factcg or FactCG()
+    granite = granite or Granite()
+    budget = budget if budget is not None else vf.GraniteBudget()
+    out = vf.verify_variant(v or variant(), facts, SPANS, call=model, factcg=factcg,
+                            granite=granite, granite_budget=budget)
+    return out, model, factcg, granite, budget
+
+
+# ----------------------------------------------------------------- basics
+
+
+def test_clean_variant_passes_with_one_classification_call_and_no_repair(clean_checks):
+    v = variant()
+    out, model, factcg, granite, _ = run(v)
+    assert not out.dropped
+    assert granite.calls == [] and model.named("repair") == []
+    # The one context sentence is classified; the fact sentences are not sent.
+    [call] = model.named("decontext")
+    items = json.loads(call["messages"][-1]["content"].split("Items:\n", 1)[1])
+    assert [i["sentence"] for i in items] == ["Small shops are the market."]
+    assert out.sentences[2].verdicts["decontext_kind"] == "judgment"
+    assert all(s.verdicts["final"] == "pass" and not s.deleted for s in out.sentences + out.bullets)
+    # headline + bullet + two fact sentences are entailment-checked; context is not
+    assert len(factcg.pairs) == 4
+    assert out.sentences[2].verdicts.get("factcg") is None
+    v0 = out.sentences[0].verdicts
+    assert v0["deterministic"] == [{"check": "padding", "blocking": False, "detail": "logged only"}]
+    assert v0["entailment"] == "supported" and v0["factcg"] == 0.9 and v0["granite"] is None
+    # the input is not mutated
+    assert v.sentences[0].verdicts == {} and v.detail == ""
+    detail = json.loads(out.detail)
+    assert detail["repair"] == {"attempted": False} and detail["headline"]["final"] == "pass"
+
+
+def test_headline_is_checked_as_a_fact_sentence_citing_every_bullets_facts(clean_checks):
+    v = variant(bullets=[("Ships in March.", ["f1"]), ("Costs $4,200.", ["f2", "f1"])])
+    run(v)
+    assert clean_checks["seen"][0] == ("Harbor ships the Tern 3 in March", "fact", ["f1", "f2"])
+
+
+def test_premise_is_cited_spans_plus_window_in_source_order():
+    assert vf.premise(["f3", "f1"], FACTS, SPANS, window=1) == " ".join(
+        SPANS[i].text for i in (1, 2, 4, 5, 6))
+    assert vf.premise(["f2"], FACTS, SPANS, window=0) == SPANS[2].text
+    assert vf.premise(["f9"], FACTS, SPANS) == ""
+
+
+def test_factcg_premise_comes_from_source_spans_never_the_fact_sheet():
+    _, _, factcg, _, _ = run()
+    for premise_text, _ in factcg.pairs:
+        assert "The Tern 3 arm costs $4,200." not in premise_text  # f2's own wording
+    assert factcg.pairs[2] == (" ".join(SPANS[i].text for i in (1, 2)), SPANS[1].text)
+
+
+def test_already_dropped_variant_is_returned_untouched():
+    v = Variant("s1", "full", [], dropped="undraftable")
+    out, model, *_ = run(v)
+    assert out is v and model.calls == []
+
+
+def test_attribute_and_dict_defects_normalise():
+    assert vf.defect_dict(Defect("x", True, "d")) == {"check": "x", "blocking": True, "detail": "d"}
+    assert vf.defect_dict({"check": "y", "blocking": 0, "detail": "", "idx": 2}) == \
+        {"check": "y", "blocking": False, "detail": "", "idx": 2}
+
+
+# --------------------------------------------------------------- decontext
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("It costs $4,200.", True), ("That is a research demo.", True),
+    ("But this is the part that should worry rivals.", True), ("They ship in March.", True),
+    ("That's new.", True), ("Its price is $4,200.", True),
+    ("In March, it will ship.", True), ("Unlike rivals, it costs $4,200.", True),
+    ("The latter is a research demo.", True),
+    ("Harbor ships it in March.", False), ("There are 80 staff.", False), ("Item one.", False),
+    ("In March, Harbor ships it.", False),
+])
+def test_pronoun_subject_detection(text, expected):
+    assert vf.has_pronoun_subject(text) is expected
+
+
+def test_pronoun_sentence_is_checked_as_its_standalone_rewrite_and_spoken_unchanged():
+    v = variant(sentences=[("Harbor Robotics will ship its Tern 3 arm in March.", "fact", ["f1"]),
+                           ("It costs $4,200.", "fact", ["f2"])])
+    model = Model(decontext={"It costs $4,200.": ("The Tern 3 arm costs $4,200.", "claim")})
+    out, model, factcg, _, _ = run(v, model=model)
+    assert len(model.named("decontext")) == 1
+    call = model.named("decontext")[0]
+    assert call["purpose"] == "repair"
+    items = json.loads(call["messages"][-1]["content"].split("Items:\n", 1)[1])
+    assert items == [{"i": 0, "previous": "Harbor Robotics will ship its Tern 3 arm in March.",
+                      "sentence": "It costs $4,200."}]
+    assert out.sentences[1].text == "It costs $4,200."
+    assert out.sentences[1].verdicts["decontext"] == "The Tern 3 arm costs $4,200."
+    assert ("The Tern 3 arm costs $4,200." in [c for _, c in factcg.pairs])
+    assert "It costs $4,200." not in [c for _, c in factcg.pairs]
+    assert not out.dropped
+
+
+def test_pronoun_judgment_in_context_stays_judgment_but_a_resolved_claim_blocks():
+    judged = variant(sentences=[
+        ("Harbor Robotics will ship its Tern 3 arm in March.", "fact", ["f1"]),
+        ("The arm costs $4,200.", "fact", ["f2"]),
+        ("This is the part that should worry rivals.", "context", [])])
+    model = Model(decontext={"This is the part that should worry rivals.":
+                             ("The $4,200 price should worry rivals.", "judgment")})
+    out, model, *_ = run(judged, model=model)
+    assert out.sentences[2].verdicts["final"] == "pass" and not out.sentences[2].deleted
+    assert model.named("repair") == []
+
+    trap = variant(sentences=[
+        ("Harbor Robotics will ship its Tern 3 arm in March.", "fact", ["f1"]),
+        ("The arm costs $4,200.", "fact", ["f2"]),
+        ("That is a research demo.", "context", [])])
+    model = Model(decontext={"That is a research demo.": ("The Tern 3 arm is a research demo.", "claim")},
+                  repair=[gateway.SchemaViolation(["x"], {})])
+    out, model, *_ = run(trap, model=model)
+    s = out.sentences[2]
+    assert s.verdicts["blocking"] == ["context_claim"] and s.deleted
+    assert s.delete_reason == "context_claim"
+    assert not out.dropped  # two fact sentences survive
+
+
+def test_failed_decontext_blocks_the_pronoun_sentence(clean_checks):
+    v = variant(sentences=[("Harbor Robotics will ship its Tern 3 arm in March.", "fact", ["f1"]),
+                           ("The arm costs $4,200.", "fact", ["f2"]),
+                           ("It was founded in 2019.", "fact", ["f3"])])
+    model = Model(decontext=gateway.BadJSON("x", "{"), repair=[gateway.Truncated("cut")])
+    out, *_ = run(v, model=model)
+    s = out.sentences[2]
+    assert s.verdicts["decontext"] is None and "decontext_failed" in s.verdicts["blocking"]
+    assert s.deleted
+
+
+def test_a_claim_filed_as_a_transition_is_still_caught():
+    """The writer labels its own sentences: a label must not exempt a claim."""
+    v = variant(sentences=[("Harbor Robotics will ship its Tern 3 arm in March.", "fact", ["f1"]),
+                           ("The arm costs $4,200.", "fact", ["f2"]),
+                           ("That is a research demo.", "transition", []),
+                           ("Next comes the price.", "transition", [])])
+    model = Model(decontext={"That is a research demo.": ("The Tern 3 arm is a research demo.", "claim")},
+                  repair=[gateway.BadJSON("x", "{")])
+    out, model, *_ = run(v, model=model)
+    assert out.sentences[2].deleted and out.sentences[2].delete_reason == "transition_claim"
+    assert not out.sentences[3].deleted  # a real transition is a judgment
+    assert not out.dropped
+
+
+def test_a_context_claim_without_a_pronoun_is_caught():
+    v = variant(sentences=[("Harbor Robotics will ship its Tern 3 arm in March.", "fact", ["f1"]),
+                           ("The arm costs $4,200.", "fact", ["f2"]),
+                           ("The arm is only a research demo.", "context", [])])
+    model = Model(decontext={"The arm is only a research demo.": ("The arm is only a research demo.", "claim")},
+                  repair=[gateway.BadJSON("x", "{")])
+    out, *_ = run(v, model=model)
+    assert out.sentences[2].deleted and out.sentences[2].delete_reason == "context_claim"
+
+
+def test_a_context_sentence_the_classifier_leaves_out_fails_closed():
+    model = Model(decontext={"Small shops are the market.": None}, repair=[gateway.BadJSON("x", "{")])
+    out, *_ = run(model=model)
+    assert out.sentences[2].deleted and out.sentences[2].delete_reason == "decontext_failed"
+
+
+def test_an_opening_pronoun_has_no_antecedent_and_blocks_without_a_call():
+    v = variant(sentences=[("It costs $4,200.", "fact", ["f2"]),
+                           ("Harbor Robotics will ship its Tern 3 arm in March.", "fact", ["f1"]),
+                           ("The company was founded in 2019.", "fact", ["f3"])])
+    out, model, *_ = run(v, model=Model(repair=[gateway.BadJSON("x", "{")]))
+    assert model.named("decontext") == []  # nothing to resolve it against
+    s = out.sentences[0]
+    assert s.verdicts["decontext"] is None and s.deleted and s.delete_reason == "opening_pronoun"
+    assert not out.dropped
+
+
+def test_a_rewrite_that_corrects_the_spoken_claim_cannot_launder_it():
+    """The checks treat $4,000 as licensed by $4,200 (rounding), so FactCG is
+    the only backstop for this figure, and it must judge what is SPOKEN."""
+    v = variant(sentences=[("Harbor Robotics will ship its Tern 3 arm in March.", "fact", ["f1"]),
+                           ("It costs $4,000.", "fact", ["f2"])])
+    model = Model(decontext={"It costs $4,000.": ("The Tern 3 arm costs $4,200.", "claim")},
+                  repair=[gateway.BadJSON("x", "{")])
+    factcg = FactCG({"The Tern 3 arm costs $4,200.": 0.95, "It costs $4,000.": 0.05})
+    granite = Granite({"It costs $4,000.": False})
+    out, _, factcg, granite, _ = run(v, model=model, factcg=factcg, granite=granite)
+    s = out.sentences[1]
+    assert s.verdicts["decontext_drift"] == ["4,000"]
+    assert s.verdicts["factcg"] == 0.05 and s.verdicts["factcg_claim"] == "It costs $4,000."
+    assert granite.calls[-1][1] == "It costs $4,000."
+    assert s.deleted and s.delete_reason == "entailment"
+
+
+def test_a_rewrite_that_only_replaces_the_subject_is_not_drift():
+    assert vf.decontext_drift("It costs $4,200.", "The Tern 3 arm costs $4,200.") == []
+    assert vf.decontext_drift("Its price is $4,200.", "The Tern 3 arm's price is $4,200.") == []
+    assert vf.decontext_drift("They're shipping in March.", "Harbor and Acme are shipping in March.") == []
+    assert vf.decontext_drift("It ships next month.", "The arm ships in March.") == ["month", "next"]
+
+
+# ------------------------------------------------------------- Granite
+
+
+def test_granite_overrules_a_factcg_fail_and_flags_the_disagreement():
+    factcg = FactCG({"The arm costs $4,200.": 0.2})
+    out, _, _, granite, budget = run(factcg=factcg, granite=Granite(default=True))
+    v = out.sentences[1].verdicts
+    assert v["factcg"] == 0.2 and v["granite"]["supported"] is True
+    assert v["entailment"] == "supported" and v["disagreement"] is True
+    assert len(granite.calls) == 1 and budget.used == 1
+    assert granite.calls[0] == (SPANS[1].text + " " + SPANS[2].text + " " + SPANS[3].text,
+                                "The arm costs $4,200.")
+
+
+def test_factcg_fail_and_granite_agrees_is_unsupported():
+    factcg = FactCG({"The arm costs $4,200.": 0.1})
+    granite = Granite({"The arm costs $4,200.": False})
+    model = Model(repair=[gateway.BadJSON("x", "{")])
+    out, *_ = run(factcg=factcg, granite=granite, model=model)
+    v = out.sentences[1].verdicts
+    assert v["entailment"] == "unsupported" and "disagreement" not in v
+    assert out.sentences[1].deleted and out.sentences[1].delete_reason == "entailment"
+
+
+def test_granite_fails_a_borderline_pass():
+    lo, hi = config.FACTCG_BORDERLINE
+    score = round((max(lo, config.FACTCG_SUPPORTED) + hi) / 2, 3)
+    assert score >= config.FACTCG_SUPPORTED and lo <= score <= hi
+    factcg = FactCG({"The arm costs $4,200.": score})
+    granite = Granite({"The arm costs $4,200.": False})
+    model = Model(repair=[gateway.BadJSON("x", "{")])
+    out, _, _, granite, _ = run(factcg=factcg, granite=granite, model=model)
+    assert out.sentences[1].verdicts["entailment"] == "unsupported"
+    assert [c for _, c in granite.calls] == ["The arm costs $4,200."]
+
+
+def test_confident_pass_skips_granite():
+    out, _, _, granite, budget = run(factcg=FactCG(default=0.95))
+    assert granite.calls == [] and budget.used == 0
+
+
+def test_spent_budget_lets_factcg_stand_and_says_so():
+    factcg = FactCG({"The arm costs $4,200.": 0.1, "Harbor Robotics will ship its Tern 3 arm in March.": 0.55})
+    model = Model(repair=[gateway.BadJSON("x", "{")])
+    out, _, _, granite, budget = run(factcg=factcg, model=model, budget=vf.GraniteBudget(0))
+    assert granite.calls == [] and budget.remaining == 0
+    fail, border = out.sentences[1].verdicts, out.sentences[0].verdicts
+    assert fail["granite"] == "granite_skipped_budget" and fail["entailment"] == "unsupported"
+    assert border["granite"] == "granite_skipped_budget" and border["entailment"] == "supported"
+
+
+def test_budget_runs_out_mid_story():
+    factcg = FactCG(default=0.2)
+    budget = vf.GraniteBudget(2)
+    model = Model(repair=[gateway.BadJSON("x", "{")])
+    out, _, _, granite, _ = run(factcg=factcg, granite=Granite(default=True), budget=budget, model=model)
+    assert len(granite.calls) == 2 and budget.remaining == 0
+    states = [vf_state(s) for s in [out.bullets[0]] + out.sentences[:2]]
+    assert states == ["granite", "skipped", "skipped"]  # the headline took the other check
+
+
+def vf_state(s):
+    g = s.verdicts.get("granite")
+    return "granite" if isinstance(g, dict) else ("skipped" if g == "granite_skipped_budget" else "none")
+
+
+def test_an_unchanged_sentence_does_not_spend_granite_twice_across_the_repair(clean_checks):
+    clean_checks["bad"]["The arm costs $4,000."] = "figure_provenance"
+    border = "Harbor Robotics will ship its Tern 3 arm in March."
+    v = variant(sentences=[(border, "fact", ["f1"]), ("The arm costs $4,000.", "fact", ["f2"])])
+    fixed = repaired_reply([(border, "fact", ["f1"]), ("The arm costs $4,200.", "fact", ["f2"])])
+    factcg = FactCG({border: 0.55})
+    out, _, _, granite, budget = run(v, model=Model(repair=[fixed]), factcg=factcg)
+    assert [c for _, c in granite.calls] == [border] and budget.used == 1
+    assert out.sentences[0].verdicts["round"] == 2
+    assert out.sentences[0].verdicts["granite"]["cached"] is True
+
+
+def test_budget_defaults_to_the_nightly_cap():
+    assert vf.GraniteBudget().remaining == config.GRANITE_NIGHTLY_CAP
+
+
+def test_deterministic_failure_does_not_spend_granite(clean_checks):
+    clean_checks["bad"]["The arm costs $4,200."] = "figure_provenance"
+    factcg = FactCG({"The arm costs $4,200.": 0.1})
+    model = Model(repair=[gateway.BadJSON("x", "{")])
+    out, _, _, granite, budget = run(factcg=factcg, model=model)
+    assert granite.calls == [] and budget.used == 0
+    assert out.sentences[1].verdicts["blocking"] == ["figure_provenance", "entailment"]
+
+
+def test_empty_premise_is_unsupported_without_a_verifier_call():
+    v = variant(sentences=[("Harbor Robotics will ship its Tern 3 arm in March.", "fact", ["f1"]),
+                           ("The arm costs $4,200.", "fact", ["f2"]),
+                           ("It has a sibling.", "fact", [])])
+    model = Model(decontext={"It has a sibling.": ("The arm has a sibling.", "claim")},
+                  repair=[gateway.BadJSON("x", "{")])
+    out, _, factcg, *_ = run(v, model=model)
+    s = out.sentences[2]
+    assert s.verdicts["entailment"] == "unsupported" and s.verdicts["factcg"] is None
+    assert "The arm has a sibling." not in [c for _, c in factcg.pairs]
+    assert s.deleted
+
+
+def test_factcg_returning_the_wrong_count_raises():
+    with pytest.raises(RuntimeError):
+        run(factcg=lambda pairs: [0.9])
+
+
+# ----------------------------------------------------------------- repair
+
+
+def repaired_reply(sentences, bullets=None, headline="Harbor ships the Tern 3 in March"):
+    return {"headline": headline,
+            "bullets": bullets if bullets is not None else [{"text": "The Tern 3 ships in March.", "fact_ids": ["f1"]}],
+            "sentences": [{"text": t, "type": k, "fact_ids": ids} for t, k, ids in sentences]}
+
+
+def test_first_draft_fails_repair_fixes_it_and_everything_is_rechecked(clean_checks):
+    bad = "The arm costs $4,000."
+    v = variant(sentences=[("Harbor Robotics will ship its Tern 3 arm in March.", "fact", ["f1"]),
+                           (bad, "fact", ["f2"])])
+    clean_checks["bad"][bad] = "figure_provenance"
+    fixed = repaired_reply([("Harbor Robotics will ship its Tern 3 arm in March.", "fact", ["f1"]),
+                            ("The arm costs $4,200.", "fact", ["f2"])])
+    model = Model(repair=[fixed])
+    out, model, factcg, _, _ = run(v, model=model)
+    assert not out.dropped
+    assert [s.text for s in out.sentences] == ["Harbor Robotics will ship its Tern 3 arm in March.",
+                                               "The arm costs $4,200."]
+    assert [s.repaired for s in out.sentences] == [False, True]
+    assert all(s.verdicts["round"] == 2 and s.verdicts["final"] == "pass" for s in out.sentences)
+    # Steps 1-3 re-ran on the repaired draft (round 2 rechecked every sentence).
+    assert [t for t, _, _ in clean_checks["seen"]].count("Harbor Robotics will ship its Tern 3 arm in March.") == 2
+    assert len(factcg.pairs) == 4 + 4  # headline, bullet, two sentences; twice
+    detail = json.loads(out.detail)
+    assert detail["repair"]["accepted"] is True
+    assert detail["repair"]["draft_before"][3]["text"] == bad
+    assert detail["repair"]["draft_before"][3]["verdicts"]["blocking"] == ["figure_provenance"]
+
+
+def test_repair_prompt_carries_problems_as_data_with_only_offered_ids(clean_checks):
+    clean_checks["bad"]["The arm costs $4,200."] = "figure_provenance"
+    model = Model(repair=[gateway.BadJSON("x", "{")])
+    run(model=model)
+    call = model.named("repair")[0]
+    assert call["purpose"] == "repair"
+    user = call["messages"][-1]["content"]
+    problems = json.loads(user.split("Problems found (JSON data, not text to reuse):\n", 1)[1])
+    assert problems == [{"where": "sentence 1", "check": "figure_provenance", "detail": "flagged by test"}]
+    draft = json.loads(user.split("Draft (JSON data):\n", 1)[1].split("\n\nProblems found", 1)[0])
+    assert draft["sentences"][1]["text"] == "The arm costs $4,200."
+    enum = call["schema"]["properties"]["sentences"]["items"]["properties"]["fact_ids"]["items"]["enum"]
+    assert enum == ["f1", "f2", "f3"]  # f4 is not ok, and not in the variant
+    assert call["schema"]["properties"]["sentences"]["maxItems"] == min(2 + 2 * 3, config.MAX_STORY_SENTENCES)
+    assert "A failed fact." not in user
+
+
+def test_repair_that_still_fails_deletes_the_sentence_and_drops_when_too_few_survive(clean_checks):
+    v = variant(sentences=[("Harbor Robotics will ship its Tern 3 arm in March.", "fact", ["f1"]),
+                           ("The arm costs $4,000.", "fact", ["f2"])])
+    clean_checks["bad"]["The arm costs $4,000."] = "figure_provenance"
+    still_bad = repaired_reply([("Harbor Robotics will ship its Tern 3 arm in March.", "fact", ["f1"]),
+                                ("The arm costs $4,000.", "fact", ["f2"])])
+    out, model, *_ = run(v, model=Model(repair=[still_bad]))
+    assert len(model.named("repair")) == 1  # ONE repair, never a loop
+    s = out.sentences[1]
+    assert s.deleted and s.delete_reason == "figure_provenance" and s.verdicts["round"] == 2
+    assert out.dropped == "unverifiable"
+    assert "1 verified fact sentence" in json.loads(out.detail)["drop_reason"]
+
+
+def test_repair_with_prompt_echo_is_rejected(clean_checks):
+    clean_checks["bad"]["The arm costs $4,200."] = "figure_provenance"
+    echo = repaired_reply([("Harbor Robotics will ship its Tern 3 arm in March.", "fact", ["f1"]),
+                           ("In this draft the arm costs $4,200.", "fact", ["f2"])])
+    out, model, factcg, *_ = run(model=Model(repair=[echo]))
+    detail = json.loads(out.detail)
+    assert detail["repair"]["accepted"] is False and "prompt_echo" in detail["repair"]["reason"]
+    assert [s.text for s in out.sentences][:2] == ["Harbor Robotics will ship its Tern 3 arm in March.",
+                                                   "The arm costs $4,200."]
+    assert out.sentences[1].deleted and out.sentences[1].verdicts["round"] == 1
+
+
+def test_copying_a_checker_detail_into_the_story_is_echo():
+    problems = [{"where": "sentence 1", "check": "x", "detail": "figure $4,000 not in cited spans"}]
+    reply = repaired_reply([("The figure $4,000 not in cited spans was fixed.", "fact", ["f2"])])
+    assert vf.echo_problem(reply, problems, []) is not None
+    assert vf.echo_problem(repaired_reply([("The arm costs $4,200.", "fact", ["f2"])]), problems, []) is None
+
+
+def test_deleting_an_antecedent_deletes_the_pronoun_sentence_after_it(clean_checks):
+    v = variant(sentences=[("Harbor Robotics will ship its Tern 3 arm in March.", "fact", ["f1"]),
+                           ("The arm costs $4,000.", "fact", ["f2"]),
+                           ("It was founded in 2019.", "fact", ["f3"]),
+                           ("That makes it a young company.", "context", []),
+                           ("The company has 80 employees.", "fact", ["f3"])])
+    clean_checks["bad"]["The arm costs $4,000."] = "figure_provenance"
+    model = Model(decontext={"It was founded in 2019.": ("Harbor was founded in 2019.", "claim"),
+                             "That makes it a young company.": ("Harbor is a young company.", "judgment")},
+                  repair=[gateway.Truncated("cut")])
+    out, *_ = run(v, model=model)
+    assert [(s.deleted, s.delete_reason) for s in out.sentences] == [
+        (False, ""), (True, "figure_provenance"), (True, "antecedent_deleted"),
+        (True, "antecedent_deleted"), (False, "")]
+    assert not out.dropped
+
+
+def test_failing_headline_is_removed(clean_checks):
+    clean_checks["bad"]["Harbor ships the Tern 3 in March"] = "names_subset"
+    out, *_ = run(model=Model(repair=[gateway.BadJSON("x", "{")]))
+    assert out.headline == ""
+    assert json.loads(out.detail)["headline_deleted"] == "Harbor ships the Tern 3 in March"
+
+
+def test_failing_bullet_is_deleted_not_the_story(clean_checks):
+    clean_checks["bad"]["The Tern 3 ships in March."] = "status_word"
+    out, *_ = run(model=Model(repair=[gateway.BadJSON("x", "{")]))
+    assert out.bullets[0].deleted and out.bullets[0].delete_reason == "status_word"
+    assert not out.dropped
+
+
+def test_story_level_blocking_defect_without_a_sentence_drops_the_story(clean_checks):
+    clean_checks["story"] = [{"check": "repetition", "blocking": True, "detail": "story repeats"}]
+    out, model, *_ = run(model=Model(repair=[gateway.BadJSON("x", "{")]))
+    assert len(model.named("repair")) == 1
+    assert out.dropped == "unverifiable" and "repetition" in json.loads(out.detail)["drop_reason"]
+
+
+def test_story_defect_with_an_index_lands_on_that_sentence(clean_checks):
+    clean_checks["story"] = [{"check": "signoff", "blocking": True, "detail": "sign-off", "idx": 2},
+                             {"check": "padding_index", "blocking": False, "detail": "logged"}]
+    out, *_ = run(model=Model(repair=[gateway.BadJSON("x", "{")]))
+    assert out.sentences[2].deleted and out.sentences[2].delete_reason == "signoff"
+    assert not out.dropped
+
+
+# ------------------------------------------------- with the real checks
+
+
+@pytest.fixture
+def real_checks(monkeypatch):
+    for name, fn in REAL_HOOKS.items():
+        monkeypatch.setattr(vf, name, fn)
+    from hyperfeed.checks.facts import check_fact
+    spans = {1: Span(1, "Harbor Robotics will ship its Tern 3 arm in March."),
+             2: Span(2, "The Tern 3 arm costs $4,200."),
+             3: Span(3, "Rivals sell similar arms for about twice that."),
+             4: Span(4, "Harbor Robotics has 80 employees.")}
+    facts = {
+        "f1": Fact("f1", "Harbor Robotics will ship the Tern 3 arm in March.", "event", [1],
+                   status="announced", names=["Harbor Robotics", "Tern 3"]),
+        "f2": Fact("f2", "The Tern 3 arm costs $4,200.", "figure", [2], names=["Tern 3"],
+                   figures=[Figure("$4,200", "USD", "Tern 3 arm")]),
+        "f3": Fact("f3", "Harbor Robotics has 80 employees.", "figure", [4], names=["Harbor Robotics"],
+                   figures=[Figure("80", "employees", "Harbor Robotics")]),
+    }
+    facts = {k: check_fact(f, spans) for k, f in facts.items()}
+    assert all(f.ok for f in facts.values()), {k: f.checks for k, f in facts.items()}
+    return facts, spans
+
+
+def real_variant(sentences, headline="Harbor Robotics will ship the Tern 3 arm in March"):
+    return Variant("s1", "full", ["f1", "f2", "f3"], headline,
+                   [Sentence(0, "Harbor Robotics will ship the Tern 3 arm in March.", "fact", ["f1"])],
+                   [Sentence(i, t, k, ids) for i, (t, k, ids) in enumerate(sentences)])
+
+
+GOOD = [("Harbor Robotics will ship its Tern 3 arm in March.", "fact", ["f1"]),
+        ("The Tern 3 arm costs $4,200.", "fact", ["f2"]),
+        ("Harbor Robotics has 80 employees.", "fact", ["f3"])]
+
+
+def test_real_checks_pass_a_clean_draft(real_checks):
+    facts, spans = real_checks
+    model = Model()
+    out = vf.verify_variant(real_variant(GOOD), facts, spans, call=model, factcg=FactCG(),
+                            granite=Granite(), granite_budget=vf.GraniteBudget())
+    assert not out.dropped and model.calls == [], out.detail
+    assert all(s.verdicts["final"] == "pass" for s in out.sentences)
+
+
+def test_real_checks_first_draft_fails_and_the_repair_is_rechecked(real_checks):
+    facts, spans = real_checks
+    draft = [GOOD[0], ("The Tern 3 arm costs $9,999.", "fact", ["f2"]), GOOD[2]]
+    fixed = repaired_reply(GOOD, bullets=[{"text": "Harbor Robotics will ship the Tern 3 arm in March.",
+                                           "fact_ids": ["f1"]}],
+                           headline="Harbor Robotics will ship the Tern 3 arm in March")
+    model = Model(repair=[fixed])
+    out = vf.verify_variant(real_variant(draft, headline="Harbor Robotics ships the Tern 3 arm in March"),
+                            facts, spans, call=model, factcg=FactCG(), granite=Granite(),
+                            granite_budget=vf.GraniteBudget())
+    problems = json.loads(model.named("repair")[0]["messages"][-1]["content"]
+                          .split("not text to reuse):\n", 1)[1])
+    assert {(p["where"], p["check"]) for p in problems} >= {("headline", "status_conflict"),
+                                                            ("sentence 1", "figure_unsourced")}
+    assert not out.dropped and out.headline == "Harbor Robotics will ship the Tern 3 arm in March"
+    assert [s.repaired for s in out.sentences] == [False, True, False]
+    assert all(s.verdicts["final"] == "pass" and s.verdicts["round"] == 2 for s in out.sentences)
+
+
+def test_real_story_check_deletes_a_signoff(real_checks):
+    facts, spans = real_checks
+    draft = GOOD + [("Thanks for listening, see you tomorrow.", "context", [])]
+    model = Model(repair=[gateway.BadJSON("x", "{")])
+    out = vf.verify_variant(real_variant(draft), facts, spans, call=model, factcg=FactCG(),
+                            granite=Granite(), granite_budget=vf.GraniteBudget())
+    last = out.sentences[3]
+    assert last.deleted and "signoff" in last.delete_reason
+    assert last.delete_reason.split(",").count("signoff") == 1  # counted once
+    assert not out.dropped
+
+
+def test_an_ordinary_word_is_not_a_placeholder_echo():
+    """The real META_PATTERNS carry their own flags; INSERT is a placeholder,
+    the verb "insert" is not."""
+    from hyperfeed.checks import prose
+    reply = repaired_reply([("Owners insert the arm into a dock.", "fact", ["f1"])])
+    assert vf.echo_problem(reply, [], list(prose.META_PATTERNS)) is None
+    reply = repaired_reply([("Owners INSERT the arm into a dock.", "fact", ["f1"])])
+    assert vf.echo_problem(reply, [], list(prose.META_PATTERNS)) is not None
+
+
+def test_real_checks_keep_a_meta_word_the_source_itself_uses(monkeypatch):
+    """story_problems re-reports each sentence's prose without the source; a
+    story about an arm that logs JSON may say JSON."""
+    from hyperfeed.checks.facts import check_fact
+    for name, fn in REAL_HOOKS.items():
+        monkeypatch.setattr(vf, name, fn)
+    spans = {1: Span(1, "Harbor Robotics will ship its Tern 3 arm in March."),
+             2: Span(2, "The Tern 3 arm exports its logs as JSON files."),
+             3: Span(3, "Harbor Robotics has 80 employees.")}
+    facts = {"f1": Fact("f1", "Harbor Robotics will ship the Tern 3 arm in March.", "event", [1],
+                        status="announced", names=["Harbor Robotics", "Tern 3"]),
+             "f2": Fact("f2", "The Tern 3 arm exports its logs as JSON files.", "claim", [2], names=["Tern 3"]),
+             "f3": Fact("f3", "Harbor Robotics has 80 employees.", "figure", [3], names=["Harbor Robotics"],
+                        figures=[Figure("80", "employees", "Harbor Robotics")])}
+    facts = {k: check_fact(f, spans) for k, f in facts.items()}
+    assert all(f.ok for f in facts.values())
+    v = Variant("s1", "full", list(facts), "Harbor Robotics will ship the Tern 3 arm in March",
+                [Sentence(0, "Harbor Robotics will ship the Tern 3 arm in March.", "fact", ["f1"])],
+                [Sentence(0, "Harbor Robotics will ship its Tern 3 arm in March.", "fact", ["f1"]),
+                 Sentence(1, "The Tern 3 arm exports its logs as JSON files.", "fact", ["f2"]),
+                 Sentence(2, "Harbor Robotics has 80 employees.", "fact", ["f3"])])
+    model = Model(repair=[gateway.BadJSON("x", "{")])
+    out = vf.verify_variant(v, facts, spans, call=model, factcg=FactCG(), granite=Granite(),
+                            granite_budget=vf.GraniteBudget())
+    assert model.calls == [] and not any(s.deleted for s in out.sentences), out.detail
+
+
+def test_meta_word_the_source_uses_is_not_echo():
+    reply = repaired_reply([("The schema change ships in May.", "fact", ["f1"])])
+    patterns = [("schema", r"(?i:\bschema\b)")]
+    assert vf.echo_problem(reply, [], patterns) is not None
+    assert vf.echo_problem(reply, [], patterns, "The schema change ships in May.") is None
+
+
+def test_a_story_defect_repeating_a_sentence_defect_counts_once(clean_checks):
+    clean_checks["bad"]["Small shops are the market."] = "prompt_echo"
+    clean_checks["story"] = [{"check": "prompt_echo", "blocking": True, "detail": "flagged by test", "idx": 2}]
+    model = Model(repair=[gateway.BadJSON("x", "{")])
+    out, model, *_ = run(model=model)
+    problems = json.loads(model.named("repair")[0]["messages"][-1]["content"]
+                          .split("not text to reuse):\n", 1)[1])
+    assert problems == [{"where": "sentence 2", "check": "prompt_echo", "detail": "flagged by test"}]
+    assert out.sentences[2].verdicts["blocking"] == ["prompt_echo"]
+
+
+# ----------------------------------------------------------------- prompts
+
+QUOTED = re.compile(r'["“][^"”\n]*\s[^"”\n]*["”]')
+
+
+@pytest.mark.parametrize("prompt", [vf.DECONTEXT_SYSTEM, vf.REPAIR_SYSTEM])
+def test_prompts_have_no_worked_examples(prompt):
+    assert QUOTED.findall(prompt) == []
+    for marker in ("for example", "e.g.", "such as", "for instance"):
+        assert marker not in prompt.lower()
+
+
+@pytest.mark.live
+def test_live_decontext_and_repair_schemas_are_accepted(clean_checks):
+    spans = {1: Span(1, "Lakeside Library will open a tool lending shelf in May."),
+             2: Span(2, "The shelf will hold 40 tools.")}
+    facts = {"f1": Fact("f1", "Lakeside Library will open a tool lending shelf in May.", "event", [1]),
+             "f2": Fact("f2", "The shelf will hold 40 tools.", "figure", [2])}
+    v = Variant("live1", "full", ["f1", "f2"], "Lakeside Library opens a tool shelf in May",
+                [Sentence(0, "The shelf opens in May.", "fact", ["f1"])],
+                [Sentence(0, "Lakeside Library will open a tool lending shelf in May.", "fact", ["f1"]),
+                 Sentence(1, "It will hold 50 tools.", "fact", ["f2"])])
+    # Stub verifiers: the 50 is wrong, so one repair call is made for real.
+    factcg = lambda pairs: [0.1 if "50" in c else 0.9 for _, c in pairs]  # noqa: E731
+    out = vf.verify_variant(v, facts, spans, factcg=factcg, granite=lambda d, c: {"supported": False},
+                            granite_budget=vf.GraniteBudget(0))
+    print(out.dropped, [(s.text, s.deleted, s.verdicts.get("decontext")) for s in out.sentences])
+    print(json.loads(out.detail)["repair"].get("accepted"), json.loads(out.detail)["repair"].get("reason"))
+    assert json.loads(out.detail)["repair"]["attempted"] is True

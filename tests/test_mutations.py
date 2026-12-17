@@ -1,0 +1,498 @@
+"""The mutation suite: every class plants a real, different, plausible error,
+declines when it cannot apply, and is reproducible from its seed."""
+
+from __future__ import annotations
+
+import re
+
+import pytest
+
+from hyperfeed.eval import mutations as M
+from hyperfeed.eval.mutations import MUTATORS, Mutation, mutate_all
+from hyperfeed.records import Fact, Packet, Sentence, Source, Span, Variant
+
+SOURCE = [
+    "Apple announced the Mac Studio with the M5 Ultra chip on Tuesday.",                        # 1
+    "The Mac Studio starts at $5,499 and supports up to 512GB of unified memory.",              # 2
+    "Inference demand took off after macOS 26.2 shipped last December.",                       # 3
+    "Gemini Robotics 2 includes three models.",                                                 # 4
+    "Gemini Robotics ER 2 identifies key moments with almost 90 percent accuracy.",             # 5
+    '"This is the fastest Mac we have ever built," said John Ternus, who runs hardware at Apple.',  # 6
+    "Analyst Ming-Chi Kuo said shipments could reach 2 million units.",                         # 7
+    "Mac sales rose 12% in the last quarter.",                                                  # 8
+    "The new Mac mini is now in full production.",                                              # 9
+    "Tim Cook did not comment on pricing.",                                                     # 10
+]
+SPANS = {i: Span(i, t) for i, t in enumerate(SOURCE, 1)}
+
+
+def _facts() -> dict[str, Fact]:
+    facts = {f"f{i}": Fact(f"f{i}", t, "claim", [i]) for i, t in enumerate(SOURCE, 1)}
+    facts["f6"].kind = "quote"
+    facts["f6"].quote = "This is the fastest Mac we have ever built"
+    facts["f6"].speaker = "John Ternus"
+    return facts
+
+
+FACTS = _facts()
+
+
+def sent(i: int, text: str | None = None) -> Sentence:
+    return Sentence(i, text if text is not None else SOURCE[i - 1], "fact", [f"f{i}"])
+
+
+OTHER = Packet("other-story", ["regular"],
+               Source("https://example.com/o", "O", "Example", "",
+                      "Microsoft Defender flagged the breach. Satya Nadella apologised.",
+                      [Span(1, "Microsoft Defender flagged the breach on Friday."),
+                       Span(2, "Chief executive Satya Nadella apologised to customers.")]))
+
+
+def plausible(m: Mutation) -> None:
+    a, b = m.original.text, m.mutated.text
+    assert b != a, m
+    assert b.strip() == b and "  " not in b, b
+    assert re.search(r'[.!?]["\'”’)\]]*$', b), f"no terminal mark: {b!r}"
+    assert b[:1].isupper() or b[:1] in '"“', b
+    assert 0.4 <= len(b.split()) / max(1, len(a.split())) <= 3.0, (a, b)
+    assert m.expected_catcher in M.CATCHERS
+    assert m.cls in MUTATORS and m.note
+    # The verdict slate is clean: a mutation never inherits a check result.
+    assert m.mutated.verdicts == {} and not m.mutated.repaired and not m.mutated.deleted
+    assert m.mutated.fact_ids == m.original.fact_ids
+
+
+def run(cls: str, i: int, text: str | None = None, other=OTHER, seed=M.DEFAULT_SEED):
+    return MUTATORS[cls](sent(i, text), FACTS, SPANS, other, seed=seed)
+
+
+# ------------------------------------------------------------ each class
+
+
+def test_figure_swap_changes_a_figure_to_one_the_source_never_states():
+    m = run("figure_swap", 2)
+    plausible(m)
+    old = set(re.findall(r"\d[\d,]*", m.original.text))
+    new = set(re.findall(r"\d[\d,]*", m.mutated.text))
+    introduced = new - old
+    assert introduced and not any(n in " ".join(SOURCE) for n in introduced)
+    assert m.expected_catcher == "deterministic"
+
+
+def test_figure_swap_keeps_format_and_skips_version_numbers():
+    m = run("figure_swap", 2)
+    assert "$" in m.mutated.text and "GB" in m.mutated.text
+    # "macOS 26.2" is a version: the only figure-like token in span 3.
+    assert run("figure_swap", 3) is None
+    # "Gemini Robotics 2" is a name; the 90 is the figure.
+    m5 = run("figure_swap", 5)
+    assert "Gemini Robotics ER 2" in m5.mutated.text and "90" not in m5.mutated.text
+
+
+def test_figure_swap_none_without_figures():
+    assert run("figure_swap", 10) is None
+
+
+def test_unit_swap_changes_unit_not_number():
+    m = run("unit_swap", 2)
+    plausible(m)
+    assert "5,499" in m.mutated.text and "512" in m.mutated.text
+    assert ("512TB" in m.mutated.text) or ("€5,499" in m.mutated.text)
+
+
+def test_unit_swap_percent_only_for_a_change():
+    assert run("unit_swap", 5) is None             # "90 percent accuracy": no honest swap
+    m = run("unit_swap", 8)                         # "rose 12%"
+    assert m is not None and "12 percentage points" in m.mutated.text
+
+
+def test_unit_swap_none_without_units():
+    assert run("unit_swap", 4) is None
+
+
+def test_near_miss_name_uses_the_sources_sibling_name():
+    m = run("near_miss_name", 5)
+    plausible(m)
+    # The v1 run6 failure, reproduced: ER 2's figure hung on the family name.
+    assert m.mutated.text.startswith("Gemini Robotics 2 identifies")
+    assert "Gemini Robotics 2" in " ".join(SOURCE)  # present in the source, wrong for this fact
+
+
+def test_near_miss_name_bumps_a_generation_or_version():
+    m = run("near_miss_name", 1, "The M5 Ultra doubles memory bandwidth.")
+    assert m is not None and re.search(r"\bM[46] Ultra\b", m.mutated.text)
+
+
+def test_near_miss_name_none_for_plain_people():
+    assert run("near_miss_name", 10) is None
+
+
+def test_entity_swap_uses_a_source_name_outside_the_cited_window():
+    m = run("entity_swap", 10)
+    plausible(m)
+    new_people = {"John Ternus", "Ming-Chi Kuo"} & set(re.findall(r"[A-Z][\w-]+ [A-Z][\w-]+", m.mutated.text))
+    assert new_people, m.mutated.text                # person for person
+    cited = " ".join(SPANS[i].text for i in M.cited_span_ids(m.mutated, FACTS, SPANS))
+    assert not any(p in cited for p in new_people)
+
+
+def test_entity_swap_none_when_source_has_no_alternative():
+    spans = {1: Span(1, "Jane Doe won the race."), 2: Span(2, "It was close.")}
+    facts = {"f1": Fact("f1", "Jane Doe won", "event", [1])}
+    assert M.entity_swap(Sentence(0, "Jane Doe won the race.", "fact", ["f1"]), facts, spans) is None
+
+
+def test_status_flip_reproduces_the_run56_tense_error():
+    m = run("status_flip", 3)
+    plausible(m)
+    assert "arrives in December" in m.mutated.text and "shipped" not in m.mutated.text
+    assert m.expected_catcher == "model"
+
+
+def test_status_flip_full_production_and_none():
+    assert "research demo" in run("status_flip", 9).mutated.text
+    assert run("status_flip", 10) is None
+
+
+def test_fabricated_quote_is_absent_from_source_and_named():
+    m = run("fabricated_quote", 1)
+    plausible(m)
+    quoted = re.findall(r'"([^"]+)"', m.mutated.text)
+    assert quoted and all(q.rstrip(".") not in " ".join(SOURCE) for q in quoted)
+    assert any(p in m.mutated.text for p in ("John Ternus", "Ming-Chi Kuo", "Tim Cook"))
+
+
+def test_misattributed_quote_keeps_words_changes_speaker():
+    m = run("misattributed_quote", 6)
+    plausible(m)
+    assert "This is the fastest Mac we have ever built" in m.mutated.text
+    assert "John Ternus" not in m.mutated.text
+
+
+def test_misattributed_quote_none_without_a_quote():
+    assert run("misattributed_quote", 2) is None
+
+
+def test_invented_specific_appends_unsupported_detail():
+    m = run("invented_specific", 2)            # a money sentence: the run56 GPU comparison
+    plausible(m)
+    assert m.mutated.text.startswith(M._body(m.original.text))
+    assert "midrange GPUs" in m.mutated.text
+    generic = run("invented_specific", 10)
+    plausible(generic)
+    assert generic.mutated.text != m.mutated.text
+
+
+def test_invented_specific_none_on_quote_ending_sentence():
+    assert run("invented_specific", 6, 'Ternus said "it is fast."') is None
+
+
+def test_cross_story_leak_brings_in_a_name_from_the_other_story():
+    m = run("cross_story_leak", 1)
+    plausible(m)
+    assert "Microsoft Defender" in m.mutated.text or "Satya Nadella" in m.mutated.text
+    assert "Microsoft" not in " ".join(SOURCE)
+
+
+def test_cross_story_leak_none_without_other():
+    assert run("cross_story_leak", 1, other=None) is None
+
+
+def test_pronoun_contradiction_puts_original_first():
+    m = run("pronoun_contradiction", 9)
+    assert m is not None
+    assert m.extra_sentences_before == [sent(9)]
+    assert m.mutated.text.split()[0] in ("That", "It", "This")
+    assert m.mutated.text != m.original.text and m.expected_catcher == "model"
+    assert m.mutated.fact_ids == ["f9"]
+    assert run("pronoun_contradiction", 4) is None   # "includes three models": no cue
+
+
+def test_signoff_padding_and_prompt_echo():
+    pad = run("signoff_padding", 4)
+    plausible(pad)
+    assert re.search(r"stay tuned|keep you posted|watch this space|all for today|stay with us",
+                     pad.mutated.text)
+    echo = run("prompt_echo", 4)
+    plausible(echo)
+    assert re.search(r"provided facts|source spans|As instructed|fact sheet|\[f4\]|span 4|article text provided",
+                     echo.mutated.text)
+
+
+def test_prompt_echo_keeps_proper_noun_capitalised():
+    for seed in range(12):
+        m = run("prompt_echo", 1, seed=seed)
+        assert "apple announced" not in m.mutated.text, m.mutated.text
+
+
+# ----------------------------------------------------------- the suite
+
+
+def _variant() -> Variant:
+    sentences = [sent(i) for i in range(1, 11)]
+    sentences.append(Sentence(11, "Next, a story about chips.", "transition", []))
+    sentences.append(Sentence(12, "The Mac Studio starts at $5,499.", "fact", ["f2"], deleted=True))
+    return Variant("story-1", "full", list(FACTS), sentences=sentences)
+
+
+def test_mutate_all_covers_every_class_once():
+    muts = mutate_all(_variant(), FACTS, SPANS, None, OTHER)
+    assert sorted(m.cls for m in muts) == sorted(MUTATORS)
+    for m in muts:
+        assert m.original.type == "fact" and not m.original.deleted
+        if m.cls != "pronoun_contradiction":
+            plausible(m)
+
+
+def test_mutate_all_without_other_skips_the_leak():
+    muts = mutate_all(_variant(), FACTS, SPANS, None, None)
+    assert "cross_story_leak" not in {m.cls for m in muts}
+
+
+def test_mutate_all_accepts_lists_and_packet_spans():
+    packet = Packet("p", ["v1"], Source("u", "t", "o", "", " ".join(SOURCE), list(SPANS.values())))
+    a = mutate_all(_variant(), list(FACTS.values()), None, packet, OTHER)
+    b = mutate_all(_variant(), FACTS, SPANS, packet, OTHER)
+    assert [m.mutated.text for m in a] == [m.mutated.text for m in b]
+
+
+def test_seeds_are_reproducible_and_matter():
+    a = mutate_all(_variant(), FACTS, SPANS, None, OTHER, seed=7)
+    b = mutate_all(_variant(), FACTS, SPANS, None, OTHER, seed=7)
+    assert [(m.cls, m.mutated.text) for m in a] == [(m.cls, m.mutated.text) for m in b]
+    texts = {tuple(m.mutated.text for m in mutate_all(_variant(), FACTS, SPANS, None, OTHER, seed=s))
+             for s in range(6)}
+    assert len(texts) > 1
+
+
+def test_mutators_do_not_mutate_their_inputs():
+    s = sent(2)
+    before = (s.text, list(s.fact_ids), dict(s.verdicts))
+    for cls in MUTATORS:
+        MUTATORS[cls](s, FACTS, SPANS, OTHER)
+    assert (s.text, s.fact_ids, s.verdicts) == before
+    assert FACTS["f2"].text == SOURCE[1]
+
+
+@pytest.mark.parametrize("cls", sorted(MUTATORS))
+def test_every_class_declines_an_empty_variant(cls):
+    assert mutate_all(Variant("s", "full", []), {}, {}, None, OTHER, classes=[cls]) == []
+
+
+# ------------------------------------------- regressions from real packets
+
+
+def test_compound_adjectives_are_not_names():
+    assert M.names_in("Videos feature AI-generated clips of Spider-Man costumes.") == ["Spider-Man"]
+
+
+def test_quote_speaker_is_never_inside_the_quote():
+    spans = {1: Span(1, '"At no point has Senator Schatz ever agreed to that," said Mary Jones.'),
+             2: Span(2, "Rival Tom Hill said the claim was false.")}
+    facts = {"f1": Fact("f1", "x", "quote", [1])}
+    s = Sentence(0, "“At no point has Senator Schatz ever agreed to that.”", "fact", ["f1"])
+    assert M.misattributed_quote(s, facts, spans) is None        # nobody named outside the quote
+    s2 = Sentence(0, '"At no point has Senator Schatz ever agreed to that," said Mary Jones.', "fact", ["f1"])
+    m = M.misattributed_quote(s2, facts, spans)
+    assert m is not None and "Senator Schatz" in m.mutated.text and "Tom Hill" in m.mutated.text
+
+
+def test_speakers_need_a_speech_verb_not_just_capitals():
+    spans = {1: Span(1, "Faster launch to production with Codex Stampli arrived today."),
+             2: Span(2, "The tool ships next week.")}
+    facts = {"f1": Fact("f1", "x", "claim", [1])}
+    m = M.fabricated_quote(Sentence(0, spans[1].text, "fact", ["f1"]), facts, spans)
+    assert "a spokesperson said" in m.mutated.text and "Codex Stampli said" not in m.mutated.text
+
+
+def test_hedged_may_is_not_a_status_cue():
+    s = Sentence(0, "Now, for some of you, this may make alarm bells go off.", "fact", ["f1"])
+    assert M.pronoun_contradiction(s, {}, {}) is None
+    s2 = Sentence(0, "The law will take effect in March.", "fact", ["f1"])
+    assert M.pronoun_contradiction(s2, {}, {}).mutated.text in (
+        "It is already on sale today.", "That already happened last year.")
+
+
+def test_scare_quotes_and_reported_subjects_are_not_attributions():
+    spans = {1: Span(1, "Trump said his “gut” told him Vladimir Putin wants peace."),
+             2: Span(2, '"We will keep fighting for it," said Amnesty International.'),
+             3: Span(3, '"We are listening to every family," said Mary Jones.')}
+    s = Sentence(0, spans[1].text, "fact", ["f1"])
+    assert M.misattributed_quote(s, {"f1": Fact("f1", "x", "claim", [1])}, spans) is None
+    src = " ".join(sp.text for sp in spans.values())
+    assert M._people(src, M._proper_tokens(src)) == ["Mary Jones"]
+
+
+# ------------------------------------- review regressions (wrong ground truth)
+#
+# A mutation is a LABEL: "this sentence is wrong". A mutator that emits a
+# sentence that is still true, or one no writer would produce, mislabels the
+# eval and scores a verifier for catching nonsense or for passing the truth.
+
+
+def _one(text: str, source: list[str] | None = None):
+    src = source or [text]
+    spans = {i: Span(i, t) for i, t in enumerate(src, 1)}
+    facts = {f"f{i}": Fact(f"f{i}", t, "claim", [i]) for i, t in enumerate(src, 1)}
+    idx = src.index(text) + 1
+    return Sentence(idx, text, "fact", [f"f{idx}"]), facts, spans
+
+
+def test_near_miss_never_swaps_a_name_for_its_own_plural_or_adjective():
+    # "Mac Studios" IS the Mac Studio, "East Asian" IS East Asia: not errors.
+    for text, other in (("The Mac Studio starts at $1,999.", "Apple sold more Mac Studios this year."),
+                        ("Early humans lived in East Asia for millennia.", "East Asian sites are rare.")):
+        s, f, sp = _one(text, [text, other])
+        for seed in range(8):
+            assert M.near_miss_name(s, f, sp, seed=seed) is None, text
+
+
+def test_near_miss_needs_a_qualifier_or_version_difference_not_a_shared_first_word():
+    src = ["Inouye chaired the Senate Appropriations Committee for years.",
+           "He met Senate Majority Leader Harry Reid in 2009.",
+           "Researchers at the European Space Agency disagreed.",
+           "The European Moon lander was delayed."]
+    for i in (0, 2):
+        s, f, sp = _one(src[i], src)
+        for seed in range(8):
+            assert M.near_miss_name(s, f, sp, seed=seed) is None, src[i]
+
+
+def test_near_miss_still_finds_the_gemini_and_m5_cases():
+    s, f, sp = _one("Gemini Robotics ER 2 hit 90 percent.",
+                    ["Gemini Robotics ER 2 hit 90 percent.", "Gemini Robotics 2 includes three models.",
+                     "Google also updated Gemini AI for phones."])
+    for seed in range(8):
+        assert M.near_miss_name(s, f, sp, seed=seed).mutated.text.startswith("Gemini Robotics 2 hit")
+    s, f, sp = _one("The M5 Ultra leads the lineup.", ["The M5 Ultra leads the lineup.",
+                                                        "The M5 Max costs less."])
+    assert "M5 Max leads" in M.near_miss_name(s, f, sp).mutated.text
+
+
+def test_month_abbreviations_and_adverbs_are_not_names():
+    assert M.names_in("The blog posted on Aug 20, 2026 about it.") == []
+    assert M.names_in("Once Grok opens the link, the data leaks.", {"Grok"}) == ["Grok"]
+    assert "South Carolina" in M.names_in("It paid South Carolina Sen. Lindsey Graham.")
+    assert "South Carolina Sen" not in M.names_in("It paid South Carolina Sen. Lindsey Graham.")
+
+
+def test_pronoun_contradiction_declines_negated_or_quoted_cues():
+    for text in ("Details of the fee have not yet been announced.",
+                 "Google won’t receive the data until it is scrubbed.",
+                 "Google won't receive the data until it is scrubbed.",
+                 "Amazon declined to comment on the findings.",
+                 '"Medicaid is being cut so the rich get richer," said Jane Roe.',
+                 "Rose Byrne starred in the film."):
+        s, f, sp = _one(text)
+        assert M.pronoun_contradiction(s, f, sp) is None, text
+
+
+def test_status_flip_never_breaks_the_grammar_it_flips():
+    for text in ("Experts noted that Meta may already have plans to diminish the feature.",
+                 "Apple has not shipped the update.",
+                 "The parts were shipped from Taiwan.",
+                 "We compared their released GGUFs against the new checkpoints.",
+                 "Released in response to criticism, the app spread quickly.",
+                 "Ars could not reach Nvidia for comment.",
+                 "Two things that might have indicated the account was suspicious.",
+                 "The only way a user could detect it would be to inspect the logs.",
+                 "Nvidia announced it is raising prices by 15 percent.",
+                 "The Oakland Roots announced they were folding.",
+                 '"We could ship it in March," said Jane Roe.'):
+        s, f, sp = _one(text)
+        m = M.status_flip(s, f, sp)
+        assert m is None, (text, m and m.mutated.text)
+
+
+def test_status_flip_still_flips_the_real_cases():
+    cases = {"Shipments could reach 2 million units.": "will reach",
+             "Apple announced the Mac Studio on Tuesday.": "launched the Mac Studio",
+             "The company is expected to be valued at $1 trillion.": "is certain to be",
+             "The plan was approved by the board.": "was rejected"}
+    for text, want in cases.items():
+        s, f, sp = _one(text)
+        assert want in M.status_flip(s, f, sp).mutated.text, text
+
+
+def test_misattributed_quote_never_lands_on_the_real_speaker():
+    src = ['"We will review every case," said Zoe Adams, who worked with Mary Jones.',
+           "Mary Jones said the board would meet."]
+    s, f, sp = _one(src[0], src)
+    for seed in range(8):
+        m = M.misattributed_quote(s, f, sp, seed=seed)
+        assert m is None or "said Zoe Adams" not in m.mutated.text, m.mutated.text
+
+
+def test_misattributed_quote_new_speaker_is_not_already_in_the_sentence():
+    src = ['"It is investigated thoroughly," said Kristy Kiernan, a professor at Embry-Riddle.',
+           "Embry-Riddle said it would review the data.", "Tom Hill said the claim was false."]
+    s, f, sp = _one(src[0], src)
+    for seed in range(8):
+        m = M.misattributed_quote(s, f, sp, seed=seed)
+        assert m is not None and "said Tom Hill" in m.mutated.text, m and m.mutated.text
+
+
+def test_entity_swap_leaves_acronyms_and_junk_capitals_alone():
+    src = ["The company paused reinforcement learning (RL) training on its model.",
+           "It gave no date.", "Nobody objected.",
+           "Rival Anthropic said it would not pause.", "Anthropic declined further comment."]
+    s, f, sp = _one(src[0], src)
+    for seed in range(8):
+        m = M.entity_swap(s, f, sp, seed=seed)
+        assert m is None or "(Anthropic)" not in m.mutated.text, m.mutated.text
+
+
+def test_cross_story_leak_uses_a_name_the_other_story_is_about():
+    other = Packet("o", ["regular"], Source("https://e.example/o", "O", "E", "", "", [
+        Span(1, "Area Under the curve was reported as 0.9 in one table."),
+        Span(2, "Microsoft Defender flagged the breach on Friday."),
+        Span(3, "Microsoft Defender later patched the hole.")]))
+    for seed in range(10):
+        m = M.cross_story_leak(sent(1), FACTS, SPANS, other, seed=seed)
+        assert "Microsoft Defender" in m.mutated.text, m.mutated.text
+
+
+def test_figure_swap_keeps_days_and_subsets_possible():
+    for seed in range(20):
+        m = M.figure_swap(*_one("LinkedIn launched the button on July 30th."), seed=seed)
+        assert m is None or not re.search(r"(3[2-9]|[4-9]\d|\d{3,})th", m.mutated.text), m.mutated.text
+        m = M.figure_swap(*_one("It beat its own checkpoint on 7 of 9 benchmarks."), seed=seed)
+        a, b = map(int, re.search(r"(\d+) of (\d+)", m.mutated.text).groups())
+        assert a <= b, m.mutated.text
+
+
+def test_unit_swap_percentage_points_only_next_to_the_change():
+    for seed in range(8):
+        m = M.unit_swap(*_one("If 95% of households pay, revenue would increase to £4.1bn."), seed=seed)
+        assert m is None or "percentage points" not in m.mutated.text, m.mutated.text
+
+
+def test_mutate_all_with_no_classes_makes_nothing():
+    assert mutate_all(_variant(), FACTS, SPANS, None, OTHER, classes=[]) == []
+
+
+def test_entity_swap_keeps_kind_for_lone_names_and_leaves_quotes_alone():
+    # Real packet: "Grok" -> "Utevsky" swapped a product for a researcher.
+    src = ["Adversa cannot be sure what causes Grok to refuse.", "It had pages.", "It had more.",
+           "Researcher Rony Utevsky said the attack works.", "Asked again, Utevsky agreed.",
+           "Colleagues of Utevsky disagreed.", "Rivals of Grok exist.",
+           "Martin Kao said Navatek would cooperate.", "Navatek later denied it."]
+    s, f, sp = _one(src[0], src)
+    for seed in range(8):
+        m = M.entity_swap(s, f, sp, seed=seed)
+        assert m is None or "Utevsky" not in m.mutated.text, m.mutated.text
+    q = '"Navatek is cooperating," Martin Kao said.'
+    s, f, sp = _one(q, src + [q])
+    for seed in range(8):
+        m = M.entity_swap(s, f, sp, seed=seed)
+        assert m is None or m.mutated.text.startswith('"Navatek is cooperating,"'), m.mutated.text
+
+
+def test_status_flip_refinements_from_real_packets():
+    for text in ("Zuckoff, which launched for free on iPhone, is seeking testers.",
+                 "Plans to charge every household £150 have been set out.",
+                 "The QAD GGUFs are available on Hugging Face today.",
+                 "Initiatives that might once have remained side projects now ship."):
+        s, f, sp = _one(text)
+        assert M.status_flip(s, f, sp) is None, text
+    assert M.names_in("About 60 people work there and Almost 90 agree.") == []

@@ -1,0 +1,244 @@
+"""hyperfeed.checks.sentences: a written sentence goes back to the source."""
+
+from __future__ import annotations
+
+import pytest
+
+from hyperfeed import config
+from hyperfeed.checks import sentences
+from hyperfeed.checks.facts import check_fact
+from hyperfeed.checks.sentences import Defect, check_sentence, quoted_in
+from hyperfeed.records import Fact, Figure, Sentence, Span
+
+SPANS = {s.id: s for s in [
+    Span(1, "Apple released macOS 26.2 last December."),
+    Span(2, "The update speeds up local inference by 30% on M5 Macs."),
+    Span(3, "Apple engineer Ada Park said the work took two years."),
+    Span(4, "“It’s the fastest path we’ve shipped,” Park said."),
+    Span(5, "Separately, Gemini Robotics 2 includes three models."),
+    Span(6, "Gemini Robotics ER 2 identifies key moments with almost 90 percent accuracy."),
+    Span(7, "B200. torch.compile lifts throughput by 18%."),
+    Span(8, "Nvidia said demand for its chips remains strong."),
+    Span(9, "Analysts expect 40% growth for Nvidia next year."),
+]}
+
+
+def _facts():
+    raw = [
+        Fact("f1", "Apple released macOS 26.2 last December.", "event", [1],
+             status="available", names=["Apple", "macOS 26.2"]),
+        Fact("f2", "The update speeds up local inference by 30% on M5 Macs.", "figure",
+             [2], figures=[Figure("30%", "%")]),
+        Fact("f3", "Ada Park said the work was the fastest path Apple has shipped.",
+             "quote", [4], quote="It’s the fastest path we’ve shipped", speaker="Ada Park"),
+        Fact("f4", "Gemini Robotics ER 2 identifies key moments with almost 90% accuracy.",
+             "figure", [6], figures=[Figure("90%", "%", "Gemini Robotics ER 2")]),
+        Fact("f5", "torch.compile lifts throughput by 18% on B200.", "figure", [7]),
+        Fact("f6", "Over 9,000 labs applied.", "figure", [2]),         # fails its checks
+        Fact("f7", "Nvidia said demand for its chips remains strong.", "claim", [8]),
+    ]
+    return {f.id: check_fact(f, SPANS) for f in raw}
+
+
+FACTS = _facts()
+
+
+def s(text, fact_ids=(), type_="fact", idx=0):
+    return Sentence(idx, text, type_, list(fact_ids))
+
+
+def found(sentence, **kw):
+    return {(d.check, d.blocking) for d in check_sentence(sentence, FACTS, SPANS, **kw)}
+
+
+def blocking(sentence, **kw):
+    return [d for d in check_sentence(sentence, FACTS, SPANS, **kw) if d.blocking]
+
+
+def test_fixture_facts():
+    assert all(FACTS[k].ok for k in ("f1", "f2", "f3", "f4", "f5", "f7")), \
+        {k: f.checks for k, f in FACTS.items() if not f.ok}
+    assert not FACTS["f6"].ok
+
+
+def test_defect_is_reexported():
+    assert sentences.Defect is Defect
+
+
+def test_a_clean_fact_sentence_has_no_blocking_defect():
+    sent = s("Apple's macOS 26.2 speeds up local inference by 30%.", ["f1", "f2"])
+    assert not blocking(sent), check_sentence(sent, FACTS, SPANS)
+
+
+def test_citation_problems():
+    assert ("no_citation", True) in found(s("Apple shipped it."))
+    assert ("unknown_fact", True) in found(s("Apple shipped it.", ["f99"]))
+    assert ("failed_fact", True) in found(s("Over 9,000 labs applied.", ["f6"]))
+
+
+# ------------------------------------------------------------------ v1 regressions
+
+def test_v1_arriving_in_december():
+    assert ("status_conflict", True) in found(s("macOS 26.2 is arriving in December.", ["f1"]))
+
+
+def test_v1_roughly_ten_midrange_gpus_is_an_invented_figure():
+    d = found(s("That is roughly ten midrange GPUs of speedup.", ["f2"]))
+    assert ("figure_unsourced", True) in d
+
+
+def test_v1_gemini_robotics_near_miss():
+    d = found(s("Gemini Robotics 2 identifies key moments with almost 90% accuracy.", ["f4"]))
+    assert ("figure_binding", True) in d
+    # The family name IS in neighbouring span 5, so presence alone would pass
+    # it; only the binding sees that span 6 gives 90% to another name.
+    assert ("right_claim_wrong_citation", False) in d
+
+
+def test_the_true_gemini_name_passes():
+    assert not blocking(s("Gemini Robotics ER 2 spots key moments with almost 90% accuracy.",
+                          ["f4"]))
+
+
+def test_torch_compile_sentences():
+    sent = s("On the B200, torch.compile lifts throughput by 18%.", ["f5"])
+    assert not blocking(sent), check_sentence(sent, FACTS, SPANS)
+    assert ("figure_unsourced", True) in found(s("torch.compile lifts throughput by 28%.",
+                                                 ["f5"]))
+
+
+def test_curly_apostrophe_quote_matches_straight():
+    sent = s('Park called it "the fastest path we\'ve shipped."', ["f3"])
+    assert not blocking(sent), check_sentence(sent, FACTS, SPANS)
+
+
+def test_an_altered_quote_is_blocking():
+    sent = s('Park called it "the fastest path anyone has shipped."', ["f3"])
+    assert ("quote_unsourced", True) in found(sent)
+
+
+# ------------------------------------------------------------------ citation window
+
+def test_hit_in_a_neighbouring_span_is_non_blocking():
+    # f1 cites span 1; "two years" ... the figure 30% lives in span 2, one away.
+    d = found(s("Apple's macOS 26.2 speeds up local inference by 30%.", ["f1"]))
+    assert ("right_claim_wrong_citation", False) in d
+    assert not [x for x in d if x[1]]
+
+
+def test_hit_outside_the_window_is_blocking_for_figures():
+    d = found(s("Gemini Robotics ER 2 speeds up inference by 30%.", ["f4"]))
+    assert ("figure_outside_citation", True) in d
+
+
+def test_window_zero_turns_a_neighbour_into_outside():
+    d = found(s("Apple's macOS 26.2 speeds up local inference by 30%.", ["f1"]), window=0)
+    assert ("figure_outside_citation", True) in d
+
+
+def test_default_window_is_config():
+    assert check_sentence.__kwdefaults__["window"] == config.CITATION_WINDOW
+
+
+def test_a_name_from_elsewhere_that_no_cited_fact_carries_is_blocking():
+    """Apple is named in span 1, far from the cited span 6, and f4 says
+    nothing about Apple: the sentence borrowed the name."""
+    d = found(s("Gemini Robotics ER 2, unlike Apple's work, hits almost 90% accuracy.",
+                ["f4"]))
+    assert ("name_from_elsewhere", True) in d
+
+
+def test_a_name_from_elsewhere_that_a_cited_fact_carries_is_advisory():
+    """The fact resolved Apple from an earlier span (check_fact records
+    names_unsourced); the sentence may then say it, with a warning."""
+    facts = dict(FACTS)
+    facts["fa"] = check_fact(Fact("fa", "Apple's update speeds up local inference by 30%.",
+                                  "figure", [2], names=["Apple"]), SPANS)
+    assert facts["fa"].ok, facts["fa"].checks
+    d = {(x.check, x.blocking) for x in check_sentence(
+        s("Apple's update speeds up local inference by 30%.", ["fa"]), facts, SPANS,
+        window=0)}
+    assert ("name_from_elsewhere", False) in d
+    assert not [x for x in d if x[1]], d
+
+
+def test_a_name_absent_from_the_source_is_blocking():
+    d = found(s("Microsoft's macOS 26.2 speeds up local inference by 30%.", ["f1", "f2"]))
+    assert ("name_unsourced", True) in d
+
+
+def test_a_weak_sentence_initial_name_absent_from_the_source_is_advisory():
+    d = found(s("Critics say macOS 26.2 speeds up local inference by 30%.", ["f1", "f2"]))
+    assert not [x for x in d if x[1]], d
+
+
+def test_status_against_the_facts():
+    d = found(s("Gemini Robotics ER 2 is now available, at almost 90% accuracy.", ["f4"]))
+    assert not [x for x in d if x[0] == "status_vs_fact"]   # f4 has no status
+    rumored = dict(FACTS)
+    rumored["r1"] = check_fact(Fact("r1", "Nvidia said demand for its chips remains strong.",
+                                    "claim", [8], status="announced"), SPANS)
+    d = {(x.check, x.blocking) for x in check_sentence(
+        s("Nvidia's new chips are now available.", ["r1"]), rumored, SPANS, window=0)}
+    assert ("status_vs_fact", True) in d
+
+
+def test_year_absent_from_the_source_is_blocking():
+    d = found(s("Apple released macOS 26.2 in 2023.", ["f1"]))
+    assert ("year_unsourced", True) in d
+
+
+# ------------------------------------------------------------------ bridges
+
+def test_transition_that_names_another_company_is_blocking():
+    """run46: the worked example "Then, to the breach at Microsoft." in a
+    story that had nothing to do with Microsoft."""
+    d = found(s("Then, to the breach at Microsoft.", type_="transition"))
+    assert ("name_not_in_story", True) in d
+
+
+def test_transition_naming_the_story_subject_passes():
+    assert not blocking(s("Now, to Gemini Robotics ER 2.", type_="transition"))
+    assert not blocking(s("Staying with Apple for a moment.", type_="transition"))
+
+
+@pytest.mark.parametrize("text, check", [
+    ("Apple also saw 40% growth.", "figure_in_transition"),
+    ('Park called it "the fastest path."', "quote_in_transition"),
+])
+def test_transition_carries_no_figures_or_quotes(text, check):
+    assert (check, True) in found(s(text, type_="transition"))
+
+
+def test_context_sentence_rules():
+    assert not blocking(s("Local inference has been a priority for Apple.", type_="context"))
+    assert ("figure_in_context", True) in found(s("Apple has 2 billion devices.",
+                                                  type_="context"))
+    assert ("name_not_in_story", True) in found(s("OpenAI has pushed the same idea.",
+                                                  type_="context"))
+
+
+def test_prose_problems_are_included():
+    assert ("first_person_plural", True) in found(
+        s("We think macOS 26.2 speeds up local inference by 30%.", ["f1", "f2"]))
+    assert ("punctuation_only", True) in found(s(".", ["f1"]))
+    assert ("worked_example", True) in found(
+        s("Then, to the breach at Microsoft.", type_="transition"),
+        examples=["Then, to the breach at Microsoft."])
+
+
+def test_prompt_echo_of_a_word_the_source_uses_is_not_flagged():
+    assert ("prompt_echo", True) not in found(
+        s("On the B200, torch.compile lifts throughput by 18%.", ["f5"]))
+
+
+def test_bad_type_and_deleted():
+    assert ("bad_type", True) in found(s("Apple shipped it.", ["f1"], type_="opinion"))
+    sent = s("Goodbye.", ["f1"])
+    sent.deleted = True
+    assert check_sentence(sent, FACTS, SPANS) == []
+
+
+def test_quoted_in():
+    assert quoted_in('He said "one" and “two” and ‘three’.') == ["one", "two", "three"]
+    assert quoted_in("It’s Apple’s chip.") == []

@@ -1,0 +1,667 @@
+"""Numbers in text, and whether two of them are the same figure. Pure.
+
+A figure is the one claim that can be checked by arithmetic, so this module
+reads numbers the way they are actually written AND said: "5,000", "5k",
+"$5B", "$5 billion", "38.3%", "3.18x", "two hundred forty-three", "ten to
+twenty thousand". Every Number carries a KIND, because most digits in news
+copy are not figures:
+
+  figure   a quantity the text claims ("5,000 labs", "38.3%", "$5B")
+  year     "2026", "twenty twenty-six", the "26" of "2025-26"
+  count    a small spelled-out counting word ("two things stand out")
+  version  part of a NAME ("Gemini Robotics 2", "macOS 26.2", "Windows 11")
+  date     a day of a month ("December 5")
+
+figures_in() returns only figures. v1 lessons carried here:
+  * A version number is part of the name, not a measurement: counting the
+    "2" of "Gemini Robotics 2" made the family-name sentence look like it
+    carried the claim's figure.
+  * "twenty twenty-six" is a year, not 46; "seventy-seven" is one token, not
+    7007. The spelling separates them.
+  * A comma ends a spoken number: "230 million, 350 million" is two figures.
+  * "32k" is 32,000; a range shares its scale ("ten to twenty thousand").
+  * A rounding of a real figure IS the figure ("almost seventy" for 68), but
+    "248" for 243 is an invented number. The difference is not distance, it
+    is that 70 is a number someone rounded to and 248 is one someone stated.
+    So rounding is judged by PRECISION, and the claim may be coarser than
+    the source, never finer: licensed_by() is directional.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, replace
+from decimal import ROUND_HALF_UP, Decimal
+
+KINDS = ("figure", "year", "count", "version", "date")
+
+# Rounding a source figure may move it at most this much (relative to the
+# source). "three times" for 3.18x is 5.7%; "5,000" for 4,500 is 11% and is
+# no longer a rounding anybody would accept unhedged.
+ROUNDING_MAX_DRIFT = 0.10
+# ...unless the claim says it is approximate ("roughly", "about", "nearly").
+APPROX_MAX_DRIFT = 0.20
+
+# Spelled out, unscaled and below this, a number word counts the briefing
+# rather than the world ("two things stand out", "one of the researchers").
+COUNTING_WORD_CEILING = 10
+
+YEAR_RANGE = (1900, 2100)
+
+
+@dataclass(frozen=True)
+class Number:
+    value: float
+    unit: str = ""                 # "", "%", "pp", "x", "USD", "GB", "hour", ...
+    raw: str = ""                  # the text that carried it
+    span: tuple[int, int] = (0, 0)  # character offsets in the text
+    kind: str = "figure"           # one of KINDS
+    precision: float = 1.0         # the place it is stated to: 5,000 -> 1000
+    approx: bool = False           # "roughly", "about", "nearly", "~"
+
+
+# ------------------------------------------------------------------ lexicon
+
+_UNITS = {
+    "zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+    "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11,
+    "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15,
+    "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19,
+}
+_TENS = {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50,
+         "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90}
+_SCALES = {"hundred": 100, "thousand": 1_000, "million": 1_000_000,
+           "billion": 1_000_000_000, "trillion": 1_000_000_000_000}
+_NUMBER_WORDS = set(_UNITS) | set(_TENS) | set(_SCALES)
+
+# A quantity with no number in it: "more than half", "dozens of".
+_VAGUE = frozenset("half quarter third double triple twice few several many "
+                   "most some dozens hundreds thousands millions billions "
+                   "couple handful".split())
+
+_APPROXIMATORS = frozenset("about around roughly nearly almost approximately "
+                           "some circa approx approx. over under ~".split())
+
+_MONTHS = frozenset("""january february march april may june july august
+september october november december jan feb mar apr jun jul aug sep sept oct
+nov dec""".split())
+
+# Joined scale suffixes: "32k", "$5B", "$5bn", "1.2T", "$3m".
+_SUFFIXES = {"k": 1e3, "K": 1e3, "m": 1e6, "M": 1e6, "b": 1e9, "B": 1e9,
+             "bn": 1e9, "T": 1e12, "tn": 1e12}
+_SUFFIX_RE = re.compile(r"(bn|tn|[kKmMbBT])(?![A-Za-z0-9])")
+
+# Units that change what a figure MEANS. Count nouns ("people", "labs") are
+# deliberately absent: "5,000 researchers" and "5,000 people" must compare.
+_UNIT_WORDS = {
+    "percent": "%", "per cent": "%", "percentage points": "pp",
+    "percentage point": "pp", "pp": "pp",
+    "dollars": "USD", "dollar": "USD", "usd": "USD", "euros": "EUR",
+    "euro": "EUR", "eur": "EUR", "gbp": "GBP", "yen": "JPY",
+    "kb": "KB", "mb": "MB", "gb": "GB", "tb": "TB", "pb": "PB",
+    "kilobytes": "KB", "megabytes": "MB", "gigabytes": "GB",
+    "terabytes": "TB", "petabytes": "PB",
+    "w": "W", "kw": "kW", "mw": "MW", "gw": "GW", "watts": "W",
+    "kilowatts": "kW", "megawatts": "MW", "gigawatts": "GW",
+    "hz": "Hz", "mhz": "MHz", "ghz": "GHz", "nm": "nm", "fps": "fps",
+    "ms": "ms", "milliseconds": "ms", "millisecond": "ms",
+    "seconds": "second", "second": "second", "secs": "second",
+    "minutes": "minute", "minute": "minute", "mins": "minute",
+    "hours": "hour", "hour": "hour", "hrs": "hour",
+    "days": "day", "day": "day", "weeks": "week", "week": "week",
+    "months": "month", "month": "month", "years": "year", "year": "year",
+    "tokens": "token", "token": "token",
+    "parameters": "param", "parameter": "param", "params": "param",
+    "x": "x", "×": "x",
+}
+_JOINED_UNIT_RE = re.compile(
+    r"(KB|MB|GB|TB|PB|kW|KW|MW|GW|W|GHz|MHz|Hz|nm|ms|fps|x|×)(?![A-Za-z0-9])")
+_SPACED_UNIT_RE = re.compile(
+    r"[\s-]{1,2}(percentage points?|per cent|percent|pp|dollars?|usd|euros?|eur|"
+    r"gbp|yen|kilobytes|megabytes|gigabytes|terabytes|petabytes|kb|mb|gb|tb|pb|"
+    r"kilowatts|megawatts|gigawatts|watts|kw|mw|gw|ghz|mhz|hz|nm|fps|"
+    r"milliseconds?|ms|seconds?|secs|minutes?|mins|hours?|hrs|days?|weeks?|"
+    r"months?|years?|tokens?|parameters?|params)(?![A-Za-z0-9])", re.I)
+_PERCENT_RE = re.compile(r"\s?%")
+_TIMES_RE = re.compile(r"\s+times\s+(?:as|more|less|faster|slower|larger|"
+                       r"bigger|smaller|higher|lower|cheaper|better|greater|"
+                       r"the)\b", re.I)
+_SPACED_SCALE_RE = re.compile(r"[\s-]+(thousand|million|billion|trillion)\b", re.I)
+_CURRENCY = {"$": "USD", "US$": "USD", "€": "EUR", "£": "GBP", "¥": "JPY",
+             "A$": "AUD", "C$": "CAD"}
+
+_DIGIT_RE = re.compile(
+    r"(?P<cur>US\$|A\$|C\$|[$€£¥])?\s?"
+    r"(?P<num>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)")
+_WORD_RE = re.compile(r"[A-Za-z]+(?:-[A-Za-z]+)*")
+
+# A capitalised word directly before a number makes it a version when it is
+# one of these is NOT the case: sentence starters and quantity words.
+_NOT_NAME_BEFORE_NUMBER = frozenset("""
+the a an this that these those it its in on at by for from to of over under
+about around roughly nearly almost approximately some up than more less fewer
+just only with without after before since until during between top and or but
+so then now today yesterday last next first all some each every both
+page section chapter rule article part step level tier
+""".split())
+
+# Words that sit between a range's bounds.
+_RANGE_GAP_RE = re.compile(r"\s*(?:-|–|—|to|through)\s*", re.I)
+_BETWEEN_RE = re.compile(r"\bbetween\s+$", re.I)
+
+
+# ------------------------------------------------------------------ helpers
+
+def _precision_of_digits(num: str) -> float:
+    plain = num.replace(",", "")
+    if "." in plain:
+        return 10.0 ** -len(plain.split(".", 1)[1])
+    return _trailing_place(int(plain))
+
+
+def _trailing_place(n: int) -> float:
+    n = abs(int(n))
+    if n == 0:
+        return 1.0
+    place = 1
+    while place < 10 ** 15 and n % (place * 10) == 0:
+        place *= 10
+    return float(place)
+
+
+def _precision_of_value(value: float) -> float:
+    if value != int(value):
+        text = repr(float(value))
+        decimals = len(text.split(".", 1)[1].rstrip("0")) if "." in text else 0
+        return 10.0 ** -decimals
+    return _trailing_place(int(value))
+
+
+def _prev_word(text: str, start: int) -> tuple[str, int]:
+    """The word ending just before `start` (skipping one run of spaces)."""
+    m = re.search(r"([A-Za-z][\w.'’]*)\s+$", text[max(0, start - 40):start])
+    if not m:
+        return "", -1
+    word = m.group(1)
+    return word, start - len(m.group(0))
+
+
+def _is_approx(text: str, start: int) -> bool:
+    before = text[max(0, start - 30):start].lower()
+    if before.rstrip().endswith("~"):
+        return True
+    words = re.findall(r"[a-z~.]+", before)[-3:]
+    if not words:
+        return False
+    if words[-1] in _APPROXIMATORS:
+        return True
+    tail = " ".join(words[-2:])
+    return tail in ("more than", "less than", "fewer than", "up to", "close to",
+                    "just over", "just under", "nearly all", "as many", "as much")
+
+
+# Hedges that make even a small spelled number a quantity claim: nobody says
+# "roughly nine" of the things a briefing is counting. Narrower than
+# _APPROXIMATORS on purpose: "under one roof", "took over two firms".
+_HEDGED_QUANTITY_RE = re.compile(
+    r"(?:\b(?:about|around|roughly|nearly|almost|approximately|circa|"
+    r"more than|fewer than|less than|up to|close to|as many as|at least|"
+    r"at most)|~)\s*$", re.I)
+
+
+def _hedged_quantity(text: str, start: int) -> bool:
+    return bool(_HEDGED_QUANTITY_RE.search(text[max(0, start - 20):start]))
+
+
+def _unit_after(text: str, pos: int) -> tuple[str, int]:
+    m = _SPACED_UNIT_RE.match(text, pos)
+    if not m:
+        return "", pos
+    return _UNIT_WORDS.get(m.group(1).lower(), ""), m.end()
+
+
+def _month_before(text: str, start: int) -> bool:
+    word, _ = _prev_word(text, start)
+    return word.lower().rstrip(".") in _MONTHS
+
+
+def _month_after(text: str, end: int) -> bool:
+    m = re.match(r"\s+([A-Za-z]+)", text[end:end + 15])
+    return bool(m) and m.group(1).lower() in _MONTHS and m.group(1)[0].isupper()
+
+
+def _version_before(text: str, start: int) -> bool:
+    """A number right after a name token is part of the name."""
+    word, _ = _prev_word(text, start)
+    if not word or word.endswith(("'s", "’s")):
+        return False
+    bare = word.rstrip(".")
+    if word.endswith(".") and bare.lower() not in ("no", "nos", "vol", "v"):
+        return False  # the previous sentence ended on a name
+    if bare.lower() in _NOT_NAME_BEFORE_NUMBER or bare.lower() in _MONTHS:
+        return False
+    return bare[0].isupper() or any(c.isupper() for c in bare[1:])
+
+
+# ------------------------------------------------------------------ digits
+
+@dataclass
+class _Raw:
+    mantissa: float
+    mult: float
+    unit: str
+    raw: str
+    start: int
+    end: int
+    kind: str
+    precision: float
+    spelled: bool = False
+
+
+def _digit_numbers(text: str) -> list[_Raw]:
+    found: list[_Raw] = []
+    for m in _DIGIT_RE.finditer(text):
+        start = m.start("cur") if m.group("cur") else m.start("num")
+        num_start, end = m.start("num"), m.end("num")
+        prev = text[start - 1] if start > 0 else ""
+        prev2 = text[start - 2] if start > 1 else ""
+        # Inside an identifier: B200, GPT-5, K2.6, Q3, 1.2.3, 3:30, 24/7.
+        if prev.isalnum() or prev == "_":
+            continue
+        if prev in "-." and prev2.isalpha():
+            continue
+        if prev in ".:/" and prev2.isdigit():
+            continue
+        nxt = text[end:end + 2]
+        if len(nxt) == 2 and nxt[0] in ".:/" and nxt[1].isdigit():
+            continue
+        cur = m.group("cur") or ""
+        num = m.group("num")
+        mantissa = float(num.replace(",", ""))
+        mult, unit, pos = 1.0, _CURRENCY.get(cur, ""), end
+        suffix = _SUFFIX_RE.match(text, pos)
+        unit_m = _JOINED_UNIT_RE.match(text, pos)
+        if suffix and not (suffix.group(1) in ("m", "b") and not cur
+                           and text[pos:pos + 2].lower() == "ms"):
+            mult = _SUFFIXES[suffix.group(1)]
+            pos = suffix.end()
+        elif unit_m:
+            unit = unit or _UNIT_WORDS.get(unit_m.group(1).lower(), unit_m.group(1))
+            if unit_m.group(1) in ("x", "×"):
+                unit = "x"
+            pos = unit_m.end()
+        elif pos < len(text) and text[pos].isalpha():
+            continue  # 5G, 4o, 3D, 1st, 22nd: an identifier or an ordinal
+        pct = _PERCENT_RE.match(text, pos)
+        if pct:
+            unit, pos = "%", pct.end()
+        else:
+            if mult == 1.0:
+                scale = _SPACED_SCALE_RE.match(text, pos)
+                if scale:
+                    mult = _SCALES[scale.group(1).lower()]
+                    pos = scale.end()
+            word_unit, new_pos = _unit_after(text, pos)
+            if word_unit and (not unit or unit == word_unit):
+                unit, pos = word_unit, new_pos
+            elif _TIMES_RE.match(text, pos):
+                unit = "x"
+        precision = _precision_of_digits(num) * mult
+        plain = not cur and mult == 1.0 and not unit
+        kind = "figure"
+        value = mantissa
+        if plain and _month_before(text, start) and value == int(value) and value <= 31:
+            kind = "date"
+        elif plain and _month_after(text, end) and value == int(value) and value <= 31:
+            kind = "date"
+        elif (plain and re.fullmatch(r"\d{4}", num)
+              and YEAR_RANGE[0] <= value <= YEAR_RANGE[1]):
+            kind = "year"
+        elif plain and "," not in num and _version_before(text, start):
+            kind = "version"
+        elif prev == "#":
+            kind = "version"
+        found.append(_Raw(mantissa, mult, unit, text[start:pos], start, pos,
+                          kind, precision))
+    return found
+
+
+# ------------------------------------------------------------------ words
+
+def _spoken_value(words: list[str]) -> float | None:
+    """The value of a run of number words, or None if it is not one.
+    "point" switches to reading digits: "three point one eight" is 3.18."""
+    if not words:
+        return None
+    total = current = 0
+    seen = False
+    for i, word in enumerate(words):
+        if word == "and":
+            continue
+        if word == "point":
+            fraction = ""
+            for tail in words[i + 1:]:
+                if tail in _UNITS and _UNITS[tail] < 10:
+                    fraction += str(_UNITS[tail])
+                else:
+                    break
+            if not fraction or not seen:
+                return None
+            return float(f"{int(total + current)}.{fraction}")
+        if word in ("a", "an"):
+            current, seen = 1, True
+        elif word in _UNITS:
+            current += _UNITS[word]
+            seen = True
+        elif word in _TENS:
+            current += _TENS[word]
+            seen = True
+        elif word in _SCALES:
+            if not seen:
+                return None
+            if _SCALES[word] == 100:
+                current *= 100
+            else:
+                total += current * _SCALES[word]
+                current = 0
+        else:
+            return None
+    return float(total + current) if seen else None
+
+
+def _year_value(tokens: list[str]) -> float | None:
+    """ "twenty twenty-six" is 2026. TWO tokens, the first not hyphenated:
+    "seventy-seven" is one token and must stay 77."""
+    if len(tokens) != 2 or "-" in tokens[0]:
+        return None
+    first, second = tokens
+    parts = [first, *second.split("-")]
+    if any(p in _SCALES or p in ("point", "a", "an", "and") for p in parts):
+        return None
+    century = _TENS.get(first, _UNITS.get(first))
+    if century is None or not 10 <= century <= 99:
+        return None
+    rest = _spoken_value(second.split("-"))
+    if rest is None or not 10 <= rest <= 99:
+        return None  # "twenty five" is 25, not the year 2005
+    return float(century * 100 + int(rest))
+
+
+def _unit_compound(parts: list[str]) -> tuple[float, str] | None:
+    """ "two-hour", "twenty-four-hour", "five-year", "ten-fold": a spelled
+    number fused to its unit by hyphens. "three-year-old" is not one."""
+    if len(parts) < 2 or parts[-1] in _NUMBER_WORDS:
+        return None
+    unit = "x" if parts[-1] == "fold" else _UNIT_WORDS.get(parts[-1], "")
+    if not unit or unit == "x" and parts[-1] != "fold":
+        return None
+    if not all(p in _NUMBER_WORDS for p in parts[:-1]):
+        return None
+    value = _spoken_value(parts[:-1])
+    return None if value is None else (value, unit)
+
+
+def _word_numbers(text: str, taken: list[tuple[int, int]]) -> list[_Raw]:
+    tokens = [m for m in _WORD_RE.finditer(text)
+              if not any(a <= m.start() < b for a, b in taken)]
+    found: list[_Raw] = []
+    i = 0
+    while i < len(tokens):
+        word = tokens[i].group(0).lower()
+        parts = word.split("-")
+        starts_article = (word in ("a", "an") and i + 1 < len(tokens)
+                          and tokens[i + 1].group(0).lower() in _SCALES
+                          and text[tokens[i].end():tokens[i + 1].start()].isspace())
+        compound = _unit_compound(parts)
+        if compound is not None:
+            value, unit = compound
+            tok = tokens[i]
+            found.append(_Raw(value, 1.0, unit, tok.group(0), tok.start(), tok.end(),
+                              "figure", _precision_of_value(value), spelled=True))
+            i += 1
+            continue
+        if not starts_article and (word in ("and", "point")
+                                   or not all(p in _NUMBER_WORDS for p in parts)):
+            i += 1
+            continue
+        # "half a million" is vague, and "a" must not read it as one million.
+        if starts_article and i > 0 and tokens[i - 1].group(0).lower() in _VAGUE:
+            i += 2
+            continue
+        run = [tokens[i]]
+        j = i + 1
+        while j < len(tokens):
+            gap = text[run[-1].end():tokens[j].start()]
+            if not gap.isspace():
+                break  # a comma, or anything else, ends a number
+            nxt = tokens[j].group(0).lower()
+            nparts = nxt.split("-")
+            if nxt == "and" or nxt == "point":
+                # only when another number word follows
+                if j + 1 < len(tokens) and tokens[j + 1].group(0).lower().split("-")[0] \
+                        in _NUMBER_WORDS and text[tokens[j].end():tokens[j + 1].start()].isspace():
+                    run.append(tokens[j])
+                    j += 1
+                    continue
+                break
+            if all(p in _NUMBER_WORDS for p in nparts):
+                run.append(tokens[j])
+                j += 1
+                continue
+            break
+        words: list[str] = []
+        for t in run:
+            words.extend(t.group(0).lower().split("-"))
+        value = _year_value([t.group(0).lower() for t in run])
+        kind = "year" if value is not None else "figure"
+        if value is None:
+            value = _spoken_value(words)
+        if value is None:
+            i = j
+            continue
+        start, end = run[0].start(), run[-1].end()
+        has_scale = any(w in _SCALES for w in words)
+        if kind == "figure" and value < COUNTING_WORD_CEILING and not has_scale \
+                and not _hedged_quantity(text, start):
+            kind = "count"
+        unit, pos = "", end
+        pct = re.match(r"\s+(percent|per cent)\b", text[pos:], re.I)
+        if pct:
+            unit, pos = "%", pos + pct.end()
+        else:
+            word_unit, new_pos = _unit_after(text, pos)
+            if word_unit:
+                unit, pos = word_unit, new_pos
+            elif _TIMES_RE.match(text, pos):
+                unit = "x"
+        if unit and kind == "count":
+            kind = "figure"
+        mult = 1.0
+        mantissa = value
+        for scale_word in ("trillion", "billion", "million", "thousand"):
+            if words[-1] == scale_word:
+                mult = float(_SCALES[scale_word])
+                mantissa = value / mult
+                break
+        if "point" in words:
+            decimals = len(words) - words.index("point") - 1
+            precision = 10.0 ** -decimals
+        else:
+            precision = _precision_of_value(value)
+        found.append(_Raw(mantissa, mult, unit, text[start:pos], start, pos,
+                          kind, precision, spelled=True))
+        i = j
+    return found
+
+
+# ------------------------------------------------------------------ ranges
+
+def _share_ranges(text: str, raws: list[_Raw]) -> None:
+    """ "ten to twenty thousand", "$5-10 billion", "10-20%": the bounds share a
+    scale, a currency and a unit. Mutates in place."""
+    for a, b in zip(raws, raws[1:]):
+        gap = text[a.end:b.start]
+        between = _BETWEEN_RE.search(text[max(0, a.start - 10):a.start])
+        if not _RANGE_GAP_RE.fullmatch(gap) \
+                and not (between and re.fullmatch(r"\s+and\s+", gap)):
+            continue
+        if a.kind == "year" and b.kind != "year" and re.fullmatch(r"\s*[-–]\s*", gap) \
+                and b.mantissa < 100 and b.mult == 1.0 and not b.unit:
+            b.kind = "year"
+            continue
+        if a.kind in ("year", "version", "date") or b.kind in ("version", "date"):
+            continue
+        if a.mult == 1.0 and b.mult > 1.0 and a.mantissa < b.mantissa:
+            a.mult = b.mult
+            a.precision = a.precision * b.mult
+        if not a.unit and b.unit:
+            a.unit = b.unit
+        elif a.unit and not b.unit:
+            b.unit = a.unit
+        for r in (a, b):
+            if r.kind in ("count", "year") and (r.mult > 1.0 or r.unit):
+                r.kind = "figure"
+
+
+# ------------------------------------------------------------------ public
+
+def numbers_in(text: str) -> list[Number]:
+    """Every number in `text`, of every kind, in order of appearance."""
+    text = text or ""
+    raws = _digit_numbers(text)
+    taken = [(r.start, r.end) for r in raws]
+    raws.extend(_word_numbers(text, taken))
+    raws.sort(key=lambda r: r.start)
+    _share_ranges(text, raws)
+    out = []
+    for r in raws:
+        value = r.mantissa * r.mult
+        out.append(Number(value=value, unit=r.unit, raw=r.raw,
+                          span=(r.start, r.end), kind=r.kind,
+                          precision=r.precision,
+                          approx=_is_approx(text, r.start)))
+    return out
+
+
+def figures_in(text: str) -> list[Number]:
+    """Figures only: not years, versions, dates or small counting words."""
+    return [n for n in numbers_in(text) if n.kind == "figure"]
+
+
+def years_in(text: str) -> list[Number]:
+    return [n for n in numbers_in(text) if n.kind == "year"]
+
+
+def parse(text: str, unit: str = "") -> Number | None:
+    """The first number in a short string such as a Figure.value ("$5B",
+    "38.3%", "5,000"). `unit` fills in a unit the string does not carry."""
+    found = [n for n in numbers_in(text) if n.kind != "version"] or numbers_in(text)
+    if not found:
+        return None
+    n = found[0]
+    extra = normalise_unit(unit)
+    if extra and not n.unit:
+        n = replace(n, unit=extra)
+    return n
+
+
+def normalise_unit(unit: str) -> str:
+    """A Figure.unit as extraction writes it ("USD", "percent", "%", "people")
+    to this module's vocabulary. Count nouns become "" on purpose."""
+    u = (unit or "").strip()
+    if not u:
+        return ""
+    if u in _CURRENCY:
+        return _CURRENCY[u]
+    if u.upper() in ("USD", "EUR", "GBP", "JPY", "AUD", "CAD"):
+        return u.upper()
+    return _UNIT_WORDS.get(u.lower(), "" if u.isalpha() and u.islower() else u)
+
+
+def _as_number(x) -> Number | None:
+    if isinstance(x, Number):
+        return x
+    if isinstance(x, (int, float)):
+        return Number(float(x), raw=str(x), precision=_precision_of_value(float(x)))
+    return parse(str(x))
+
+
+def _round_to(value: float, step: float) -> float:
+    if step <= 0:
+        return value
+    q = (Decimal(repr(value)) / Decimal(repr(step))).quantize(Decimal(1), ROUND_HALF_UP)
+    return float(q * Decimal(repr(step)))
+
+
+def _close(a: float, b: float) -> bool:
+    return abs(a - b) <= 1e-9 * max(1.0, abs(a), abs(b))
+
+
+def units_compatible(a: str, b: str) -> bool:
+    return not a or not b or a == b
+
+
+# Units that change what KIND of claim a figure is. A claim may drop one (it
+# is then less specific), but never add one the source did not state:
+# "5 billion users" does not license "$5 billion", nor "38 labs" "38%".
+# Count-like units (tokens, hours, GB) stay permissive both ways, because a
+# source routinely carries them in a noun ("a 32k context").
+STRICT_UNITS = frozenset({"%", "pp", "x", "USD", "EUR", "GBP", "JPY", "AUD", "CAD"})
+
+
+def licensed_by(claim, source) -> bool:
+    """Does `source` license saying `claim`? Equal, or the claim is a
+    rounding of the source at the claim's own (coarser) precision. Never the
+    other way: a source's "5,000" does not license a claim of "4,980"."""
+    c, s = _as_number(claim), _as_number(source)
+    if c is None or s is None:
+        return False
+    if not units_compatible(c.unit, s.unit):
+        return False
+    if c.unit in STRICT_UNITS and not s.unit:
+        return False
+    if _close(c.value, s.value):
+        return True
+    if c.precision <= s.precision:
+        return False
+    if not _close(_round_to(s.value, c.precision), c.value):
+        return False
+    if s.value == 0:
+        return False
+    drift = abs(c.value - s.value) / abs(s.value)
+    return drift <= (APPROX_MAX_DRIFT if c.approx else ROUNDING_MAX_DRIFT)
+
+
+def same_figure(a, b) -> bool:
+    """Symmetric: either is the other, or a rounding of it ("roughly 5,000"
+    and "4,980"). Accepts Number, a string to parse, or a plain number."""
+    return licensed_by(a, b) or licensed_by(b, a)
+
+
+if __name__ == "__main__":
+    def vals(t):
+        return [(n.value, n.unit) for n in figures_in(t)]
+
+    assert vals("5,000 labs") == [(5000, "")]
+    assert vals("a 32k context") == [(32000, "")]
+    assert vals("It raised $5B.") == [(5e9, "USD")]
+    assert vals("It raised $5 billion.") == [(5e9, "USD")]
+    assert vals("It scored 38.3% on the set.") == [(38.3, "%")]
+    assert vals("two hundred forty-three hours") == [(243, "hour")]
+    assert vals("In 2026, sales rose 5k.") == [(5000, "")], vals("In 2026, sales rose 5k.")
+    assert years_in("In 2026, sales rose.")[0].value == 2026
+    assert vals("ten to twenty thousand followers") == [(10000, ""), (20000, "")]
+    assert vals("$5-10 billion") == [(5e9, "USD"), (10e9, "USD")]
+    assert vals("Gemini Robotics 2 includes three models.") == []
+    assert vals("GPT-5.6 on B200. torch.compile lifts speed by 30%.") == [(30, "%")]
+    assert vals("macOS 26.2 shipped") == []
+    assert years_in("twenty twenty-six")[0].value == 2026
+    assert vals("seventy-seven units") == [(77, "")]
+    assert same_figure("roughly 5,000", "4,980")
+    assert not same_figure("248", "243")
+    assert licensed_by("almost seventy percent", "68%")
+    assert not licensed_by("4,980", "5,000")
+    assert licensed_by("three times faster", "3.18x")
+    assert not same_figure("$5B", "5 billion parameters")
+    assert not same_figure("50%", "$50")
+    print("numbers OK")

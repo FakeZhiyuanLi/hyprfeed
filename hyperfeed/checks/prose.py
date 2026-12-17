@@ -1,0 +1,305 @@
+"""Mechanical prose defects: things a sentence must never say, whatever the
+facts. Pure. Taste is not judged here; these are fixed-string and shape
+checks that cannot be talked out of a verdict.
+
+Every pattern is a v1 failure that shipped (HYPERFEED-AUDIT.md, run56):
+  * nine sign-offs in a row in the MIDDLE of an episode ("Thanks for
+    listening." "Goodbye." "See you next time." "Take care." ... "Signing
+    off."), because a fixed passage count made the writer fill slots;
+  * a passage that was just ".";
+  * a retry that copied its own instructions into the script ("It was
+    rejected for this, and only this...");
+  * an intro using "we" and "the audience", both banned by the prompt with
+    no gate to stop it;
+  * a worked example from the prompt reproduced verbatim ("Then, to the
+    breach at Microsoft." in a story about Grok) - a fabricated fact;
+  * a story saying one passage five times, and eight blank passages that
+    were filtered out without being counted.
+
+A pattern is only applied to the writer's own words: quoted speech is
+removed first (a CEO may say "we"), and a meta pattern is exempt when the
+same phrase is in the source (a story about JSON may say "JSON").
+"""
+
+from __future__ import annotations
+
+import difflib
+import re
+from collections.abc import Iterable, Sequence
+from dataclasses import asdict, dataclass
+
+from hyperfeed.records import Sentence
+
+
+@dataclass(frozen=True)
+class Defect:
+    check: str
+    blocking: bool
+    detail: str
+    idx: int | None = None   # the sentence's idx, when a story check found it
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+# (name, pattern, blocking). The narrator is not a person and has no audience.
+BANNED_FORMS: tuple[tuple[str, str, bool], ...] = (
+    ("first_person_plural",
+     r"\b(?i:we|we're|we've|we'll|we'd|our|ours|ourselves|let's)\b|\bus\b", True),
+    # The narrator is not a person either. "I" only where it cannot be a
+    # numeral: sentence-initial or after a clause break ("World War I was",
+    # "Phase I trial" and "I/O" are not the narrator), or unambiguous forms.
+    ("first_person_singular",
+     r"\b(?:I'm|I've|I'd|I'll|myself)\b|\b[Mm]y\b(?!\s+[A-Z])|\bme\b(?!-)|"
+     r"(?:^|[.!?:;,]\s+|\b(?:and|but|so|because|as|if|when|that)\s+)I(?![/\w.'-])", True),
+    ("listeners", r"\b(?i:listeners?)\b", False),
+    ("audience", r"\b(?i:audiences?)\b", False),
+    ("direct_address_audience",
+     r"(?i:\b(?:dear|fellow) (?:listeners?|audience|viewers?|readers?)\b)", True),
+    ("this_draft",
+     r"(?i:\b(?:this|the previous|my|your|the original|the) draft\b"
+     r"(?!\s+(?:bill|law|legislation|rules?|regulations?|proposal|resolution|"
+     r"treaty|agreement|guidance|report|order|executive|text of|standard)))", True),
+    ("the_notes",
+     r"(?i:\b(?:in|from|according to|per|based on|as in) (?:the|my|these|your) "
+     r"(?:provided )?notes\b|\bthe notes (?:say|said|mention|list|provide|"
+     r"don't|do not|indicate|show)\b|\bthe fact ?sheet (?:says|said|lists|"
+     r"mentions)\b|\bprovided "
+     r"(?:notes|facts|article|text|sources?)\b|"
+     # The writer's input is not a source a listener can see.
+     r"\b(?:according to|per|based on|from) (?:the|this) (?:article|source|"
+     r"source text|input|excerpt|passage|text|story text)\b"
+     r"(?![\s-]+(?:code|of|files?|tree|repo|repository|data|material))|"
+     r"\b(?:the|this) (?:article|source|source text|input|excerpt|passage) "
+     r"(?:says|said|states|stated|notes|noted|mentions|mentioned|reports|"
+     r"doesn't|does not|did not|didn't|gives|lists|claims)\b)", True),
+    ("as_an_ai",
+     r"(?i:\bas an ai\b(?=\s*[,.]|\s+(?:language\s+)?(?:model|assistant)\b))", True),
+)
+
+# Whole-sentence sign-off phrases. A sentence is a sign-off when nothing but
+# these phrases and filler remains once they are removed.
+SIGNOFF_PATTERNS: tuple[str, ...] = (
+    r"(?:thanks|thank you)(?: so much| all| everyone| again)? for "
+    r"(?:listening|tuning in|joining(?: us)?|your time)",
+    r"(?:thanks|thank you)(?: so much| all| everyone| again)?",
+    r"good ?bye", r"bye(?: for now)?", r"farewell",
+    r"see you(?: all)?(?: next time| tomorrow| soon| then| later| next week)?",
+    r"take care", r"signing off", r"over and out",
+    r"(?:that'?s|that is) (?:the story|all|it|a wrap|the news|the briefing|"
+    r"your briefing)(?: for (?:(?:today|this morning|tonight|this week)'?s? "
+    r"(?:briefing|episode|edition|show|news)|today|now|this morning|"
+    r"this episode|this week|the (?:day|morning|week)))?"
+    r"(?: from (?:me|us|hyperfeed))?",
+    r"stay (?:curious|informed|tuned|well|safe)",
+    r"until (?:next time|tomorrow|then)", r"stay tuned",
+    r"have a (?:great|good|nice|wonderful|lovely) (?:day|morning|evening|"
+    r"week|weekend|one)",
+    r"(?:and )?that'?s a wrap", r"catch you (?:next time|tomorrow|later)",
+    r"talk (?:to you )?(?:soon|tomorrow)", r"enjoy your (?:day|morning)",
+    r"cheers",
+)
+_SIGNOFF_FILLER = frozenset("and so well everyone all folks friends again for "
+                            "now today you".split())
+
+# Repair or prompt language echoed into copy.
+META_PATTERNS: tuple[tuple[str, str], ...] = (
+    ("rejected", r"(?i:\b(?:it|this|the (?:draft|sentence|passage|story)) "
+                 r"was rejected\b)"),
+    ("fix_exactly", r"(?i:\bfix exactly\b)"),
+    ("keep_every_other_word", r"(?i:\bkeep every other (?:word|sentence)\b)"),
+    ("rest_passed", r"(?i:\bthe rest passed\b)"),
+    ("schema", r"(?i:\bschema\b)"),
+    ("json", r"(?i:\bjson\b)"),
+    ("fact_ids", r"(?i:\b(?:fact|span)[_ ]?ids?\b)"),
+    ("fact_ref", r"\b[fs]\d{1,3}\b"),
+    ("span_ref", r"(?i:\bspan \d+\b)"),
+    ("as_instructed", r"(?i:\bas (?:instructed|requested|asked)\b)"),
+    ("this_sentence", r"(?i:\b(?:this|the (?:above|following|previous|"
+                      r"original|rewritten|revised)) (?:sentence|passage)\b)"),
+    ("here_is", r"(?i:\bhere(?: is|'s) (?:the|a|my) (?:revised|rewritten|"
+                r"corrected|fixed|updated|new) (?:sentence|version|text|"
+                r"script|passage)\b)"),
+    ("placeholder_word", r"\b(?:TODO|TBD|FIXME|XXX+|PLACEHOLDER|INSERT)\b"),
+)
+
+_URL_RE = re.compile(
+    r"https?://\S+|\bwww\.\S+|\b[\w.+-]+@[\w-]+\.[\w.]+\b|"
+    r"(?<![\w/>])(?:~|\.{1,2})?/[\w.\-]+/[\w.\-/]*|\b[A-Za-z]:\\\S+")
+_MARKUP_RE = re.compile(r"\*\*|__|`|^\s*#{1,6}\s|^\s*[-*•]\s|</?[a-z]+[^>]*>|"
+                        r"\{[a-z_]+\}|\[[^\]]*\]", re.M)
+_QUOTED_RE = re.compile(r"[“\"][^”\"]*[”\"]|‘[^’]*’(?![A-Za-z])")
+
+
+def _unquoted(text: str) -> str:
+    return _QUOTED_RE.sub(" ", text or "")
+
+
+def _words(text: str) -> list[str]:
+    return re.findall(r"[a-z0-9]+(?:'[a-z]+)?", (text or "").lower().replace("’", "'"))
+
+
+def is_signoff(text: str) -> bool:
+    """Is this sentence nothing but a sign-off?"""
+    t = (text or "").lower().replace("’", "'")
+    if not re.search(r"[a-z]", t):
+        return False
+    stripped = t
+    hit = False
+    for p in SIGNOFF_PATTERNS:
+        stripped, n = re.subn(rf"\b{p}\b", " ", stripped)
+        hit |= n > 0
+    if not hit:
+        return False
+    rest = [w for w in _words(stripped) if w not in _SIGNOFF_FILLER]
+    return not rest
+
+
+def _example_hit(text: str, examples: Iterable[str]) -> str | None:
+    hay = " ".join(_words(text))
+    for ex in examples:
+        needle = " ".join(_words(ex))
+        if needle and re.search(rf"(?<![a-z0-9]){re.escape(needle)}(?![a-z0-9])", hay):
+            return ex
+    return None
+
+
+def sentence_problems(text: str, *, source_text: str = "",
+                      examples: Sequence[str] = ()) -> list[Defect]:
+    """Defects one sentence carries on its own. Sign-offs are judged by
+    story_problems, which knows where the sentence sits."""
+    out: list[Defect] = []
+    raw = text or ""
+    if not raw.strip():
+        return [Defect("blank", True, "the sentence is empty")]
+    if not re.search(r"[A-Za-z0-9]", raw):
+        return [Defect("punctuation_only", True,
+                       f"the sentence is only punctuation: {raw.strip()!r}")]
+    own = _unquoted(raw).replace("’", "'")
+    source_low = (source_text or "").lower().replace("’", "'")
+    for name, pattern, blocking in BANNED_FORMS:
+        m = re.search(pattern, own)
+        # The narrator never says "we"; anything else the source itself says
+        # (a story about a draft bill, about release notes) is not an echo.
+        if m and (name in ("first_person_plural", "first_person_singular")
+                  or m.group(0).lower() not in source_low):
+            out.append(Defect(name, blocking,
+                              f"the narrator says {m.group(0)!r}"))
+    for name, pattern in META_PATTERNS:
+        for m in re.finditer(pattern, own):
+            if m.group(0).lower() in source_low:
+                continue
+            out.append(Defect("prompt_echo", True,
+                              f"instruction or pipeline language in copy: "
+                              f"{m.group(0)!r} ({name})"))
+            break
+    m = _URL_RE.search(raw)
+    if m:
+        out.append(Defect("unspeakable", True,
+                          f"a URL, address or path cannot be read aloud: "
+                          f"{m.group(0)!r}"))
+    m = _MARKUP_RE.search(own)
+    if m:
+        out.append(Defect("markup", True,
+                          f"markup or a placeholder in copy: {m.group(0)!r}"))
+    ex = _example_hit(raw, examples)
+    if ex:
+        out.append(Defect("worked_example", True,
+                          f"reproduces a worked example from the prompt: {ex!r}"))
+    return out
+
+
+# ------------------------------------------------------------------ story
+
+NEAR_DUPLICATE_RATIO = 0.9
+NEAR_DUPLICATE_MIN_WORDS = 5
+OPENING_WORDS = 5
+
+
+def story_problems(sentences: list[Sentence], *,
+                   episode_end: bool = False) -> list[Defect]:
+    """Defects across one story's sentences (deleted ones excluded).
+
+    Blank sentences are COUNTED before anything filters them out. Each
+    sentence's own prose defects are included, tagged with its idx. A
+    sign-off is allowed only as the very last sentence, and only when
+    `episode_end` says this story closes the episode.
+    """
+    live = [s for s in sentences if not s.deleted]
+    out: list[Defect] = []
+    blanks = [s.idx for s in live if not (s.text or "").strip()]
+    if blanks:
+        out.append(Defect("blank_sentences", True,
+                          f"{len(blanks)} of {len(live)} sentences are blank "
+                          f"(idx {blanks}); an empty sentence is a missing one"))
+    texts = [s for s in live if (s.text or "").strip()]
+    for s in texts:
+        for d in sentence_problems(s.text):
+            out.append(Defect(d.check, d.blocking, d.detail, s.idx))
+
+    seen: dict[str, int] = {}
+    keyed = []
+    for s in texts:
+        words = _words(s.text)
+        key = " ".join(words)
+        if not key:
+            continue
+        keyed.append((s, words))
+        if key in seen:
+            out.append(Defect("duplicate", True,
+                              f"repeats sentence {seen[key]} word for word: "
+                              f"{s.text.strip()[:80]!r}", s.idx))
+        else:
+            seen[key] = s.idx
+    for i, (a, wa) in enumerate(keyed):
+        for b, wb in keyed[i + 1:]:
+            if wa == wb or min(len(wa), len(wb)) < NEAR_DUPLICATE_MIN_WORDS:
+                continue
+            ratio = difflib.SequenceMatcher(None, wa, wb).ratio()
+            if ratio >= NEAR_DUPLICATE_RATIO:
+                out.append(Defect("near_duplicate", True,
+                                  f"nearly repeats sentence {a.idx} "
+                                  f"({ratio:.0%} the same words)", b.idx))
+    openings: dict[str, tuple[int, list[str]]] = {}
+    for s, words in keyed:
+        if len(words) < OPENING_WORDS + 1:
+            continue
+        opening = " ".join(words[:OPENING_WORDS])
+        first = openings.setdefault(opening, (s.idx, words))
+        if first[0] != s.idx and first[1] != words:  # exact repeats reported above
+            out.append(Defect("repeated_opening", True,
+                              f"opens with the same {OPENING_WORDS} words as "
+                              f"sentence {first[0]}: {opening!r}", s.idx))
+    signoffs = [s for s in texts if is_signoff(s.text)]
+    allowed = texts[-1].idx if (episode_end and texts) else None
+    for s in signoffs:
+        if s.idx == allowed:
+            continue
+        where = "before the end of the episode" if episode_end else "inside a story"
+        out.append(Defect("signoff", True,
+                          f"a sign-off {where}: {s.text.strip()!r}", s.idx))
+    return out
+
+
+if __name__ == "__main__":
+    assert [d.check for d in sentence_problems(".")] == ["punctuation_only"]
+    assert any(d.check == "first_person_plural" for d in
+               sentence_problems("Today we look at three chips."))
+    assert not sentence_problems('Huang said "we will ship it" in March.')
+    assert not sentence_problems("Prices in the US fell 5%.")
+    assert any(d.check == "first_person_singular" for d in
+               sentence_problems("I think this matters."))
+    assert not sentence_problems("World War I reshaped the map.")
+    assert any(d.check == "prompt_echo" for d in
+               sentence_problems("It was rejected for this, and only this."))
+    assert not sentence_problems("The API returns JSON.",
+                                 source_text="The new API returns JSON objects.")
+    assert is_signoff("Thanks for listening, and see you tomorrow.")
+    assert not is_signoff("Take care to update your router today.")
+    run56 = [Sentence(0, "Apple shipped the M5 in October.", "fact", ["f1"])] + [
+        Sentence(i, t, "transition") for i, t in enumerate(
+            ["Thanks for listening.", "Goodbye.", "See you next time.",
+             "Take care.", "Signing off."], start=1)]
+    assert sum(d.check == "signoff" for d in story_problems(run56)) == 5
+    assert sum(d.check == "signoff" for d in story_problems(run56, episode_end=True)) == 4
+    print("prose OK")

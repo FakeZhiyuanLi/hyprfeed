@@ -1,0 +1,181 @@
+"""hyperfeed.checks.numbers: reading figures, and when two are the same."""
+
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+
+import pytest
+
+from hyperfeed.checks import numbers
+from hyperfeed.checks.numbers import figures_in, licensed_by, numbers_in, same_figure, years_in
+
+
+def vals(text):
+    return [(n.value, n.unit) for n in figures_in(text)]
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("5,000 labs applied", [(5000, "")]),
+    ("a 32k context window", [(32000, "")]),
+    ("a 32k token context", [(32000, "token")]),
+    ("a 32,000-token healing corpus", [(32000, "token")]),
+    ("It raised $5B.", [(5e9, "USD")]),
+    ("It raised $5bn.", [(5e9, "USD")]),
+    ("It raised $5 billion.", [(5e9, "USD")]),
+    ("It raised five billion dollars.", [(5e9, "USD")]),
+    ("It scored 38.3% on the public set.", [(38.3, "%")]),
+    ("It scored 38.3 percent.", [(38.3, "%")]),
+    ("almost seventy percent of the hours", [(70, "%")]),
+    ("two hundred forty-three hours", [(243, "hour")]),
+    ("three point one eight times faster", [(3.18, "x")]),
+    ("3.18x faster", [(3.18, "x")]),
+    ("an 8B model", [(8e9, "")]),
+    ("costs $5.25 per token", [(5.25, "USD")]),
+    ("seventy-seven units", [(77, "")]),
+    ("a million users", [(1e6, "")]),
+    ("1.68 seconds", [(1.68, "second")]),
+    ("96GB of memory", [(96, "GB")]),
+    ("€300 million", [(3e8, "EUR")]),
+])
+def test_figures_are_read_as_written_and_as_said(text, expected):
+    assert vals(text) == expected
+
+
+def test_a_comma_ends_a_spoken_number():
+    assert vals("230 million, 350 million, 1.2 billion and 2.6 billion") == [
+        (2.3e8, ""), (3.5e8, ""), (1.2e9, ""), (2.6e9, "")]
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("ten to twenty thousand followers", [(10_000, ""), (20_000, "")]),
+    ("$5-10 billion", [(5e9, "USD"), (10e9, "USD")]),
+    ("10-20% faster", [(10, "%"), (20, "%")]),
+    ("between 3 and 5 million devices", [(3e6, ""), (5e6, "")]),
+    ("five to ten million people", [(5e6, ""), (10e6, "")]),
+])
+def test_a_range_shares_its_scale_and_unit(text, expected):
+    assert vals(text) == expected
+
+
+@pytest.mark.parametrize("text", [
+    "Gemini Robotics 2 includes three models.",
+    "Gemini Robotics 2 includes\nthree models.",      # wrapped source text
+    "macOS 26.2 shipped.",
+    "GPT-5.6 beat ARC-AGI-3.",
+    "B200. torch.compile is fast.",
+    "Windows 11 and iOS 26 updates.",
+    "the H100 and the M5 Ultra",
+    "5G phones and 3D chips on the 4o model",
+    "the 1st and 22nd entries",
+    "open 24/7 at 3:30 in v1.2.3",
+    "Two things stand out.",                            # counting, not claiming
+    "One of the researchers said so.",
+    "It cut more than half the hours.",                 # vague
+    "Dozens of labs and hundreds of thousands of users.",
+])
+def test_things_that_are_not_figures(text):
+    assert figures_in(text) == []
+
+
+def test_years_are_years_not_figures():
+    assert vals("In 2026, sales doubled.") == []
+    assert [y.value for y in years_in("In 2026, sales doubled.")] == [2026]
+    assert [y.value for y in years_in("Back in twenty twenty-six.")] == [2026]
+    assert [y.value for y in years_in("the 2025-26 season")] == [2025, 26]
+    assert [y.value for y in years_in("On December 5, 2025 it shipped.")] == [2025]
+    assert [n.kind for n in numbers_in("On December 5, 2025 it shipped.")] == ["date", "year"]
+
+
+def test_a_year_shaped_number_with_a_unit_is_a_figure():
+    assert vals("a 2048 token window") == [(2048, "token")]
+    assert vals("It sold 2,026 units.") == [(2026, "")]
+
+
+def test_twenty_five_is_not_a_year():
+    assert vals("twenty five dollars") == [(25, "USD")]
+
+
+def test_half_a_million_is_not_one_million():
+    assert vals("half a million users") == []
+
+
+def test_spans_point_at_the_text():
+    text = "Revenue hit $5 billion in 2026."
+    n = figures_in(text)[0]
+    assert text[n.span[0]:n.span[1]] == "$5 billion"
+
+
+def test_approximation_is_recorded():
+    assert figures_in("roughly 5,000 people")[0].approx
+    assert figures_in("about $5B")[0].approx
+    assert not figures_in("5,000 people")[0].approx
+
+
+# ------------------------------------------------------------------ same_figure
+
+@pytest.mark.parametrize("a, b", [
+    ("roughly 5,000", "4,980"),
+    ("5,000", "5000"),
+    ("5k", "5,000"),
+    ("$5B", "$5 billion"),
+    ("$5B", "five billion dollars"),
+    ("almost seventy percent", "68%"),
+    ("three times faster", "3.18x"),
+    ("38%", "38.3%"),
+    ("$5 billion", "$5.2 billion"),
+    ("1.2 billion", "1,200 million"),
+])
+def test_same_figure(a, b):
+    assert same_figure(a, b)
+    assert same_figure(b, a)
+
+
+@pytest.mark.parametrize("a, b", [
+    ("248", "243"),                     # a stated number, not a rounding
+    ("nine million", "seven million"),
+    ("50%", "$50"),                     # different units
+    ("$5B", "5 billion parameters"),
+    ("5,000", "4,500"),                 # past the drift a rounding may take
+    ("ten", "3"),
+    ("38.4%", "38.3%"),
+])
+def test_not_the_same_figure(a, b):
+    assert not same_figure(a, b)
+
+
+def test_licensing_is_directional():
+    """A source's round number never licenses a precise claim."""
+    assert licensed_by("5,000", "4,980")
+    assert not licensed_by("4,980", "5,000")
+    assert licensed_by("seventy", "68")
+    assert not licensed_by("sixty-eight", "70")
+
+
+def test_approximation_buys_more_drift():
+    assert not licensed_by("2x", "2.4x")          # 17% off, stated flat
+    assert licensed_by("about 2x", "2.4x")
+    assert not licensed_by("roughly 5,000", "4,400")  # still has to round there
+
+
+def test_parse_takes_a_unit_hint():
+    n = numbers.parse("5,000", "people")
+    assert n.value == 5000 and n.unit == ""
+    n = numbers.parse("38.3", "%")
+    assert n.unit == "%"
+    assert numbers.parse("no number here") is None
+
+
+def test_v1_invented_figure_is_not_licensed_by_anything_nearby():
+    source = "The update speeds up local inference by 30% on M5 Macs."
+    said = figures_in("That is roughly ten midrange GPUs of speed.")
+    assert said and not any(licensed_by(s, m) for s in said for m in numbers_in(source))
+
+
+def test_the_module_is_pure():
+    tree = ast.parse(Path(numbers.__file__).read_text())
+    imported = {a.name.split(".")[0] for n in ast.walk(tree)
+                if isinstance(n, ast.Import) for a in n.names}
+    imported |= {n.module.split(".")[0] for n in ast.walk(tree)
+                 if isinstance(n, ast.ImportFrom) and n.module}
+    assert imported <= {"__future__", "re", "dataclasses", "decimal"}, imported

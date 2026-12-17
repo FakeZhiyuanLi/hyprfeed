@@ -1,0 +1,196 @@
+"""hyperfeed.checks.prose: the mechanical defects run56 shipped."""
+
+from __future__ import annotations
+
+import pytest
+
+from hyperfeed.checks.prose import (BANNED_FORMS, META_PATTERNS, SIGNOFF_PATTERNS, Defect,
+                                    is_signoff, sentence_problems, story_problems)
+from hyperfeed.records import Sentence
+
+
+def checks(text, **kw):
+    return {d.check for d in sentence_problems(text, **kw)}
+
+
+def blocking(text, **kw):
+    return {d.check for d in sentence_problems(text, **kw) if d.blocking}
+
+
+def test_constants_exist():
+    assert BANNED_FORMS and SIGNOFF_PATTERNS and META_PATTERNS
+
+
+@pytest.mark.parametrize("text, check", [
+    (".", "punctuation_only"),
+    (" ... ", "punctuation_only"),
+    ("—", "punctuation_only"),
+    ("", "blank"),
+    ("Today we look at three new chips.", "first_person_plural"),
+    ("Let's start with Apple.", "first_person_plural"),
+    ("Let’s start with Apple.", "first_person_plural"),
+    ("Our first story is about Nvidia.", "first_person_plural"),
+    ("Nvidia told us the chip is late.", "first_person_plural"),
+    ("Dear listeners, Apple shipped the M5.", "direct_address_audience"),
+    ("As an AI, I cannot verify that.", "as_an_ai"),
+    ("This draft keeps the figures.", "this_draft"),
+    ("According to the notes, the chip shipped.", "the_notes"),
+    ("It was rejected for this, and only this.", "prompt_echo"),
+    ("Fix exactly that and keep every other word as it is.", "prompt_echo"),
+    ("The rest passed, so only this sentence changed.", "prompt_echo"),
+    ("Apple shipped the M5 (f3).", "prompt_echo"),
+    ("The fact_ids field lists f1 and f2.", "prompt_echo"),
+    ("Here is the revised sentence: Apple shipped it.", "prompt_echo"),
+    ("Read more at https://example.com/story.", "unspeakable"),
+    ("Visit www.example.com for details.", "unspeakable"),
+    ("Logs live in /var/log/app.", "unspeakable"),
+    ("Email press@example.com for comment.", "unspeakable"),
+    ("**Apple** shipped the M5.", "markup"),
+    ("[pause] Apple shipped the M5.", "markup"),
+    ("Apple shipped {product}.", "markup"),
+    ("Apple shipped the TODO chip.", "prompt_echo"),
+])
+def test_sentence_problems_fire(text, check):
+    assert check in checks(text)
+
+
+@pytest.mark.parametrize("text", [
+    "Prices in the US fell 5% as U.S. demand cooled.",          # US is not "us"
+    'Huang said "we will ship it before our rivals" in March.',  # quoted speech
+    "Huang said “we are not done” on Tuesday.",
+    "Nvidia’s Blackwell outsold Hopper.",
+    "The API returns structured output.",
+    "Shipping runs 24/7 and supports TCP/IP and and/or logic.",
+    "B200. torch.compile lifts speed by 30%.",
+    "npm install now pulls the patched package.",
+    "Users should take care to update their routers.",
+    "Thanks to its new chip, Apple cut power use by 30%.",
+    "OpenAI positioned itself as an AI company first.",
+    "The weather service warned of floods.",
+    "Spotify said its users streamed more podcasts.",
+    "Character.ai raised money from investors.",
+    'The editor added "[sic]" to the quote: "they was right".',
+])
+def test_sentence_problems_do_not_fire_on_look_alikes(text):
+    assert not blocking(text), sentence_problems(text)
+
+
+def test_listeners_and_audience_are_logged_not_blocking():
+    defects = sentence_problems("Spotify listeners and the Netflix audience grew.")
+    assert {d.check for d in defects} == {"listeners", "audience"}
+    assert not any(d.blocking for d in defects)
+
+
+def test_meta_words_the_source_uses_are_not_echoes():
+    src = "The new API returns JSON that matches a developer-supplied schema."
+    assert "prompt_echo" not in checks("The API now returns JSON.", source_text=src)
+    assert "prompt_echo" not in checks("It enforces the schema.", source_text=src)
+    assert "prompt_echo" in checks("It enforces the schema.")
+
+
+def test_a_draft_bill_is_not_this_draft():
+    assert "this_draft" not in checks("This draft bill would require audits.")
+    assert "this_draft" not in checks("The draft rules were published.")
+
+
+def test_worked_example_copied_verbatim_is_caught():
+    examples = ["Then, to the breach at Microsoft.", "Staying with OpenAI for a moment."]
+    assert "worked_example" in checks("Then, to the breach at Microsoft.", examples=examples)
+    assert "worked_example" in checks("then to the breach at microsoft — and Grok",
+                                      examples=examples)
+    assert "worked_example" not in checks("Then, to the breach at Okta.", examples=examples)
+
+
+# ------------------------------------------------------------------ sign-offs
+
+@pytest.mark.parametrize("text", [
+    "Thanks for listening.", "Thank you for tuning in.", "Goodbye.", "Good bye!",
+    "See you next time.", "See you tomorrow.", "Take care.", "Signing off.",
+    "That's the story.", "That’s all for today.", "Until next time.",
+    "Thanks for listening, and see you tomorrow.", "Stay tuned.",
+    "Have a great day.", "That's a wrap.", "Thanks, everyone.",
+])
+def test_is_signoff(text):
+    assert is_signoff(text)
+
+
+@pytest.mark.parametrize("text", [
+    "Take care to update your router today.",
+    "Thanks to its new chip, Apple cut power use.",
+    "That's the story of how Nvidia won the data center.",
+    "See you in court, the lawsuit says, is Musk's reply.",
+    "Apple said goodbye to Intel chips in 2020.",
+    "",
+    ".",
+])
+def test_is_not_signoff(text):
+    assert not is_signoff(text)
+
+
+def _story(*texts, start=0):
+    return [Sentence(i, t, "fact" if i == start else "transition", ["f1"] if i == start else [])
+            for i, t in enumerate(texts, start=start)]
+
+
+RUN56 = ["Apple shipped the M5 in October.", "Thanks for listening.", "Goodbye.",
+         "See you next time.", "Take care.", "Signing off.", "That's the story.",
+         "Until next time.", "Stay tuned.", "Have a great day."]
+
+
+def test_run56_nine_signoffs_inside_a_story():
+    defects = story_problems(_story(*RUN56))
+    assert sum(d.check == "signoff" for d in defects) == 9
+    assert all(d.blocking for d in defects if d.check == "signoff")
+
+
+def test_one_signoff_closing_the_episode_is_allowed():
+    story = _story("Apple shipped the M5 in October.", "Thanks for listening.")
+    assert not [d for d in story_problems(story, episode_end=True) if d.check == "signoff"]
+    assert [d.idx for d in story_problems(story) if d.check == "signoff"] == [1]
+    defects = story_problems(_story(*RUN56), episode_end=True)
+    assert sum(d.check == "signoff" for d in defects) == 8
+    assert 9 not in [d.idx for d in defects if d.check == "signoff"]
+
+
+def test_blank_sentences_are_counted_before_filtering():
+    story = _story("Apple shipped the M5.", "", "  ", "The M5 is fast.", "")
+    blank = [d for d in story_problems(story) if d.check == "blank_sentences"]
+    assert len(blank) == 1 and blank[0].blocking and "3 of 5" in blank[0].detail
+
+
+def test_a_dot_passage_is_caught():
+    defects = story_problems(_story("Apple shipped the M5.", "."))
+    assert [(d.check, d.idx) for d in defects] == [("punctuation_only", 1)]
+
+
+def test_run55_repeated_transition_is_caught_at_any_length():
+    story = _story("Apple shipped the M5.", *["Then, to Quantization-Aware Healing."] * 5)
+    dups = [d for d in story_problems(story) if d.check == "duplicate"]
+    assert len(dups) == 4 and all(d.blocking for d in dups)
+
+
+def test_near_duplicates_and_repeated_openings():
+    story = _story("The M5 chip runs local models twice as fast as the M4.",
+                   "The M5 chip runs local models twice as fast as the M4 did.",
+                   "The M5 chip runs local apps on every new MacBook Pro this year.")
+    found = {(d.check, d.idx) for d in story_problems(story)}
+    assert ("near_duplicate", 1) in found
+    assert ("repeated_opening", 2) in found
+
+
+def test_distinct_sentences_pass():
+    story = _story("Apple shipped the M5 in October.",
+                   "It runs local models twice as fast as the M4.",
+                   "Nvidia, meanwhile, cut prices on the RTX 5090.")
+    assert story_problems(story) == []
+
+
+def test_deleted_sentences_are_ignored():
+    story = _story("Apple shipped the M5.", "Goodbye.")
+    story[1].deleted = True
+    assert story_problems(story) == []
+
+
+def test_defect_is_serialisable():
+    d = Defect("x", True, "y", 3)
+    assert d.to_dict() == {"check": "x", "blocking": True, "detail": "y", "idx": 3}

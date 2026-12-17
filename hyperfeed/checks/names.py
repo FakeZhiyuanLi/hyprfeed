@@ -1,0 +1,407 @@
+"""Proper names, near-miss names, and whether a figure hangs on the right
+name. Pure.
+
+The v1 failure this exists for (run6): "Gemini Robotics 2 identifies the key
+moments with almost 90% accuracy" — the article credits that 90% to Gemini
+Robotics ER 2, one of three models "Gemini Robotics 2" is the FAMILY name
+for. Presence is not the test, because "Gemini Robotics 2" IS in that
+article. The unit of comparison is (figure, name): take the source spans
+carrying the figure and require the claimed name to be one used THERE.
+
+Only a NEAR MISS is refuted: two names sharing a leading token that are not
+the same name and where neither is a plain shortening of the other ("Google"
+for "Google DeepMind" is a shortening; "Gemini Robotics 2" for "Gemini
+Robotics ER 2" is not). A name sharing nothing with the source's is more
+likely honest paraphrase than misattribution, and a deterministic veto has
+to be right every time, so it declines the ambiguous case.
+
+Names: multi-word runs of capitalised tokens, single-token org and product
+names ("Grok", "Meta", "OpenAI", "iPhone"), hyphenated or versioned
+identifiers ("ARC-AGI-3", "GPT-5.6", "Gemini Robotics ER 2"). A version
+number is part of a name. Titles split a run ("OpenAI Chief Executive Sam
+Altman" is two names, or a true claim naming only "OpenAI" matches nothing).
+Sentence-initial "The/This/It" and other common openers are not names.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable
+from dataclasses import dataclass
+
+from hyperfeed.checks.numbers import figures_in, licensed_by, parse
+from hyperfeed.records import Span
+
+_TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9&]*(?:[-.'’][A-Za-z0-9&]+)*")
+_NUM_TOKEN_RE = re.compile(r"v?\d+(?:\.\d+)*")
+# What follows a number that makes it a quantity, not part of a name.
+_QUANTITY_AFTER_RE = re.compile(
+    r"\s*(?:%|percent\b|per cent\b|x\b|×|thousand\b|million\b|billion\b|"
+    r"trillion\b|[kKMB]\b)")
+
+_DETERMINERS = frozenset("the a an this that these those its their his her "
+                         "our my your".split())
+
+# Sentence-initial words that are not names. Only the FIRST token of a
+# sentence is judged against this; mid-sentence capitals are names.
+_STARTERS = frozenset("""
+the a an this that these those it its it's there here they them their he she
+his her we our you your i my me us if when while as at in on for from with
+without by of to over under after before during each every both either
+neither but and or so then also however meanwhile still yet now today
+yesterday tomorrow tonight last next earlier later instead indeed even only
+just already once first second third finally separately elsewhere overall
+besides moreover furthermore additionally nevertheless nonetheless thus
+therefore hence otherwise though although because since unless until whether
+what which who whom whose why how where some many most more much several few
+all any no none not nor another other such same according despite unlike like
+among between within beyond across around about above below behind near
+nearly almost roughly approximately again ever never always often sometimes
+usually perhaps maybe probably clearly notably importantly interestingly
+surprisingly specifically similarly likewise critics analysts researchers
+experts officials users customers investors developers engineers scientists
+shares sales revenue prices people companies yes oh well sure thanks thank
+goodbye welcome good great big new old one two three four five half plus let
+let's consider imagine remember note see take think look start staying
+turning moving speaking unrelated related story stories news early late
+recent recently currently previously originally eventually ultimately
+initially following upon amid against toward towards along via per whatever
+whoever anyone everyone someone nobody everything something nothing anything
+that's there's here's what's it's they're we're you're i'm don't doesn't
+can't won't isn't aren't wasn't weren't
+""".split())
+
+# Words that JOIN two names rather than belonging to either. A greedy run
+# swallows a title whole; splitting recovers both names.
+_JOINERS = frozenset("""
+chief executive officer president founder co-founder cofounder director head
+lead researcher scientist engineer spokesperson spokesman spokeswoman
+professor doctor dr mr mrs ms senator representative rep sen secretary
+minister vice deputy senior junior former ceo cto cfo coo vp chair chairman
+chairwoman analyst reporter editor general manager
+""".split())
+
+_MONTHS_DAYS = frozenset("""
+january february march april may june july august september october november
+december jan feb mar apr jun jul aug sep sept oct nov dec monday tuesday
+wednesday thursday friday saturday sunday
+""".split())
+
+# Single tokens too generic to be a name on their own.
+_GENERIC = frozenset("""
+ai agi ml llm llms gpu gpus cpu cpus npu tpu api apis ceo cto cfo coo us u.s
+uk u.k eu un pc pcs tv faq ok i a ii iii iv inc ltd corp co llc plc ai's
+""".split())
+
+_CONNECTORS = frozenset("of de van von der den del della la le du da di al bin "
+                        "y".split())
+
+_INITIAL_BEFORE = set(".!?")
+_OPENERS = set("\"“‘'([")
+
+
+@dataclass(frozen=True)
+class Name:
+    text: str
+    start: int
+    end: int
+    weak: bool   # a lone sentence-initial plain word: maybe not a name at all
+
+
+@dataclass
+class _Tok:
+    text: str
+    start: int
+    end: int
+    initial: bool
+    possessive: bool
+
+
+def _tokens(text: str) -> list[_Tok]:
+    out: list[_Tok] = []
+    for m in _TOKEN_RE.finditer(text):
+        raw, start, end = m.group(0), m.start(), m.end()
+        possessive = False
+        if raw.endswith(("'s", "’s")) and len(raw) > 2:
+            raw, end, possessive = raw[:-2], end - 2, True
+        j = start - 1
+        saw_newline = False
+        while j >= 0 and (text[j].isspace() or text[j] in _OPENERS):
+            saw_newline |= text[j] == "\n"
+            j -= 1
+        initial = j < 0 or saw_newline or text[j] in _INITIAL_BEFORE
+        out.append(_Tok(raw, start, end, initial, possessive))
+    return out
+
+
+def _is_cap(tok: str) -> bool:
+    if not tok or not tok[0].isalpha():
+        return False
+    parts = re.split(r"[-.'’]", tok)
+    if len(parts) > 1 and any(p.isalpha() and p.islower() for p in parts):
+        return False  # AI-focused, torch.compile, state-of-the-art
+    return tok[0].isupper() or any(c.isupper() for c in tok[1:])
+
+
+def _is_num(tok: str) -> bool:
+    return bool(_NUM_TOKEN_RE.fullmatch(tok))
+
+
+def _gap_ok(text: str, a: _Tok, b: _Tok) -> bool:
+    gap = text[a.end:b.start]
+    if a.possessive:
+        return False
+    return bool(re.fullmatch(r"[ \t]*\n?[ \t]*", gap) and gap) or \
+        bool(re.fullmatch(r"\s*&\s*", gap))
+
+
+def _clean_segment(seg: list[_Tok]) -> list[_Tok]:
+    while seg and (seg[0].text.lower() in _DETERMINERS
+                   or (seg[0].initial and seg[0].text.lower() in _STARTERS)
+                   or _is_num(seg[0].text)
+                   or seg[0].text.lower() in _CONNECTORS):
+        seg = seg[1:]
+    while seg and seg[-1].text.lower() in _CONNECTORS:
+        seg = seg[:-1]
+    return seg
+
+
+def name_spans(text: str) -> list[Name]:
+    """Every name in `text`, with offsets and whether it is weak."""
+    text = text or ""
+    toks = _tokens(text)
+    names: list[Name] = []
+    i = 0
+    while i < len(toks):
+        if not _is_cap(toks[i].text):
+            i += 1
+            continue
+        run = [toks[i]]
+        j = i
+        while j + 1 < len(toks) and _gap_ok(text, toks[j], toks[j + 1]):
+            nxt = toks[j + 1]
+            if _is_cap(nxt.text):
+                run.append(nxt)
+                j += 1
+                continue
+            if _is_num(nxt.text) and not _QUANTITY_AFTER_RE.match(text, nxt.end) \
+                    and not re.match(r",\d", text[nxt.end:nxt.end + 2]):
+                run.append(nxt)
+                j += 1
+                continue
+            if nxt.text.lower() in _CONNECTORS and j + 2 < len(toks) \
+                    and _gap_ok(text, nxt, toks[j + 2]) and _is_cap(toks[j + 2].text):
+                run.extend([nxt, toks[j + 2]])
+                j += 2
+                continue
+            break
+        # Split the run at titles and calendar words.
+        segments: list[list[_Tok]] = [[]]
+        for tok in run:
+            low = tok.text.lower().rstrip(".")
+            if low in _JOINERS or low in _MONTHS_DAYS:
+                segments.append([])
+            else:
+                segments[-1].append(tok)
+        for seg in segments:
+            seg = _clean_segment(seg)
+            if not seg or not any(_is_cap(t.text) for t in seg):
+                continue
+            if len(seg) == 1:
+                tok = seg[0]
+                low = tok.text.lower()
+                if low in _GENERIC or (tok.initial and low in _STARTERS) \
+                        or len(tok.text) == 1:
+                    continue
+            # A possessive marks a proper noun ("Microsoft's breach").
+            weak = (len(seg) == 1 and seg[0].initial and not seg[0].possessive
+                    and seg[0].text[0].isupper() and seg[0].text[1:].islower())
+            names.append(Name(re.sub(r"\s+", " ", text[seg[0].start:seg[-1].end]),
+                              seg[0].start, seg[-1].end, weak))
+        i = j + 1
+    # A weak name seen capitalised mid-sentence elsewhere is a real name.
+    strong = {n.text.lower() for n in names if not n.weak}
+    return [Name(n.text, n.start, n.end, n.weak and n.text.lower() not in strong)
+            for n in names]
+
+
+def names_in(text: str) -> list[str]:
+    """Proper names in order of first appearance, deduplicated."""
+    seen: set[str] = set()
+    out: list[str] = []
+    for n in name_spans(text):
+        if n.text.lower() not in seen:
+            seen.add(n.text.lower())
+            out.append(n.text)
+    return out
+
+
+# ------------------------------------------------------------------ comparing
+
+def _norm_tokens(name: str) -> list[str]:
+    name = (name or "").replace("’", "'")
+    name = re.sub(r"'s\b", "", name)
+    return [t for t in re.split(r"[\s\-]+", name.lower().strip(" .,;:")) if t]
+
+
+def mentions(text: str, name: str) -> bool:
+    """Is `name` written in `text`? Case-insensitive, whole tokens, with a
+    hyphen and a space treated alike ("ARC-AGI-3" and "ARC AGI 3")."""
+    toks = _norm_tokens(name)
+    if not toks:
+        return False
+    pattern = r"(?<![A-Za-z0-9])" + r"[\s\-]+".join(re.escape(t) for t in toks) \
+        + r"(?![A-Za-z0-9])"
+    return bool(re.search(pattern, (text or "").replace("’", "'"), re.I))
+
+
+_PRONOUNS = frozenset("he she they it we i you him her them us one someone "
+                      "somebody".split())
+
+
+def speaker_named(speaker: str, text: str) -> bool:
+    """Is the person (or body) `speaker` describes named in `text`?
+
+    A name in the speaker string counts when it is written in full, or, for a
+    name of two or more words, by its LAST word (a surname: "Huang said").
+    A first name alone ("Sam" for Sam Altman, shared with Sam Bankman-Fried)
+    and a title alone ("chief executive") never count, and a pronoun is not
+    a speaker at all. A speaker with no proper name in it ("a company
+    spokesperson") must appear as written.
+    """
+    speaker = (speaker or "").strip()
+    if not speaker or speaker.lower() in _PRONOUNS:
+        return False
+    found = names_in(speaker)
+    if not found:
+        return mentions(text, speaker)
+    for name in found:
+        if mentions(text, name):
+            return True
+        toks = name.split()
+        last = toks[-1] if len(toks) >= 2 else ""
+        if last and last.lower() not in _GENERIC and not _is_num(last) \
+                and len(last) > 2 and mentions(text, last):
+            return True
+    return False
+
+
+def expand(name: str, known: Iterable[str]) -> str:
+    """A shorthand expanded to the longest known name it is a token-suffix
+    of: an article introduces "Gemini Robotics ER 2" and then writes "ER 2"."""
+    toks = _norm_tokens(name)
+    best, best_len = name, len(toks)
+    if not toks:
+        return name
+    for cand in known:
+        ct = _norm_tokens(cand)
+        if len(ct) > best_len and ct[-len(toks):] == toks:
+            best, best_len = cand, len(ct)
+    return best
+
+
+def _same(a: str, b: str) -> bool:
+    return _norm_tokens(a) == _norm_tokens(b)
+
+
+def _shortening(a: str, b: str) -> bool:
+    """One name is a leading prefix of the other: "Google" / "Google
+    DeepMind". A shortening is not a near miss."""
+    ta, tb = _norm_tokens(a), _norm_tokens(b)
+    if not ta or not tb:
+        return False
+    short, long_ = (ta, tb) if len(ta) <= len(tb) else (tb, ta)
+    return long_[:len(short)] == short
+
+
+def near_miss(name: str, candidates: Iterable[str], *,
+              known: Iterable[str] | None = None) -> str | None:
+    """The candidate `name` nearly is, or None.
+
+    None when the name (after expanding shorthand against `known`, which
+    defaults to the candidates) IS one of the candidates, when it is only a
+    shortening of one, or when it shares no leading token with any.
+    """
+    cands = [c for c in candidates if c]
+    pool = list(known) if known is not None else cands
+    claimed = expand(name, pool)
+    expanded = [(c, expand(c, pool)) for c in cands]
+    if any(_same(claimed, e) for _, e in expanded):
+        return None
+    ct = _norm_tokens(claimed)
+    if not ct:
+        return None
+    for original, e in expanded:
+        et = _norm_tokens(e)
+        if not et or et[0] != ct[0]:
+            continue
+        if _shortening(claimed, e):
+            continue
+        return original
+    return None
+
+
+def _span_list(spans) -> list[Span]:
+    if isinstance(spans, dict):
+        return [spans[k] for k in sorted(spans)]
+    return list(spans)
+
+
+def figure_binding(figure_value, claimed_name: str, spans) -> str | None:
+    """Does the source attach this figure to `claimed_name`?
+
+    `spans` are the spans to judge against (a list or {id: Span}). Takes the
+    spans carrying the figure and returns a problem when the names used
+    THERE include a near miss of the claimed name and not the name itself.
+    None when no span carries the figure, when the claimed name (or a
+    shortening of it) is used there, or when nothing there is near it.
+    """
+    figure = parse(figure_value) if not hasattr(figure_value, "value") else figure_value
+    if figure is None or not (claimed_name or "").strip():
+        return None
+    span_list = _span_list(spans)
+    known: list[str] = []
+    for s in span_list:
+        known.extend(names_in(s.text))
+    claimed = expand(claimed_name, known)
+    carrying = [s for s in span_list
+                if any(licensed_by(figure, n) or licensed_by(n, figure)
+                       for n in figures_in(s.text))]
+    there: list[tuple[str, int]] = []
+    for s in carrying:
+        there.extend((expand(n, known), s.id) for n in names_in(s.text))
+    if not there:
+        return None
+    for n, _ in there:
+        if _same(claimed, n) or _shortening(claimed, n):
+            return None
+    miss = near_miss(claimed, [n for n, _ in there], known=known)
+    if miss is None:
+        return None
+    span_id = next(sid for n, sid in there if n == miss)
+    return (f"span {span_id} attributes {figure.raw or figure.value} to "
+            f"{miss!r}, not to {claimed_name!r}")
+
+
+if __name__ == "__main__":
+    assert names_in("OpenAI Chief Executive Sam Altman said OpenAI Codex "
+                    "resolves 90% of issues.") == ["OpenAI", "Sam Altman", "OpenAI Codex"], \
+        names_in("OpenAI Chief Executive Sam Altman said OpenAI Codex resolves 90% of issues.")
+    assert names_in("The model beat ARC-AGI-3 and GPT-5.6.") == ["ARC-AGI-3", "GPT-5.6"]
+    assert names_in("Gemini Robotics ER 2 hits 90 percent.") == ["Gemini Robotics ER 2"]
+    assert names_in("This is big. It ships. Meta and Grok disagree.") == ["Meta", "Grok"]
+    assert names_in("AI-focused labs use torch.compile.") == []
+    assert near_miss("Gemini Robotics 2", ["Gemini Robotics ER 2"]) == "Gemini Robotics ER 2"
+    assert near_miss("ER 2", ["Gemini Robotics ER 2"]) is None
+    assert near_miss("Google", ["Google DeepMind"]) is None
+    assert near_miss("Ars Technica", ["Gemini Robotics ER 2"]) is None
+    spans = [Span(1, "Gemini Robotics 2 includes three models."),
+             Span(2, "Gemini Robotics ER 2 identifies key moments with almost "
+                     "90 percent accuracy.")]
+    assert figure_binding("90%", "Gemini Robotics 2", spans)
+    assert figure_binding("90%", "Gemini Robotics ER 2", spans) is None
+    assert figure_binding("90%", "the robot", spans) is None
+    assert speaker_named("Sundar Pichai, Google's chief executive", "Pichai said so.")
+    assert not speaker_named("Sam Altman", "Sam Bankman-Fried said so.")
+    assert not speaker_named("he", "he said so.")
+    print("names OK")
