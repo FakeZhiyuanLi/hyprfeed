@@ -228,6 +228,66 @@ disagreements. These labels stand in for the owner's labels. Findings:
 - When FactCG failed a claim and Granite then supported it, Granite was
   right 39 times out of 45. The overrule stays.
 
+### Baseline 3: the fixed checks on a fresh run (2026-12-17)
+
+Run `20261217T130030Z`: all 55 packets, Granite cap 250, mutations on, with
+the same config hash as baseline 2 (`20261217T054028Z`).
+
+| | Baseline 2 | Baseline 3 |
+|---|---|---|
+| Sentences deleted | 42 | 23 |
+| Headlines deleted | 14 | 7 |
+| Bullets deleted | 14 | 3 |
+| Deletions by `name_unsourced` or a status check | 19 | 0 |
+| Mutation recall | 440/501 (87.8%) | 454/503 (90.3%) |
+| Control sentences flagged | 0/629 | 2/644 |
+
+`harness diff` reports two regressions. Neither came from the name fix:
+
+- **entity_swap: 53/53 to 52/53.** The missed swap was "AI Window" to
+  "Smart Window AI", and the pre-fix code also misses it on a replay. Both
+  names are in the source, so no name check can refuse it.
+- **status_flip: 12/25 to 11/23.** A replay of the deterministic checks on
+  this run, with the old code and with the new code, showed that judging
+  status on the cited spans lost three catches. One was not a real catch,
+  because the old code also deleted the true original sentence. The other
+  two were real: "Today, we release QAD Q4_0 GGUFs" carried no status cue,
+  so "will be available later this year" had nothing to conflict with.
+  `checks/status.py` now reads "we release", "we're launching" and similar
+  first-person forms as available. It also reads a future time placed before
+  the verb ("Next month, we release the beta") as a schedule. A replay of both
+  baselines shows the two catches back and no new block on any control
+  sentence.
+
+Two independent labelling passes, plus a third pass for disagreements, judged
+every claim this run deleted or flagged. These labels are in
+`labels/baseline3-deletions.jsonl`, not in the label queue. Of 33 deletions,
+30 removed a true claim:
+
+| Check | Deleted | True |
+|---|---|---|
+| `context_claim` | 14 | 13 |
+| `name_from_elsewhere` (some also `entailment`) | 7 | 6 |
+| `entailment` alone, mostly headlines | 5 | 5 |
+| `transition_claim` | 3 | 2 |
+| `near_miss_name` | 2 | 2 |
+| `antecedent_deleted` (after a false deletion) | 1 | 1 |
+| `repeated_opening` with `name_from_elsewhere` | 1 | 1 |
+
+- `context_claim` is a model check on framing sentences ("There is growing
+  concern about covert recording tied to smart glasses"). It is now the
+  largest source of false deletions.
+- `name_from_elsewhere` refuses a name the cited spans do not carry, even when
+  the name is the story's own subject (Harvey, Meta, Grok, URC, GGUF). It does
+  the same when another span spells out an acronym ("Association of Flight
+  Attendants" for "AFA").
+- `near_miss_name` matched "California Supreme Court" against "California
+  Anti-Death Penalty Coalition". The only shared token is a place name; the
+  source says "state Supreme Court".
+- Of the 2 control flags, one is a real error: the claim says the player's
+  average "made him the fifth seed eliminated", but the source says the defeat
+  did. The other one, a `context_claim` on a framing sentence, is false.
+
 ## Tests
 
 ```sh

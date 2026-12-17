@@ -37,7 +37,16 @@ STATUS_LEXICON: dict[str, tuple[str, ...]] = {
                   "rolls out", "rolled out", "rolling out", "now available",
                   "available now", "out now", "now live", "is live",
                   "went live", "generally available", "went on sale",
-                  "is on sale", "can now", "now lets", "now offers"),
+                  "is on sale", "can now", "now lets", "now offers",
+                  # A launch post in the first person: "Today, we release QAD
+                  # GGUFs." Bare "release"/"launch" is a noun as often as a
+                  # verb ("the release adds"), so only after "we" is it read
+                  # as one; without it baseline 3 let "will be available later
+                  # this year" through against that sentence.
+                  "we release", "we are releasing", "we're releasing",
+                  "we launch", "we are launching", "we're launching",
+                  "we open-source", "we are open-sourcing",
+                  "we're open-sourcing"),
     "shipped": ("shipped", "shipping", "ships", "in production",
                 "in full production", "mass production", "deployed",
                 "delivered", "in use"),
@@ -83,6 +92,7 @@ _FUTURE_TIME_RE = re.compile(
     r"november|december)|later (this|next|in the) (year|month|week|quarter|"
     r"spring|summer|fall|autumn|winter)|later this|in the coming|"
     r"early next|starting next|by the end of next|soon)\b", re.I)
+_SOON_AFTER_RE = re.compile(r"\bsoon\s+(after|afterwards?|thereafter)\b", re.I)
 # Future cues anywhere in the text: the claim or source talks about later.
 _FUTURE_RE = re.compile(
     r"\b(will|won't|going to|plans? to|planning to|set to|expected to|"
@@ -157,7 +167,10 @@ def _statuses(text: str) -> tuple[set[str], list[str]]:
                     after = _window_after(text, m.end())
                     if _NEGATION_RE.search(before):
                         continue
-                    if _FUTURE_MODAL_RE.search(before) or _FUTURE_TIME_RE.search(after):
+                    # The time may come first: "Next month, we release the beta."
+                    # "Soon after it launched" is the past, not a schedule.
+                    if _FUTURE_MODAL_RE.search(before) or _FUTURE_TIME_RE.search(after) \
+                            or _FUTURE_TIME_RE.search(_SOON_AFTER_RE.sub("", before)):
                         found.add("announced")
                         cues.append(f"{before} {m.group(0)} {after}".strip())
                         continue
@@ -256,6 +269,11 @@ if __name__ == "__main__":
     assert "available" not in status_of("It will be available next month.")
     assert "available" not in status_of("It is not yet available in Europe.")
     assert "rumored" not in status_of("Grok leaked user data through prompts.")
+    assert status_of("Today, we release QAD Q4_0 GGUFs.") == {"available"}
+    assert "available" not in status_of("We will release the weights next month.")
+    assert "available" not in status_of("Next month, we release the beta.")
+    assert status_of("Soon after it launched, sales took off.") == {"available"}
+    assert "available" not in status_of("The release adds a redesigned Control Center.")
     assert status_conflict("announced", ["Apple shipped macOS 26.2 last December."],
                            claimed_text="macOS 26.2 is arriving in December.")
     assert status_conflict("shipped", ["Apple shipped macOS 26.2 last December."],

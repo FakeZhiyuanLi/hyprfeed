@@ -55,6 +55,26 @@ def test_future_availability_reads_as_announced():
     assert status_of("Apple ships it next month.") == {"announced"}
 
 
+@pytest.mark.parametrize("text, expected", [
+    # A first-person launch post: baseline 3's "Today, we release QAD Q4_0
+    # GGUFs." read as no status at all.
+    ("Today, we release QAD Q4_0 GGUFs.", {"available"}),
+    ("We're launching it in Europe.", {"available"}),
+    ("We are open-sourcing the weights.", {"available"}),
+    # A future time BEFORE the verb is still a schedule...
+    ("Next month, we release the beta.", {"announced"}),
+    ("Later this year we release the 2B model.", {"announced"}),
+    ("We will release the weights next month.", {"announced"}),
+    # ...but "soon after" is the past.
+    ("Soon after it launched, sales took off.", {"available"}),
+    # "release" without "we" is still the noun.
+    ("The release adds a redesigned Control Center.", set()),
+    ("We won't release it.", set()),
+])
+def test_first_person_release_and_a_time_before_the_verb(text, expected):
+    assert status_of(text) == expected
+
+
 def test_is_future():
     assert is_future("macOS 26.2 is arriving in December.")
     assert is_future("Apple will ship it.")

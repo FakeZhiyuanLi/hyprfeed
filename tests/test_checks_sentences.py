@@ -322,6 +322,20 @@ def test_a_status_stated_next_door_still_counts_when_the_cited_span_is_silent(
     assert {c for c, b in d if b} & {"status_vs_fact", "status_conflict"}, d
 
 
+def test_a_future_claim_against_a_first_person_release_is_caught():
+    """Baseline 3: the fix that judged cues on the cited span alone lost
+    this status flip, because "Today, we release" read as no status."""
+    spans = {1: Span(1, "Today, we release QAD Q4_0 GGUFs.")}
+    facts = {"q": check_fact(Fact("q", "QAD Q4_0 GGUFs have been released.", "event", [1],
+                                  status="available"), spans)}
+    claim = "Quantization-aware checkpoints for the LFM2.5 family will be available later this year."
+    d = {(x.check, x.blocking) for x in check_sentence(s(claim, ["q"]), facts, spans, window=0)}
+    assert {c for c, b in d if b} & {"status_vs_fact", "status_conflict"}, d
+    ok = "Quantization-aware checkpoints for the LFM2.5 family are now available."
+    d = {(x.check, x.blocking) for x in check_sentence(s(ok, ["q"]), facts, spans, window=0)}
+    assert not [c for c, b in d if b and c.startswith("status")], d
+
+
 def test_a_heading_joined_to_the_next_paragraph_names_nothing():
     spans = {1: Span(1, "What is new in OpenAI's GPT-5"),
              2: Span(2, "Pro subscribers get unlimited access starting today.")}
