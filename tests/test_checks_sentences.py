@@ -343,3 +343,129 @@ def test_a_heading_joined_to_the_next_paragraph_names_nothing():
     d = {(x.check, x.blocking) for x in check_sentence(
         s("GPT-5 Pro subscribers get unlimited access starting today.", ["h"]), facts, spans, window=0)}
     assert {c for c, b in d if b} & {"name_unsourced", "near_miss_name", "name_from_elsewhere"}, d
+
+
+
+# ------------------------------------------- the same name, written another way
+
+def _one(span_text, claim, *, more=(), names=(), fact_text=None):
+    spans = {1: Span(1, span_text), **{i + 4: Span(i + 4, t) for i, t in enumerate(more)}}
+    facts = {"x": check_fact(Fact("x", fact_text or span_text, "event", [1],
+                                  names=list(names)), spans)}
+    return {(d.check, d.blocking) for d in check_sentence(s(claim, ["x"]), facts, spans)}
+
+
+def _name_blocks(d):
+    return {c for c, b in d if b and c in {"name_from_elsewhere", "name_unsourced",
+                                           "near_miss_name", "failed_fact"}}
+
+
+@pytest.mark.parametrize("cited, more, claim, names", [
+    # Baseline 3: an acronym the source defines in another span.
+    ("To protect workers, the AFA asked the court to deny approval of the sale.",
+     ["In a court filing, the Association of Flight Attendants (AFA) argued otherwise."],
+     "The Association of Flight Attendants asked the court to deny approval of the sale.", ()),
+])
+def test_a_name_the_cited_span_writes_another_way_is_not_borrowed(cited, more, claim, names):
+    d = _one(cited, claim, more=more, names=names)
+    assert not _name_blocks(d), d
+    assert ("name_written_otherwise", False) in d, d
+
+
+@pytest.mark.parametrize("cited, more, claim, names", [
+    # Review of the first attempt, every one blocked at HEAD and passed by it.
+    ("Google's AI now summarizes notifications on Pixel phones.",
+     ["Apple Intelligence offered notification summaries last year."],
+     "Apple Intelligence now summarizes notifications on Pixel phones.", ()),
+    ("The H100 ships with 80 GB of memory, Nvidia said.", [],
+     "The H100 ships with 80 GB of memory, Google Brain said.", ()),
+    ("According to Fox Television, the team was disbanded in May.", [],
+     "According to the FT, the team was disbanded in May.", ()),
+    ("Newsom suffered a setback when the state Supreme Court did not ratify his commutations.",
+     ["A similar fight played out in Texas last year."],
+     "The Texas Supreme Court did not ratify Newsom's commutations.", ()),
+    ("Newsom suffered a setback when the state Supreme Court did not ratify his commutations.",
+     ["The families told us they were relieved."],
+     "The US Supreme Court did not ratify Newsom's commutations.", ()),
+    ("The ruling came after the Texas state Supreme Court refused to ratify the commutations.",
+     ["Governor Newsom made the case in California."],
+     "The California Supreme Court refused to ratify the commutations.",
+     ("California Supreme Court",)),
+    ("Lt. Gov. Eleni Kounalakis signed the order.", [],
+     "Governor Eleni Kounalakis signed the order.", ()),
+    ("Gov. Gavin Newsom signed the order.", [],
+     "Mayor Gavin Newsom signed the order.", ()),
+    ("The iPhone 6s sold out in a day.", ["Apple also sells the iPhone 6."],
+     "The iPhone 6 sold out in a day.", ()),
+    ("We tested two models on the benchmark.", ["Codex and Model were both run."],
+     "We tested Model on the benchmark.", ()),
+    # The near miss v1 shipped, which no rule here may excuse.
+    ("Gemini Robotics ER 2 identifies key moments with almost 90 percent accuracy.",
+     ["Gemini Robotics 2 is the family name for three models."],
+     "Gemini Robotics 2 identifies key moments with almost 90 percent accuracy.", ()),
+    # Second review: an acronym defined for another entity, even by the cited span.
+    ("The Air Force Association (AFA) asked the court to deny approval of the sale.",
+     ["In a court filing, the Association of Flight Attendants (AFA) argued otherwise."],
+     "The Association of Flight Attendants asked the court to deny approval of the sale.", ()),
+    ("Google's AI now summarizes notifications on Pixel phones.",
+     ["Apple Intelligence (AI) offered notification summaries last year."],
+     "Apple Intelligence now summarizes notifications on Pixel phones.", ()),
+    # Second review: a common-noun plural names no organisation.
+    ("Several NFL GMs were fired this week after the playoffs.", [],
+     "GM fired several executives this week after the playoffs.", ()),
+    # Second review: the title rule could give the title to anyone who shared a
+    # surname with a governor, so titles are not read as another spelling.
+    ("Mayor Eric Adams endorsed the congestion plan on Monday.",
+     ["The governor praised Adams for the move."],
+     "Governor Adams endorsed the congestion plan on Monday.", ()),
+    ("Mayor Byron Brown signed the order on Monday.", ["Gov. Kate Brown of Oregon praised it."],
+     "Governor Brown signed the order on Monday.", ()),
+    # Decided, not missed: without the state rule these true sentences stay
+    # deleted (baseline 3's "California Supreme Court" over "the state Supreme
+    # Court", baseline 1's "Governor Newsom"). The extractor carrying the full
+    # name is not evidence; the source is.
+    ("Newsom suffered a setback when the state Supreme Court did not ratify his commutations.",
+     ["The families of several California murder victims attended."],
+     "The California Supreme Court did not ratify the commutations.",
+     ("California Supreme Court",)),
+    ("Newsom suffered a setback when the state Supreme Court did not ratify his commutations.",
+     ["The case began in West Virginia last year."],
+     "The Virginia Supreme Court did not ratify the commutations.", ("Virginia Supreme Court",)),
+    # Decided too: an acronym's plural is not read as the acronym, because the
+    # true case ("QAD Q4_0 GGUFs") and the false one ("NFL GMs") look alike.
+    ("Today, we release QAD Q4_0 GGUFs.", ["Download the GGUF from the hub."],
+     "QAD Q4_0 GGUF checkpoints have been released.", ()),
+    ("Several NFL GMs were fired this week after the playoffs.",
+     ["GM is the league's official vehicle sponsor."],
+     "GM fired several executives this week after the playoffs.", ()),
+    # Third review: a long form without its capitals, an acronym inside another
+    # name, and an acronym whose initials another phrase in the source shares.
+    ("Australia passed its own online safety act in 2021.",
+     ["Britain's Online Safety Act (OSA) took effect this week."],
+     "Australia passed the OSA in 2021.", ()),
+    ("The ARC Prize Foundation released ARC-AGI-3 on Tuesday.",
+     ["The Alignment Research Center (ARC) evaluated GPT-4 before launch."],
+     "The Alignment Research Center released ARC-AGI-3 on Tuesday.", ()),
+    ("WGA East members voted against the contract.",
+     ["The Writers Guild of America (WGA) ratified the deal."],
+     "Writers Guild of America members voted against the contract.", ()),
+    ("The Air Force Association's lawyers said the AFA asked the court to delay the sale.",
+     ["In a court filing, the Association of Flight Attendants (AFA) argued otherwise."],
+     "The Association of Flight Attendants asked the court to delay the sale.", ()),
+    ("The AFA asked the court to delay the sale.",
+     ["The Association of Flight Attendants (AFA) backed the sale.",
+      "The AFA (Air Force Association) opposed it."],
+     "The Association of Flight Attendants asked the court to delay the sale.", ()),
+])
+def test_a_borrowed_or_wrong_name_still_blocks(cited, more, claim, names):
+    d = _one(cited, claim, more=more, names=names)
+    assert _name_blocks(d) or {c for c, b in d if b} & {"figure_binding"}, d
+
+
+def test_figure_binding_still_catches_a_brand_that_starts_with_a_place():
+    """Review of the first attempt: run6's wrong family member, by place word."""
+    spans = {1: Span(1, "China Telecom said its profit rose 12 percent."),
+             4: Span(4, "China Mobile and China Telecom both reported results on Thursday.")}
+    fact = check_fact(Fact("x", "China Mobile's profit rose 12 percent.", "figure", [1],
+                           names=["China Mobile"]), spans)
+    assert not fact.ok, fact.checks

@@ -138,6 +138,8 @@ def _fact_defects(sentence: Sentence, facts: dict[str, Fact],
     # Names.
     known = [n for s in all_spans for n in names_mod.names_in(s.text)]
     fact_names = _carried(cited_facts)
+    cited_texts = [spans[i].text for i in sorted(cited)]
+    pairs = names_mod.acronym_pairs(s.text for s in all_spans)
     for name in names_mod.name_spans(text):
         found = {s.id for s in all_spans if _mentioned(name.text, s.text, known)}
         if not found:
@@ -145,6 +147,12 @@ def _fact_defects(sentence: Sentence, facts: dict[str, Fact],
         where = _where(found, cited, window_ids)
         if where == "cited":
             continue
+        if where in ("elsewhere", "nowhere"):
+            if any(names_mod.written_as_acronym(name.text, t, pairs) for t in cited_texts):
+                out.append(Defect("name_written_otherwise", False,
+                                  f"{name.text!r}: the cited span writes it as the "
+                                  f"acronym the source defines for it"))
+                continue
         if where == "window":
             out.append(Defect("right_claim_wrong_citation", False,
                               f"{name.text!r} is named in neighbouring span "

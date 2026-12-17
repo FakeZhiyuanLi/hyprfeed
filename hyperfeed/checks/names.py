@@ -333,6 +333,85 @@ def mentions(text: str, name: str) -> bool:
     return any(pattern.search(t) for t in _readings(text or ""))
 
 
+# Baseline 3 deleted true sentences that wrote "Association of Flight
+# Attendants" over a cited "AFA" the source defines. Three reviews narrowed
+# what may count as another way of writing a name to this one case, because
+# every looser rule let a wrong name through: initials the source never
+# defined ("AI" for "Apple Intelligence"), a title or a state inferred from
+# context (a mayor made governor, the wrong state's court), a plural ("NFL
+# GMs" naming GM), an acronym inside another name ("ARC Prize Foundation"
+# for "Alignment Research Center"), a long form matched without its capitals
+# ("its own online safety act" for "the OSA"). The sentences those rules
+# would have kept stay deleted: a veto that is wrong the other way is worse.
+
+_CONNECTOR_WORDS = frozenset("of and for the on & de du la le von van".split())
+# "Long Form (LF)" and "LF (Long Form)".
+_LONG = r"((?:[A-Z][\w&'-]*\s+(?:(?:of|and|for|the|on|&)\s+)?){1,7}[A-Z][\w&'-]*)"
+_DEFINED_RE = (re.compile(rf"(?<![\w-]){_LONG}\s+\(([A-Z][A-Z0-9&]{{1,9}})\)"),
+               re.compile(rf"(?<![\w-])([A-Z][A-Z0-9&]{{1,9}})\s+\({_LONG}\)"))
+_CAP_RUN_RE = re.compile(
+    r"(?<![\w-])[A-Z][\w&'-]*(?:\s+(?:(?:of|and|for|the|on|&)\s+)?[A-Z][\w&'-]*)+")
+
+
+def _initials(phrase: str) -> str:
+    return "".join(w[0] for w in phrase.split() if w.lower() not in _CONNECTOR_WORDS)
+
+
+def _trimmed_long(long_: str, short: str) -> str | None:
+    """The trailing words of `long_` whose initials are `short`, or None."""
+    words = long_.split()
+    for i in range(len(words)):
+        if words[i][0].isupper() and _initials(" ".join(words[i:])) == short:
+            return " ".join(words[i:])
+    return None
+
+
+def acronym_pairs(texts: Iterable[str]) -> list[tuple[str, str]]:
+    """(short, long) for each acronym the texts define, in either order, whose
+    capitals are the initials of the long form. Dropped: an acronym of under
+    three letters or a generic one (AI, US, EU); one whose initials ALSO
+    belong to another capitalised phrase anywhere in the texts ("Air Force
+    Association" beside "Association of Flight Attendants"), defined or not."""
+    texts = [fold(t or "") for t in texts]
+    found: dict[str, str] = {}
+    for t in texts:
+        for pattern, (li, si) in zip(_DEFINED_RE, ((1, 2), (2, 1))):
+            for m in pattern.finditer(t):
+                short = m.group(si)
+                long_ = _trimmed_long(m.group(li), short)
+                if long_:
+                    found.setdefault(short, long_)
+    out: list[tuple[str, str]] = []
+    for short, long_ in found.items():
+        if len(short) < 3 or short.lower() in _GENERIC:
+            continue
+        others = {" ".join(_norm_tokens(x)) for t in texts for m in _CAP_RUN_RE.finditer(t)
+                  for x in [_trimmed_long(m.group(0), short)] if x}
+        if others - {" ".join(_norm_tokens(long_))}:
+            continue
+        out.append((short, long_))
+    return out
+
+
+def _written_exactly(text: str, phrase: str) -> bool:
+    """`phrase` as written, capitals and all, as whole words in `text`."""
+    words = r"\s+".join(re.escape(w) for w in fold(phrase).split())
+    return bool(re.search(rf"(?<![\w-]){words}(?:'s)?(?![\w-])", fold(text or "")))
+
+
+def written_as_acronym(name: str, text: str, pairs: Iterable[tuple[str, str]]) -> bool:
+    """Does `text` write `name` as the other half of a pair the source
+    defines? The acronym must be a name of its own in `text` ("the AFA
+    asked", never "WGA East"), and the long form must be written with its
+    capitals ("Online Safety Act", never "its own online safety act")."""
+    for short, long_ in pairs:
+        if _same(name, long_) and short in names_in(text or ""):
+            return True
+        if fold(name).strip() == short and _written_exactly(text, long_):
+            return True
+    return False
+
+
 _PRONOUNS = frozenset("he she they it we i you him her them us one someone "
                       "somebody".split())
 

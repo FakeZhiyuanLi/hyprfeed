@@ -288,6 +288,42 @@ every claim this run deleted or flagged. These labels are in
   average "made him the fifth seed eliminated", but the source says the defeat
   did. The other one, a `context_claim` on a framing sentence, is false.
 
+### Relaxing the name checks: what was safe (2026-12-17)
+
+Baseline 3's false name deletions had five causes:
+- an acronym the source defines in another span ("AFA" for "Association of Flight Attendants");
+- an acronym's plural ("GGUFs");
+- a title ("Gov. Gavin Newsom" against "Governor Newsom");
+- a state left implicit ("the state Supreme Court" against "California Supreme Court");
+- the article's own subject, named only in its title.
+
+Each relaxation was replayed over three runs and attacked by three rounds of
+adversarial review. Only one relaxation survived. A name counts as cited when
+the cited span writes the acronym of a "Long Form (LF)" or "LF (Long Form)"
+pair that the source defines, and both of these hold:
+- the acronym stands alone as a name;
+- no other capitalised phrase in the source shares its initials.
+
+The check emits an advisory `name_written_otherwise` instead of a block. It
+clears 4 true deletions across baselines 1–3 and loses no mutation catch.
+
+Each other relaxation let through a wrong name that HEAD blocked:
+
+| Relaxation | Wrong name it let through |
+|---|---|
+| Initials without a source definition | "AI" licensed "Apple Intelligence"; "GB" licensed "Google Brain" |
+| A place word exempted in `near_miss` | China Mobile for China Telecom (this also switched off `figure_binding`) |
+| Plurals | "NFL GMs" named GM; "iPhone 6s" named the iPhone 6 |
+| Titles | "the governor praised Adams" made Mayor Adams a governor; a mayor and a governor who share a surname were merged |
+| States | It had to trust the extractor's name, and it read "West Virginia" as naming Virginia |
+| Title words from the article title | "Gemini Robotics ER 2" became "Gemini Robotics 2" with nothing catching it |
+
+These sentences therefore stay deleted. The cheaper fix is upstream: the
+writer should name things the way the cited sentence does. Also, a sentence
+that names the article's subject (Harvey, Meta) is deleted by `entailment` too,
+because the FactCG premise holds only the cited spans. Relaxing the name check
+alone saves nothing there.
+
 ## Tests
 
 ```sh

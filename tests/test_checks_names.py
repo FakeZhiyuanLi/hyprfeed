@@ -160,3 +160,57 @@ def test_a_quoted_phrase_is_never_dropped_to_splice_a_name():
 def test_a_non_breaking_hyphen_compound_is_not_a_name():
     assert names_in("Mistral is an AI\u2011focused company.") == names_in("Mistral is an AI-focused company.")
     assert names_in("Mistral, an Nvidia\u2011backed startup.") == names_in("Mistral, an Nvidia-backed startup.")
+
+
+
+# ------------------------------------------- the same name, written another way
+from hyperfeed.checks.names import acronym_pairs, written_as_acronym  # noqa: E402
+
+
+def test_acronym_pairs_come_only_from_the_source():
+    pairs = acronym_pairs(["In a filing, the Association of Flight Attendants (AFA) argued.",
+                           "According to the Financial Times, it was disbanded."])
+    assert pairs == [("AFA", "Association of Flight Attendants")]
+    assert written_as_acronym("Association of Flight Attendants",
+                              "To protect workers, the AFA asked the court.", pairs)
+    assert written_as_acronym("AFA", "The Association of Flight Attendants asked.", pairs)
+    # Initials the source never defined license nothing.
+    assert not written_as_acronym("Financial Times", "According to FT, it was split.", pairs)
+    assert not written_as_acronym("Apple Intelligence", "Google's AI now summarizes.", pairs)
+    assert not written_as_acronym("Google Brain", "It ships with 80 GB of memory.", pairs)
+    # A source that defines AFA as something else does not license this one.
+    other = acronym_pairs(["The Air Force Association (AFA) met."])
+    assert not written_as_acronym("Association of Flight Attendants",
+                                  "The AFA asked the court.", other)
+    # Second review: an acronym the source defines twice licenses neither.
+    assert acronym_pairs(["The Air Force Association (AFA) asked the court.",
+                          "The Association of Flight Attendants (AFA) argued otherwise."]) == []
+    assert acronym_pairs(["Model Context Protocol (MCP) is supported.",
+                          "Microsoft retired the Microsoft Certified Professional (MCP) badge."]) == []
+    # ...and a two-letter or generic one licenses nothing.
+    assert acronym_pairs(["Apple Intelligence (AI) summarizes notifications."]) == []
+    assert acronym_pairs(["The Financial Times (FT) reported it."]) == []
+    # Third review: the other order, and an undefined phrase with the same
+    # initials, both make the acronym ambiguous.
+    assert acronym_pairs(["The Association of Flight Attendants (AFA) backed it.",
+                          "The AFA (Air Force Association) opposed it."]) == []
+    assert acronym_pairs(["The Association of Flight Attendants (AFA) backed it.",
+                          "The Air Force Association's lawyers objected."]) == []
+    assert acronym_pairs(["The AFA (Association of Flight Attendants) backed it."]) == [
+        ("AFA", "Association of Flight Attendants")]
+    # An acronym inside another name is not the acronym.
+    pairs = acronym_pairs(["The Alignment Research Center (ARC) evaluated GPT-4."])
+    assert not written_as_acronym("Alignment Research Center",
+                                  "The ARC Prize Foundation released ARC-AGI-3.", pairs)
+    # A long form must keep its capitals.
+    pairs = acronym_pairs(["Britain's Online Safety Act (OSA) took effect."])
+    assert not written_as_acronym("OSA", "Australia passed its own online safety act.", pairs)
+    assert written_as_acronym("OSA", "Britain's Online Safety Act took effect.", pairs)
+
+
+def test_near_miss_is_unchanged_for_brands_that_start_with_a_place():
+    """Review of the first attempt: exempting a shared place word removed the
+    figure-binding guard (run6) from China Mobile / China Telecom."""
+    assert near_miss("China Mobile", ["China Telecom"]) == "China Telecom"
+    assert near_miss("New Glenn", ["New Shepard"]) == "New Shepard"
+    assert near_miss("South Korea", ["South Africa"]) == "South Africa"
