@@ -175,12 +175,70 @@ def test_a_weak_sentence_initial_name_absent_from_the_source_is_advisory():
 def test_status_against_the_facts():
     d = found(s("Gemini Robotics ER 2 is now available, at almost 90% accuracy.", ["f4"]))
     assert not [x for x in d if x[0] == "status_vs_fact"]   # f4 has no status
-    rumored = dict(FACTS)
-    rumored["r1"] = check_fact(Fact("r1", "Nvidia said demand for its chips remains strong.",
-                                    "claim", [8], status="announced"), SPANS)
+    spans = {**SPANS, 10: Span(10, "Nvidia announced its new chips on Monday.")}
+    facts = dict(FACTS)
+    facts["r1"] = check_fact(Fact("r1", "Nvidia announced its new chips on Monday.",
+                                  "event", [10], status="announced"), spans)
     d = {(x.check, x.blocking) for x in check_sentence(
-        s("Nvidia's new chips are now available.", ["r1"]), rumored, SPANS, window=0)}
+        s("Nvidia's new chips are now available.", ["r1"]), facts, spans, window=0)}
     assert ("status_vs_fact", True) in d
+
+
+def test_a_fact_status_the_cited_source_does_not_say_never_blocks():
+    """Baseline 2: every session of the darts championship "live until
+    January 3" was filed as announced by the extractor, and the source says
+    nothing of the kind. The fact's status alone deleted a true sentence."""
+    spans = {**SPANS, 10: Span(10, "Every session is live until January 3 on Sky Sports.")}
+    facts = dict(FACTS)
+    facts["d1"] = check_fact(Fact("d1", "Every session is live until January 3 on Sky Sports.",
+                                  "event", [10], status="announced"), spans)
+    d = {(x.check, x.blocking) for x in check_sentence(
+        s("Every session is live until January 3 on Sky Sports.", ["d1"]), facts, spans, window=0)}
+    assert not [x for x in d if x[0].startswith("status")], d
+
+
+def test_a_status_cue_in_a_neighbouring_span_is_not_the_claims():
+    """Baseline 2: "prosecutors will go on to charge" in the NEXT span made
+    "Trump delivered the longest State of the Union" a claim of shipping
+    against an announcement."""
+    spans = {1: Span(1, "In December, prosecutors will go on to charge an agent."),
+             2: Span(2, "Trump delivers the longest-ever State of the Union address."),
+             3: Span(3, "On 28 February, strikes begin.")}
+    facts = {"t1": check_fact(Fact("t1", "Trump delivers the longest-ever State of the Union address.",
+                                   "event", [2]), spans)}
+    d = {(x.check, x.blocking) for x in check_sentence(
+        s("Trump delivered the longest-ever State of the Union address.", ["t1"]), facts, spans,
+        window=1)}
+    assert not [x for x in d if x[0].startswith("status")], d
+    # The cited span itself still counts: a future source against a claim of release.
+    spans[2] = Span(2, "The State of the Union app will launch next month.")
+    facts = {"t1": check_fact(Fact("t1", "The State of the Union app will launch next month.",
+                                   "event", [2]), spans)}
+    d = {(x.check, x.blocking) for x in check_sentence(
+        s("The State of the Union app launched.", ["t1"]), facts, spans, window=1)}
+    assert ("status_conflict", True) in d
+
+
+def test_names_written_with_other_typography_are_found():
+    """Baseline 2 deleted verbatim sentences as naming what the source never
+    does: a non-breaking hyphen, a quoted nickname, an acronym's long form,
+    and a name the span splitter broke across two spans."""
+    spans = {1: Span(1, "The GPT\u20115.6 model family is now in Kiro."),
+             2: Span(2, "Creators including Matti Haapoja and Sam \u201cKold\u201d"),
+             3: Span(3, "Kolder have posted videos."),
+             4: Span(4, "In the United Soccer League (USL) Championship, the Roots drew 8,000 fans."),
+             5: Span(5, "GPT \u2011 5.6 delivers more useful work from every token.")}
+    facts = {f"n{i}": check_fact(Fact(f"n{i}", spans[i].text, "event", [i]), spans) for i in spans}
+    cases = [("The GPT-5.6 model family is now in Kiro.", ["n1"]),
+             ("Creators including Matti Haapoja and Sam Kolder posted videos.", ["n2", "n3"]),
+             ("In the USL Championship, the Roots drew 8,000 fans.", ["n4"]),
+             ("GPT-5.6 delivers more useful work from every token.", ["n5"])]
+    for text, fids in cases:
+        d = {(x.check, x.blocking) for x in check_sentence(s(text, fids), facts, spans, window=0)}
+        assert not [x for x in d if x[0] in ("name_unsourced", "near_miss_name")], (text, d)
+    d = {(x.check, x.blocking) for x in check_sentence(
+        s("In the UFL Championship, the Roots drew 8,000 fans.", ["n4"]), facts, spans, window=0)}
+    assert ("name_unsourced", True) in d
 
 
 def test_year_absent_from_the_source_is_blocking():
@@ -242,3 +300,32 @@ def test_bad_type_and_deleted():
 def test_quoted_in():
     assert quoted_in('He said "one" and “two” and ‘three’.') == ["one", "two", "three"]
     assert quoted_in("It’s Apple’s chip.") == []
+
+
+@pytest.mark.parametrize("cited_text, neighbour, status_, claim", [
+    # v1's "arriving in December" with the release stated next door.
+    ("The release adds a redesigned Control Center.", "Apple shipped macOS 26.2 last December.",
+     "shipped", "macOS 26.2 is arriving in December with a redesigned Control Center."),
+    ("The device has a 7.8-inch inner display.",
+     "Apple is reportedly working on a foldable iPhone, according to Bloomberg.",
+     "rumored", "Apple launched a foldable iPhone with a 7.8-inch inner display."),
+    ("Apple's M5 chip has a 10-core CPU.", "It will ship to customers next month.",
+     "announced", "The M5 chip is now available with a 10-core CPU."),
+    ("Labs face fines of $10 million per violation.", "The bill would require labs to report incidents.",
+     "proposed", "AI labs can now be fined $10 million per violation."),
+])
+def test_a_status_stated_next_door_still_counts_when_the_cited_span_is_silent(
+        cited_text, neighbour, status_, claim):
+    spans = {1: Span(1, neighbour), 2: Span(2, cited_text)}
+    facts = {"x": check_fact(Fact("x", cited_text, "event", [2], status=status_), spans)}
+    d = {(x.check, x.blocking) for x in check_sentence(s(claim, ["x"]), facts, spans, window=1)}
+    assert {c for c, b in d if b} & {"status_vs_fact", "status_conflict"}, d
+
+
+def test_a_heading_joined_to_the_next_paragraph_names_nothing():
+    spans = {1: Span(1, "What is new in OpenAI's GPT-5"),
+             2: Span(2, "Pro subscribers get unlimited access starting today.")}
+    facts = {"h": check_fact(Fact("h", spans[2].text, "event", [2]), spans)}
+    d = {(x.check, x.blocking) for x in check_sentence(
+        s("GPT-5 Pro subscribers get unlimited access starting today.", ["h"]), facts, spans, window=0)}
+    assert {c for c, b in d if b} & {"name_unsourced", "near_miss_name", "name_from_elsewhere"}, d

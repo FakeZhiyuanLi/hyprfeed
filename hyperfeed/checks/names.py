@@ -28,11 +28,14 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
+from functools import lru_cache
 
 from hyperfeed.checks.numbers import figures_in, licensed_by, parse
 from hyperfeed.records import Span
 
-_TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9&]*(?:[-.'’][A-Za-z0-9&]+)*")
+# U+2010/U+2011 are hyphens too: OpenAI's pages print "GPT‑5.6" with a
+# non-breaking one, and the name must stay one token as it does with "-".
+_TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9&]*(?:[-\u2010\u2011.'’][A-Za-z0-9&]+)*")
 _NUM_TOKEN_RE = re.compile(r"v?\d+(?:\.\d+)*")
 # What follows a number that makes it a quantity, not part of a name.
 _QUANTITY_AFTER_RE = re.compile(
@@ -137,7 +140,7 @@ def _tokens(text: str) -> list[_Tok]:
 def _is_cap(tok: str) -> bool:
     if not tok or not tok[0].isalpha():
         return False
-    parts = re.split(r"[-.'’]", tok)
+    parts = re.split(r"[-\u2010\u2011.'’]", tok)
     if len(parts) > 1 and any(p.isalpha() and p.islower() for p in parts):
         return False  # AI-focused, torch.compile, state-of-the-art
     return tok[0].isupper() or any(c.isupper() for c in tok[1:])
@@ -238,21 +241,96 @@ def names_in(text: str) -> list[str]:
 
 # ------------------------------------------------------------------ comparing
 
+# Typography that writes ONE name several ways. Baseline 2 deleted sixteen
+# true sentences, several of them verbatim copies of the source, as naming
+# something "not named anywhere in the source": the source printed
+# "GPT‑5.6" with a non-breaking hyphen (U+2011) and the claim an ASCII one.
+# A comparison folds these first. Dashes that separate clauses (en, em) are
+# NOT hyphens and stay as they are.
+_FOLD = str.maketrans({
+    **{c: "-" for c in "\u2010\u2011\u2012\u2043\u2212\ufe63\uff0d"},
+    **{c: " " for c in "\u00a0\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007"
+                       "\u2008\u2009\u200a\u202f\u205f\u3000"},
+    **{c: None for c in "\u00ad\u200b\u200c\u200d\u2060\ufeff"},
+    **{c: "'" for c in "\u2018\u2019\u201a\u201b"},
+    **{c: '"' for c in "\u201c\u201d\u201e\u201f"},
+})
+
+# Sam "Kold" Kolder, Paul 'Gazza' Gascoigne: ONE capitalised token, quoted,
+# between two capitalised words. Never a phrase: dropping 'the best laptop'
+# from MacBook "the best laptop" Pro would invent "MacBook Pro".
+_NICKNAME_RE = re.compile(
+    r"\b([A-Z][\w.-]*)\s+([\"'])[A-Z0-9][\w.-]{0,19}\2\s+(?=[A-Z])")
+# United Soccer League (USL) Championship: a long form, then its acronym.
+_ACRONYM_RE = re.compile(
+    r"(?<![\w-])((?:[A-Z][\w&'-]*\s+(?:(?:of|and|for|the|on|&)\s+)?){2,8})"
+    r"\(([A-Z][A-Za-z0-9&]{1,9})\)")
+
+
+def fold(text: str) -> str:
+    """`text` with look-alike hyphens, spaces and quotes made plain."""
+    return (text or "").translate(_FOLD)
+
+
+def _acronym_forms(m: re.Match) -> tuple[str, str] | None:
+    """(short, long) for "Long Form (LF)", when the acronym's capitals are the
+    initials of the words before it; None when they are not, because then the
+    parenthesis is not this name's acronym and saying so would invent one."""
+    words = m.group(1).split()
+    letters = [c for c in m.group(2) if c.isupper()]
+    caps = [i for i, w in enumerate(words) if w[0].isupper()]
+    if len(letters) < 2 or len(caps) < len(letters):
+        return None
+    first = caps[-len(letters)]
+    if [words[i][0] for i in caps[-len(letters):]] != letters:
+        return None
+    short = " ".join(words[:first] + [m.group(2)]) + " "
+    return short, m.group(1)
+
+
+@lru_cache(maxsize=8192)
+def _readings(text: str) -> tuple[str, ...]:
+    """Ways `text` writes its names: as folded; with quotation marks read as
+    spaces (Mikyle "N3on" Rafiq); without a quoted nickname (Sam Kolder);
+    and a "Long Form (LF)" read as "LF" and as "Long Form". Every reading
+    only removes typography or a parenthesis the source itself wrote."""
+    base = fold(text)
+    out = [base]
+    if '"' in base or "'" in base:
+        if '"' in base:
+            out.append(base.replace('"', " "))
+        dropped = _NICKNAME_RE.sub(r"\1 ", base)
+        if dropped != base:
+            out.append(dropped)
+    if "(" in base:
+        def form(which: int):
+            def sub(m: re.Match) -> str:
+                forms = _acronym_forms(m)
+                return m.group(0) if forms is None else forms[which]
+            return sub
+        for which in (0, 1):
+            alt = _ACRONYM_RE.sub(form(which), base)
+            if alt != base:
+                out.append(alt)
+    return tuple(dict.fromkeys(out))
+
+
 def _norm_tokens(name: str) -> list[str]:
-    name = (name or "").replace("’", "'")
+    name = fold(name)
     name = re.sub(r"'s\b", "", name)
-    return [t for t in re.split(r"[\s\-]+", name.lower().strip(" .,;:")) if t]
+    return [t for t in re.split(r"[\s\-]+", name.lower().strip(" .,;:\"'")) if t]
 
 
 def mentions(text: str, name: str) -> bool:
     """Is `name` written in `text`? Case-insensitive, whole tokens, with a
-    hyphen and a space treated alike ("ARC-AGI-3" and "ARC AGI 3")."""
+    hyphen and a space treated alike ("ARC-AGI-3" and "ARC AGI 3"), and
+    typography folded (see _readings)."""
     toks = _norm_tokens(name)
     if not toks:
         return False
-    pattern = r"(?<![A-Za-z0-9])" + r"[\s\-]+".join(re.escape(t) for t in toks) \
-        + r"(?![A-Za-z0-9])"
-    return bool(re.search(pattern, (text or "").replace("’", "'"), re.I))
+    pattern = re.compile(r"(?<![A-Za-z0-9])" + r"[\s\-]+".join(re.escape(t) for t in toks)
+                         + r"(?![A-Za-z0-9])", re.I)
+    return any(pattern.search(t) for t in _readings(text or ""))
 
 
 _PRONOUNS = frozenset("he she they it we i you him her them us one someone "

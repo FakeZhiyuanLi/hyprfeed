@@ -132,3 +132,31 @@ def test_a_figure_no_span_carries_is_not_judged_here():
 
 def test_binding_accepts_a_span_dict():
     assert figure_binding("90%", "Gemini Robotics 2", {s.id: s for s in RUN6})
+
+
+def test_mentions_folds_typography_and_nothing_else():
+    assert mentions("The GPT\u20115.6 family", "GPT-5.6")
+    assert mentions("The GPT\u00a0-\u00a05.6 family", "GPT-5.6")
+    assert mentions("YouTubers Mikyle \u201cN3on\u201d Rafiq", "Mikyle N3on Rafiq")
+    assert mentions("Matti Haapoja and Sam \u201cKold\u201d Kolder", "Sam Kolder")
+    assert mentions("the United Soccer League (USL) Championship", "USL Championship")
+    assert mentions("the United Soccer League (USL) Championship",
+                          "United Soccer League Championship")
+    # An acronym whose capitals are not the preceding initials is not this name's.
+    assert not mentions("the Premier Football League (USL) Championship", "USL Championship")
+    # A quote is dropped only between two capitalised words, never a phrase.
+    assert not mentions('Apple called it "the best" Pro yet', "Apple Pro")
+    # En and em dashes separate clauses; they are not hyphens.
+    assert not mentions("GPT \u2014 5.6 of them", "GPT-5.6")
+
+
+def test_a_quoted_phrase_is_never_dropped_to_splice_a_name():
+    assert not mentions('Apple called the MacBook "the best laptop" Pro users can buy.', "MacBook Pro")
+    assert not mentions('Apple "the best" Pro yet', "Apple Pro")
+    assert not mentions("Google calls Gemini \u201cNano Banana\u201d Pro its best yet.", "Gemini Pro")
+    assert mentions("Paul \u2018Gazza\u2019 Gascoigne scored.", "Paul Gascoigne")
+
+
+def test_a_non_breaking_hyphen_compound_is_not_a_name():
+    assert names_in("Mistral is an AI\u2011focused company.") == names_in("Mistral is an AI-focused company.")
+    assert names_in("Mistral, an Nvidia\u2011backed startup.") == names_in("Mistral, an Nvidia-backed startup.")

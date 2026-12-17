@@ -201,7 +201,32 @@ claims. Every run directory is a labelling source:
 
 It reads `packets/*.json` and queues claims from every variant (the
 `variants` list). See [labelling.md](labelling.md) for the labeller and for
-`calibrate`.
+`calibrate`. Also queue the claims the verifier deleted
+(`--add-deleted-from RUN_DIR`): a queue of survivors cannot show a false
+deletion.
+
+### What the first labels found (2026-12-17)
+
+Claude labelled 240 claims from baseline 2 (200 kept, 40 deleted). Each claim
+was labelled blind by two independent passes, and a third pass decided
+disagreements. These labels stand in for the owner's labels. Findings:
+
+- 35 of the 40 deletions removed a true sentence, and the deterministic
+  checks made most of them. `name_unsourced` was wrong 16 of 16 times.
+  The source wrote names with different typography: "GPT‑5.6" with a
+  non-breaking hyphen, "Sam “Kold” Kolder", or "United Soccer League (USL)
+  Championship". In some cases the splitter had cut a sentence after a
+  quoted nickname. `status_conflict` and `status_vs_fact` were wrong 8 of 8
+  times: they read cues from neighbouring sentences ("prosecutors will go
+  on"), or they trusted the extractor's status when the source did not say
+  it. Fixed in `checks/names.py`, `checks/sentences.py` and `text/spans.py`.
+  A replay of the deterministic checks over both baselines cleared 27 + 14
+  blocks and kept every mutation catch.
+- About 2.9% of shipped claims are unsupported (weighted). They are subtle:
+  a swapped role, a wrong attribution, an added detail. No FactCG threshold
+  separates them well (best F1 about 0.3), so `FACTCG_SUPPORTED` stays 0.5.
+- When FactCG failed a claim and Granite then supported it, Granite was
+  right 39 times out of 45. The overrule stays.
 
 ## Tests
 

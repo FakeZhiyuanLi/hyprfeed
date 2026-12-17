@@ -140,6 +140,8 @@ def _fact_defects(sentence: Sentence, facts: dict[str, Fact],
     fact_names = _carried(cited_facts)
     for name in names_mod.name_spans(text):
         found = {s.id for s in all_spans if _mentioned(name.text, s.text, known)}
+        if not found:
+            found = _straddling(name.text, spans, known)
         where = _where(found, cited, window_ids)
         if where == "cited":
             continue
@@ -207,22 +209,40 @@ def _fact_defects(sentence: Sentence, facts: dict[str, Fact],
                               "not verbatim in the source: "
                               + quotes.explain_miss(q, " ".join(s.text for s in window_spans))))
 
-    # Status and tense: against the source, then against the cited facts.
-    conflict = status.status_conflict("", [s.text for s in window_spans],
-                                      claimed_text=text)
+    # Status and tense: against the CITED source, then against the cited
+    # facts. Cues are words, not parses, so the source's cue only counts in
+    # the spans the claim rests on: judged against the window, "prosecutors
+    # will go on to charge" in the next sentence made "Trump delivered the
+    # longest State of the Union" a claim of shipping against an
+    # announcement. Baseline 2 deleted eight true sentences that way.
+    cited_texts = [spans[i].text for i in sorted(cited)]
+    conflict = status.status_conflict("", cited_texts, claimed_text=text)
     if conflict:
         out.append(Defect("status_conflict", True, conflict))
     else:
         fact_statuses = {f.status for f in cited_facts} - {"n/a"}
         said = status.status_of(text)
+        src, src_future = _status_cues(cited_texts)
+        if not src and not src_future:
+            # The cited spans say nothing about status ("The release adds a
+            # redesigned Control Center."): the status is stated next door
+            # ("Apple shipped macOS 26.2 last December."), so the window
+            # corroborates the fact's status instead.
+            src, src_future = _status_cues([s.text for s in window_spans])
+        # A fact's status is the extractor's reading; it overrules the claim
+        # only where the source corroborates it. Every session "live until
+        # January 3" was filed as announced, and the source says nothing of
+        # the kind.
         if fact_statuses and fact_statuses <= {"announced", "proposed", "rumored"} \
-                and said & status.REALISED and not status.is_future(text):
+                and said & status.REALISED and not status.is_future(text) \
+                and not src & status.REALISED \
+                and (src & {"announced", "proposed", "rumored"} or src_future):
             out.append(Defect("status_vs_fact", True,
                               f"says {sorted(said & status.REALISED)} but the "
                               f"cited facts are {sorted(fact_statuses)}"))
         elif fact_statuses and fact_statuses <= status.REALISED \
                 and status.is_future(text) and not said & status.REALISED \
-                and not any(status.is_future(s.text) for s in window_spans):
+                and src & status.REALISED and not src_future:
             out.append(Defect("status_vs_fact", True,
                               f"puts it in the future but the cited facts are "
                               f"{sorted(fact_statuses)}"))
@@ -268,6 +288,32 @@ def anchor_span_ids(claims: Sequence[str], fact_ids: Sequence[str], facts: dict[
                     and _mentioned(name.text, carried, known):
                 out.add(min(found))
     return out
+
+
+# How the old splitter broke a sentence inside a name: after a closing quote
+# with no terminator before it.
+_QUOTE_SPLIT_END_RE = re.compile(r'[^\s.!?]["”]$')
+
+
+def _status_cues(texts: list[str]) -> tuple[set[str], bool]:
+    """The statuses `texts` assert, and whether any places something later."""
+    return (set().union(*(status.status_of(t) for t in texts)),
+            any(status.is_future(t) for t in texts))
+
+
+def _straddling(name: str, spans: dict[int, Span], known: list[str]) -> set[int]:
+    """Ids of two ADJACENT spans that name `name` only when read together.
+    Spans are frozen with the packet, so a sentence the splitter broke in
+    the middle of a name ("Sam “Kold”" | "Kolder have posted") stays broken
+    in every later run; without this the name is "not in the source". Only
+    across THAT split: a heading joined to the next paragraph ("...GPT-5" |
+    "Pro subscribers get...") names nothing."""
+    ids = sorted(spans)
+    for a, b in zip(ids, ids[1:]):
+        if b == a + 1 and _QUOTE_SPLIT_END_RE.search(spans[a].text.rstrip()) \
+                and _mentioned(name, spans[a].text + " " + spans[b].text, known):
+            return {a, b}
+    return set()
 
 
 def _mentioned(name: str, text: str, known: list[str]) -> bool:

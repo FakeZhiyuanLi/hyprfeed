@@ -27,14 +27,34 @@ CHROME_MAX_WORDS = 5
 # A terminator, any closing quote/bracket after it, then whitespace.
 _BOUNDARY_RE = re.compile(r'[.!?]["\'”’)\]]*(?=\s)')
 # A closing quotation mark with no terminator inside it, then whitespace and a
-# capital letter: a quoted fragment followed by a new sentence.
+# capital letter: a quoted fragment followed by a new sentence
+# ('"HAWK is dead" The cost was...'). Except a NICKNAME (_is_nickname).
 _QUOTE_BOUNDARY_RE = re.compile(r'(?<=[^\s.!?])["”](?=\s+[A-Z])')
+# A capitalised word directly before an opening quote: Sam “Kold” Kolder.
+_NAME_BEFORE_RE = re.compile(r"(?:^|\s)[A-Z][\w'’.-]*\s+$")
+NICKNAME_MAX_WORDS = 3
+
+
+def _is_nickname(text: str, close: int) -> bool:
+    """Is the quote closing at `close` a nickname inside a name, not the end of
+    a sentence? Sam “Kold” Kolder split there put the surname in the next
+    span, where no check could find the whole name. A nickname follows a
+    capitalised word and is short; "Cook replied “Shipped” The M5..." follows
+    a verb and still splits. Linear: one rfind, no regex over the quote."""
+    opening = max(text.rfind("“", 0, close), text.rfind('"', 0, close))
+    if opening < 0:
+        return False
+    inner = text[opening + 1:close]
+    if not inner.strip() or len(inner.split()) > NICKNAME_MAX_WORDS or any(q in inner for q in '"“”'):
+        return False
+    return bool(_NAME_BEFORE_RE.search(text[max(0, opening - 60):opening]))
 
 
 def split(text: str) -> list[str]:
     """Sentences of one paragraph."""
     ends = sorted({m.end() for m in _BOUNDARY_RE.finditer(text)}
-                  | {m.end() for m in _QUOTE_BOUNDARY_RE.finditer(text)})
+                  | {m.end() for m in _QUOTE_BOUNDARY_RE.finditer(text)
+                     if not _is_nickname(text, m.start())})
     out: list[str] = []
     start = 0
     for end in ends:
@@ -83,6 +103,17 @@ if __name__ == "__main__":
         ("He wore No. 5 for years.", ["He wore No. 5 for years."]),
         ('Sophie Schmieg: "HAWK is dead" The cost was $100,000.', ['Sophie Schmieg: "HAWK is dead"', "The cost was $100,000."]),
         ('She called it "dead" and moved on.', ['She called it "dead" and moved on.']),
+        ("Creators Matti Haapoja and Sam “Kold” Kolder posted videos.",
+         ["Creators Matti Haapoja and Sam “Kold” Kolder posted videos."]),
+        ("It starred Mikyle “N3on” Rafiq and Matt Kiatipis.",
+         ["It starred Mikyle “N3on” Rafiq and Matt Kiatipis."]),
+        ("He said “not this time” Then he left.", ["He said “not this time”", "Then he left."]),
+        ("He called it “fast” and Sam “Kold” Kolder agreed.",
+         ["He called it “fast” and Sam “Kold” Kolder agreed."]),
+        ("Asked about it, Cook replied “Shipped” The M5 will arrive in 2027.",
+         ["Asked about it, Cook replied “Shipped”", "The M5 will arrive in 2027."]),
+        ('Nadella said “Copilot is now available” Analysts said “it will slip” Shares fell.',
+         ['Nadella said “Copilot is now available”', "Analysts said “it will slip”", "Shares fell."]),
         ("It costs $5.25 per token. npm install works now.", ["It costs $5.25 per token.", "npm install works now."]),
     ]
     for text, expected in cases:
