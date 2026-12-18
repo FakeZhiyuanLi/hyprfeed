@@ -33,7 +33,10 @@ import re
 from dataclasses import dataclass, replace
 from decimal import ROUND_HALF_UP, Decimal
 
-KINDS = ("figure", "year", "count", "version", "date")
+KINDS = ("figure", "year", "count", "version", "date", "name_part")
+# Numbers a source may license a claimed figure with: a model name's size
+# ("LFM2.5-2.6B") licenses "the 2.6B model". Never claimed figures themselves.
+SOURCE_FIGURE_KINDS = ("figure", "count", "name_part")
 
 # Rounding a source figure may move it at most this much (relative to the
 # source). "three times" for 3.18x is 5.7%; "5,000" for 4,500 is 11% and is
@@ -256,6 +259,23 @@ def _version_before(text: str, start: int) -> bool:
 
 # ------------------------------------------------------------------ digits
 
+_NAME_HEAD_RE = re.compile(r"[A-Za-z0-9._-]+$")
+
+
+def _in_model_name(text: str, hyphen: int) -> bool:
+    """Is the hyphen at `hyphen` inside a name such as "LFM2.5-"? The run
+    of name characters before it must start with a letter, hold a digit and
+    hold a capital: names_in extracts that shape, so the name checks see a
+    swapped size ("LFM2.5-1.6B" for "LFM2.5-1.2B"). A lowercase id
+    ("gemma-3-27b") is invisible to them, so its size stays a figure."""
+    m = _NAME_HEAD_RE.search(text[:hyphen])
+    if not m:
+        return False
+    head = m.group(0).lstrip("-._")
+    return (bool(head) and head[0].isalpha() and any(c.isdigit() for c in head)
+            and any(c.isupper() for c in head))
+
+
 @dataclass
 class _Raw:
     mantissa: float
@@ -281,6 +301,14 @@ def _digit_numbers(text: str) -> list[_Raw]:
             continue
         if prev in "-." and prev2.isalpha():
             continue
+        # Inside a hyphenated model name whose first part ends in a digit:
+        # LFM2.5-230M, Llama-3.1-8B, Qwen3-235B. The name starts with a
+        # letter, so in a CLAIM the number names a model and measures nothing;
+        # baseline 4 bound "230M" in "LFM2.5-230M" to the wrong product and
+        # deleted two true bullets. It stays a number of kind "name_part":
+        # in the SOURCE it still licenses the shorthand "the 2.6B model". A
+        # range ("7B-70B", "5-10%") starts with a digit.
+        in_name = prev == "-" and _in_model_name(text, start - 1)
         if prev in ".:/" and prev2.isdigit():
             continue
         nxt = text[end:end + 2]
@@ -339,6 +367,11 @@ def _digit_numbers(text: str) -> list[_Raw]:
             kind = "version"
         elif prev == "#":
             kind = "version"
+        # Never a year ("Q4-2025" still says 2025), and never a lowercase
+        # size ("Qwen3-32b"): opening a sentence, names_in calls that token
+        # weak, so the name check would not stop a swapped size either.
+        if in_name and kind == "figure" and not text[start:pos][-1:].islower():
+            kind = "name_part"
         found.append(_Raw(mantissa, mult, unit, text[start:pos], start, pos,
                           kind, precision))
     return found
@@ -527,7 +560,8 @@ def _share_ranges(text: str, raws: list[_Raw]) -> None:
                 and b.mantissa < 100 and b.mult == 1.0 and not b.unit:
             b.kind = "year"
             continue
-        if a.kind in ("year", "version", "date") or b.kind in ("version", "date"):
+        if a.kind in ("year", "version", "date", "name_part") \
+                or b.kind in ("version", "date", "name_part"):
             continue
         if a.mult == 1.0 and b.mult > 1.0 and a.mantissa < b.mantissa:
             a.mult = b.mult

@@ -206,3 +206,50 @@ def test_joined_percentage_points_and_seconds():
     assert [(n.value, n.unit) for n in figures_in("the 8GB's price")] == [(8, "GB")]
     assert [(n.value, n.unit) for n in figures_in("a ‘10x’ leap")] == [(10, "x")]
 
+
+@pytest.mark.parametrize("text", [
+    "Updated checkpoints cover LFM2.5-230M, LFM2.5-350M and LFM2.5-1.2B-Instruct.",
+    "Llama-3.1-8B and Qwen3-235B are open weights.",
+    "The H100-80GB card is sold out.",
+])
+def test_a_size_inside_a_model_name_is_not_a_figure(text):
+    """Baseline 4 read "230M" in "LFM2.5-230M" as a figure and bound it to the
+    wrong product, deleting two true bullets. A version or size in a name is
+    part of the name."""
+    assert figures_in(text) == [], [n.raw for n in figures_in(text)]
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("Revenue rose 5-10% this year.", [5, 10]),
+    ("Llama-3.1-8B scored 61% on the test.", [61]),
+    ("A 2.5-3.5x speedup on GPUs.", [2.5, 3.5]),
+])
+def test_a_range_or_a_score_beside_a_model_name_is_still_a_figure(text, expected):
+    assert [v for v, _ in vals(text)] == expected
+
+
+@pytest.mark.parametrize("text", [
+    "Intel said Panther Lake reached volume production in Q4-2025.",
+    "Samsung began mass production of HBM4 in H1-2025.",
+])
+def test_a_year_after_a_period_label_is_still_a_year(text):
+    """Review: "Q4-2025" read as a model name made 2025 a name part, and a
+    true "in 2025" was deleted as year_unsourced."""
+    assert [n.value for n in years_in(text)] == [2025]
+
+
+@pytest.mark.parametrize("text, raw", [
+    ("Google says gemma-3-27b runs on a single laptop GPU.", "27b"),
+    ("The lab fine-tuned qwen3-235b on the new data.", "235b"),
+])
+def test_a_size_in_a_lowercase_id_stays_a_figure(text, raw):
+    """Review: names_in cannot see a lowercase id, so a swapped size in it
+    ("gemma-3-27b" for "gemma-3-12b") has only the figure check to stop it."""
+    assert raw in [n.raw for n in figures_in(text)]
+
+
+def test_a_lowercase_size_after_a_capitalised_head_stays_a_figure():
+    """Second review: opening a sentence, "Qwen3-32b" is a weak name, so the
+    name check would not stop a swapped size; the figure check must."""
+    assert "32b" in [n.raw for n in figures_in("Qwen3-32b leads the chart.")]
+    assert figures_in("Qwen3-235B leads the chart.") == []

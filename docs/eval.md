@@ -550,6 +550,77 @@ be right every time:
   as `available` and set that against the fact's `announced`. Releasing a
   document is not shipping a product.
 
+### The six deterministic false vetoes, fixed (2026-12-18)
+
+Baseline 4 found six true claims that deterministic checks deleted. Each one
+had a separate cause:
+
+- **`figure_binding` on model names.** "LFM2.5-230M" read as the figure
+  230M. A number after a hyphen inside a capitalised alphanumeric name is
+  now kind `name_part`. It is never a claimed figure. The source can still
+  use it to license a claim, so "the 2.6B model" stays licensed by
+  "LFM2.5-2.6B". A year ("Q4-2025") and a lowercase size ("gemma-3-27b",
+  "Qwen3-32b") stay what they were. The name checks cannot see a lowercase
+  id, so the figure check is the only gate for it.
+- **The month May read as the modal "may".** "In May it released a revised
+  target" read as a plan. The month is now recognised by context over the
+  whole clause, never by case: "May Be Available" and "This may be" stay
+  modal. It is renamed, not removed, so "Next May" stays a future time.
+- **"Draft models" read as a legislative draft.** Speculative-decoding nouns
+  in lower case (draft models, tokens, checkpoints, decoders, LLMs) are not
+  a `proposed` cue. A legal or document noun after them is: "draft model
+  law", "draft Model Spec".
+- **"Will continue working together" read as a future release.** A
+  partnership that carries on no longer counts as future, unless the clause
+  then names a release ("will continue working to ship it"). "Will remain
+  unavailable until March", "will still ship" and "will continue to roll
+  out" are still future.
+
+The first version also judged a headline's status against the spans of both
+its citations together. Review showed that this passes false headlines whose
+opening fact is about another product or market ("Tern 2 is available" with
+"Tern 3 has shipped"). After the fixes above, no baseline-4 headline needed
+it, so it was removed.
+
+The prompt-echo check also gained the writer's input vocabulary: "per the
+fact sheet", "source spans", "article text provided" at the end of a clause,
+"as stated in the article/facts/notes" at the end of a clause, "according to
+the checked facts" and "the source article". A phrase the source itself uses
+is exempt, and that now includes the thing a lead-in names ("per the fact
+sheet" in a story about a White House fact sheet, written as "fact sheet",
+"factsheet" or "fact‑sheet"). Every match is now judged, so an exempt first
+match no longer hides a real echo later in the same sentence.
+
+Two review rounds tried to break the fixes. The first found 11 real problems,
+the second 8 smaller ones, and all of them are fixed with regression tests in
+`tests/test_checks_{numbers,status,prose}.py`.
+
+Replay of the deterministic checks over all eight stored runs (every real
+sentence, bullet, fact and planted mutation):
+
+| | Before | After |
+|---|---|---|
+| True items blocked that are now passed | — | 3 sentences/bullets, 1 fact |
+| Labelled-false items still blocked | — | all (the QAD bullet labelled false keeps `name_from_elsewhere`) |
+| Real sentences newly blocked | — | 0 |
+| Planted errors caught deterministically | — | +63 `prompt_echo`, 0 lost in any class |
+| Baseline-4 headlines with a status veto | 3 | 0 |
+| Planted status flips on headlines vetoed | 2 of 34 | 2 of 34 |
+
+**Prompt-echo recall is now fitted.** The 63 new catches are the three
+mutation templates the check used to miss ("Per the fact sheet, …", "Based
+on the source spans, …", "…, as stated in the article text provided."). The
+patterns were written after seeing those templates, so prompt_echo recall no
+longer measures how well the check generalises. Against 26 hand-written
+paraphrases, the first version caught 5 (HEAD caught 2). Treat that class's
+recall as an upper bound until it is measured on paraphrases kept apart from
+the pattern author.
+
+Still open, and older than these fixes:
+- A year written "mid-2024" or "late-2024" is not read as a year, so a
+  shifted year there has no year check.
+- "Per the fact sheet" is exempt whenever the source mentions any fact sheet.
+
 ## Tests
 
 ```sh

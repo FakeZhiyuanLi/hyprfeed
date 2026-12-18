@@ -30,7 +30,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from functools import lru_cache
 
-from hyperfeed.checks.numbers import figures_in, licensed_by, parse
+from hyperfeed.checks.numbers import (SOURCE_FIGURE_KINDS, licensed_by, numbers_in,
+                                     parse)
 from hyperfeed.records import Span
 
 # U+2010/U+2011 are hyphens too: OpenAI's pages print "GPT‑5.6" with a
@@ -523,7 +524,7 @@ def figure_binding(figure_value, claimed_name: str, spans) -> str | None:
     claimed = expand(claimed_name, known)
     carrying = [s for s in span_list
                 if any(licensed_by(figure, n) or licensed_by(n, figure)
-                       for n in figures_in(s.text))]
+                       for n in numbers_in(s.text) if n.kind in SOURCE_FIGURE_KINDS)]
     there: list[tuple[str, int]] = []
     for s in carrying:
         there.extend((expand(n, known), s.id) for n in names_in(s.text))

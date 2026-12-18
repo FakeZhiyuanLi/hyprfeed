@@ -72,7 +72,23 @@ BANNED_FORMS: tuple[tuple[str, str, bool], ...] = (
      r"(?![\s-]+(?:code|of|files?|tree|repo|repository|data|material))|"
      r"\b(?:the|this) (?:article|source|source text|input|excerpt|passage) "
      r"(?:says|said|states|stated|notes|noted|mentions|mentioned|reports|"
-     r"doesn't|does not|did not|didn't|gives|lists|claims)\b)", True),
+     r"doesn't|does not|did not|didn't|gives|lists|claims)\b|"
+     # The fact sheet and the spans are the pipeline's, never the listener's.
+     r"\b(?:according to|per|based on|from|in) (?:the|this|these) "
+     r"(?:fact ?sheets?|source spans?)\b|\bsource spans?\b|"
+     # Only where it closes the clause: "input text provided by users" is copy.
+     r"\b(?:article|source|input|story) text (?:provided|given|supplied)"
+     r"(?=\s*(?:[.,;:)!?]|$))|"
+     # Not "the source code", "the text of the bill" or "the notes to its
+     # financial statements": named inputs only, closing the clause.
+     r"\bas (?:stated|noted|described|mentioned|given|listed|written|"
+     r"reported|shown) (?:in|by) the (?:article|facts|notes|fact ?sheets?)"
+     r"(?=\s*(?:[.,;:)!?]|$))|"
+     # The writer's own prompt calls its input "the checked facts" and "the
+     # source article".
+     r"\b(?:according to|per|based on|from) the (?:checked |given |supplied "
+     r"|provided )?facts(?=\s*(?:[.,;:)!?]|$)|\s+(?:provided|given|supplied|"
+     r"listed)\b)|\bthe checked facts\b|\bthe source article\b)", True),
     ("as_an_ai",
      r"(?i:\bas an ai\b(?=\s*[,.]|\s+(?:language\s+)?(?:model|assistant)\b))", True),
 )
@@ -155,6 +171,26 @@ def is_signoff(text: str) -> bool:
     return not rest
 
 
+_LEAD_RE = re.compile(r"^(?:(?:as \w+ (?:in|by)|according to|per|based on|from|in) )?"
+                      r"(?:the|this|these) ")
+_TAIL_RE = re.compile(r" (?:says|said|lists|listed|mentions|mentioned)$")
+
+
+def _sheet(text: str) -> str:
+    return re.sub(r"\bfact[\s\-\u2010\u2011\u2013]?sheets?\b", "fact sheet", text)
+
+
+def _in_source(match: str, source_low: str) -> bool:
+    """Does the source itself say this? Also true when it names the thing a
+    lead-in points at ("per the fact sheet" in a story about a White House
+    fact sheet), if that thing is more than one word."""
+    low, source_low = _sheet(match.lower()), _sheet(source_low)
+    if low in source_low:
+        return True
+    core = _TAIL_RE.sub("", _LEAD_RE.sub("", low))
+    return core != low and len(core.split()) >= 2 and core in source_low
+
+
 def _example_hit(text: str, examples: Iterable[str]) -> str | None:
     hay = " ".join(_words(text))
     for ex in examples:
@@ -178,13 +214,16 @@ def sentence_problems(text: str, *, source_text: str = "",
     own = _unquoted(raw).replace("’", "'")
     source_low = (source_text or "").lower().replace("’", "'")
     for name, pattern, blocking in BANNED_FORMS:
-        m = re.search(pattern, own)
         # The narrator never says "we"; anything else the source itself says
         # (a story about a draft bill, about release notes) is not an echo.
-        if m and (name in ("first_person_plural", "first_person_singular")
-                  or m.group(0).lower() not in source_low):
-            out.append(Defect(name, blocking,
-                              f"the narrator says {m.group(0)!r}"))
+        # Every match is judged: an exempt "Per the fact sheet" must not hide
+        # a real echo later in the same sentence.
+        for m in re.finditer(pattern, own):
+            if name in ("first_person_plural", "first_person_singular") \
+                    or not _in_source(m.group(0), source_low):
+                out.append(Defect(name, blocking,
+                                  f"the narrator says {m.group(0)!r}"))
+                break
     for name, pattern in META_PATTERNS:
         for m in re.finditer(pattern, own):
             if m.group(0).lower() in source_low:

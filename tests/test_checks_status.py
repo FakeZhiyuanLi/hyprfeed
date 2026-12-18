@@ -150,3 +150,81 @@ def test_no_status_anywhere_is_no_conflict():
 
 def test_unknown_status_is_a_problem():
     assert status_conflict("launched", SHIPPED)
+
+
+def test_the_month_may_is_not_the_modal():
+    """Baseline 4: "In May it released a revised target" read as a plan,
+    because "May" matched the modal "may", and a true sentence saying the FAA
+    released it was deleted as status_vs_fact."""
+    assert status_of("In May it released a revised full staffing target.") == {"available"}
+    assert "available" not in status_of("The model may be released next year.")
+
+
+def test_a_speculative_decoding_draft_model_is_not_a_proposal():
+    """Baseline 4 read "draft models" as a legislative draft and refused
+    "DSpark draft model checkpoints released" as available-versus-proposed."""
+    assert "proposed" not in status_of("The draft models are attention-only, with 5 layers.")
+    assert "proposed" not in status_of("It verifies draft tokens in parallel.")
+    assert "proposed" in status_of("The draft bill would ban it.")
+    assert status_conflict("", ["The resulting draft models are small, around 300M parameters."],
+                           claimed_text="DSpark draft model checkpoints released") is None
+
+
+def test_an_action_that_carries_on_is_not_a_future_release():
+    """Baseline 4 refused "GPT-5.6 model family now available in Kiro"
+    because a cited span said OpenAI and AWS "will continue working
+    together": any "will" read as a release still to come."""
+    span = "OpenAI and AWS will continue working together to improve model performance in Kiro."
+    assert not is_future(span)
+    assert status_conflict("", [span], claimed_text="GPT-5.6 model family now available in Kiro") is None
+    assert is_future("They will ship it in March.")
+    assert is_future("It will be available next month, and they'll keep the price.")
+
+
+@pytest.mark.parametrize("span, claim", [
+    ("The feature will remain unavailable in Europe until March.",
+     "The feature is now available in Europe."),
+    ("Copilot Vision will stay in beta until early 2027.", "Copilot Vision is generally available."),
+    ("Google will keep Gemini 4 in preview until June.", "Gemini 4 is now live."),
+    ("The M6 MacBook will still ship in March, Apple said.", "The M6 MacBook is now available."),
+    ("The commission published a draft model law on AI liability.",
+     "The AI liability model law has been released."),
+    ("OpenAI said GPT-6 will be available to all users next year.", "GPT-6 is available to all users."),
+])
+def test_review_cases_still_conflict(span, claim):
+    """Review of the baseline 4 fixes: each exemption first went wider than
+    the cases that needed it ("will remain unavailable", "draft model law")."""
+    assert status_conflict("", [span], claimed_text=claim)
+
+
+@pytest.mark.parametrize("span, claim", [
+    ("The update is rolling out now and will continue to roll out to all users over the coming weeks.",
+     "The update will roll out to all users over the coming weeks."),
+    ("The model is available now, and OpenAI will continue to expand access to more countries.",
+     "OpenAI plans to expand access to more countries."),
+    ("OpenAI said GPT-6 will be available to all users next year.",
+     "GPT-6 May Be Available to All Users"),
+    ("OpenAI said GPT-6 will be available to all users next year.",
+     "GPT-6 MAY BE AVAILABLE TO ALL USERS"),
+])
+def test_review_cases_do_not_conflict(span, claim):
+    assert status_conflict("", [span], claimed_text=claim) is None
+
+
+@pytest.mark.parametrize("span, claim", [
+    ("Apple will ship the M6 chip next May.", "Next May, Apple ships the M6 chip."),
+    ("In May, the agency quietly released a revised target, and it plans to finalize it next year.",
+     "The agency released a revised target in May."),
+    ("The feature will be available in the EU next year.", "This may be available in the EU."),
+    ("Apple shipped the M6 chip last year.", "Apple shipped the M6 chip."),
+])
+def test_second_review_cases_do_not_conflict(span, claim):
+    assert status_conflict("", [span], claimed_text=claim) is None
+
+
+@pytest.mark.parametrize("span, claim", [
+    ("Apple shipped the M6 chip last year.", "Apple will continue working to ship the M6 chip."),
+    ("OpenAI published a draft Model Spec.", "OpenAI released the Model Spec."),
+])
+def test_second_review_cases_still_conflict(span, claim):
+    assert status_conflict("", [span], claimed_text=claim)

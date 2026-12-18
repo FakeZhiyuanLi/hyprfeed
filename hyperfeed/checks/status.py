@@ -75,7 +75,15 @@ _EXCLUSIONS: dict[str, tuple[str, ...]] = {
     "available": (r"\bpress releases?\b", r"\brelease notes\b",
                   r"\breleased (?:from|on bail)\b"),
     "proposed": (r"\bbill of materials\b", r"\b(electricity|phone|utility|"
-                 r"power|energy|medical)\s+bills?\b", r"\bdraft(ed)? picks?\b"),
+                 r"power|energy|medical)\s+bills?\b", r"\bdraft(ed)? picks?\b",
+                 # Speculative decoding: "DSpark draft models", "draft
+                 # tokens". Not a "draft model law" or a "draft model contract".
+                 r"\bdraft\s+(?-i:models?|tokens?|checkpoints?|decoders?|LLMs?)\b"
+                 r"(?!\s+(?:laws?|rules?|codes?|clauses?|contracts?|contractual|"
+                 r"agreements?|legislation|regulations?|provisions?|"
+                 r"treat(?:y|ies)|bills?|acts?|frameworks?|polic(?:y|ies)|"
+                 r"guidance|conventions?|specs?|specifications?|standards?|"
+                 r"terms|templates?))"),
     "shipped": (r"\b(cargo|container|war|space)\s*ships\b",),
 }
 
@@ -92,15 +100,42 @@ _FUTURE_TIME_RE = re.compile(
     r"november|december)|later (this|next|in the) (year|month|week|quarter|"
     r"spring|summer|fall|autumn|winter)|later this|in the coming|"
     r"early next|starting next|by the end of next|soon)\b", re.I)
+# The month, not the modal: "In May it released a revised target" made
+# baseline 4 call a past release a plan and delete a true sentence. Decided
+# by context, never by case: a headline's "May Be Available" is the modal,
+# and so is "This may be available". The month is RENAMED (to June), not
+# removed, so "Next May" stays a future time.
+_MONTH_MAY_RES = (
+    re.compile(r"(\b(?:in|on|by|since|until|till|through|from|during|before|"
+               r"after|early|late|mid|last|next|of)[\s-]+)may\b", re.I),
+    re.compile(r"\bmay(\s+\d{1,2}\b)", re.I),
+    re.compile(r"\bmay(,?\s+(?:19|20)\d\d\b)", re.I),
+)
+
+
+def _month_may_as_june(text: str) -> str:
+    text = _MONTH_MAY_RES[0].sub(lambda m: m.group(1) + "June", text)
+    for pattern in _MONTH_MAY_RES[1:]:
+        text = pattern.sub(lambda m: "June" + m.group(1), text)
+    return text
 _SOON_AFTER_RE = re.compile(r"\bsoon\s+(after|afterwards?|thereafter)\b", re.I)
 # Future cues anywhere in the text: the claim or source talks about later.
+# Not a partnership that carries on: "OpenAI and AWS will continue working
+# together" places no release in the future, and reading it as one made
+# baseline 4 refuse "GPT-5.6 model family now available in Kiro". Only that
+# shape: "will remain unavailable until March", "will still ship in March"
+# and "will continue to roll out" ARE the future.
+_ONGOING = (r"(?!\s+(?:continue|keep)\s+(?:to\s+)?(?:work(?:ing)?|"
+            r"collaborat\w*|partner\w*)\b"
+            r"(?![^.;!?]*\b(?:ship|releas|launch|roll(?:s|ing|ed)?\s+out|"
+            r"deliver|bring|make\s+\w+\s+available)\w*))")
 _FUTURE_RE = re.compile(
-    r"\b(will|won't|going to|plans? to|planning to|set to|expected to|"
+    r"\b(will" + _ONGOING + r"|won't|going to|plans? to|planning to|set to|expected to|"
     r"slated|scheduled (to|for)|due (to|in|out|later|next)|arriving|arrives|"
     r"arrive|coming (soon|later|next|in|to|this)|upcoming|forthcoming|"
     r"on track to|aims? to|later this (year|month|week|quarter|spring|summer|"
     r"fall|autumn|winter)|next (week|month|year|quarter|spring|summer|fall|"
-    r"autumn|winter)|in the coming)\b|\w'll\b", re.I)
+    r"autumn|winter)|in the coming)\b|\w'll\b" + _ONGOING, re.I)
 
 # A present-tense release verb with a date ("launches in December", "ships
 # this fall") is AMBIGUOUS: headline English for a scheduled release, or a
@@ -164,13 +199,15 @@ def _statuses(text: str) -> tuple[set[str], list[str]]:
                     continue
                 if status in REALISED:
                     before = _window_before(text, m.start())
+                    clause = _month_may_as_june(re.split(r"[.!?;]\s", text[:m.start()])[-1])
+                    timed = " ".join(clause.split()[-4:])
                     after = _window_after(text, m.end())
                     if _NEGATION_RE.search(before):
                         continue
                     # The time may come first: "Next month, we release the beta."
                     # "Soon after it launched" is the past, not a schedule.
-                    if _FUTURE_MODAL_RE.search(before) or _FUTURE_TIME_RE.search(after) \
-                            or _FUTURE_TIME_RE.search(_SOON_AFTER_RE.sub("", before)):
+                    if _FUTURE_MODAL_RE.search(timed) or _FUTURE_TIME_RE.search(after) \
+                            or _FUTURE_TIME_RE.search(_SOON_AFTER_RE.sub("", timed)):
                         found.add("announced")
                         cues.append(f"{before} {m.group(0)} {after}".strip())
                         continue

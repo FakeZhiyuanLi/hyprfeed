@@ -63,7 +63,7 @@ def _neighbours(spans: dict[int, Span], ids: list[int], window: int = 1) -> list
 
 
 def _comparable_numbers(text: str) -> list[numbers.Number]:
-    return [n for n in numbers.numbers_in(text) if n.kind in ("figure", "count")]
+    return [n for n in numbers.numbers_in(text) if n.kind in numbers.SOURCE_FIGURE_KINDS]
 
 
 def _figure_problems(fact: Fact, cited: list[Span], spans: dict[int, Span]) -> list[str]:

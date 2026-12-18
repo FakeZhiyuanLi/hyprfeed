@@ -194,3 +194,63 @@ def test_deleted_sentences_are_ignored():
 def test_defect_is_serialisable():
     d = Defect("x", True, "y", 3)
     assert d.to_dict() == {"check": "x", "blocking": True, "detail": "y", "idx": 3}
+
+
+@pytest.mark.parametrize("text", [
+    "Per the fact sheet, OpenAI has been in upheaval.",
+    "According to the fact sheet, the chip shipped.",
+    "Banksy made the mural, as stated in the article text provided.",
+    "Based on the source spans, revenue rose.",
+    "As noted in the article, the chip shipped.",
+])
+def test_the_writers_input_vocabulary_is_an_echo(text):
+    """Baseline 3 and 4 both missed "Per the fact sheet" and "as stated in the
+    article text provided": the writer's input is not a source a listener
+    can see."""
+    assert "the_notes" in checks(text)
+
+
+def test_a_fact_sheet_the_source_itself_names_is_not_an_echo():
+    src = "The White House fact sheet says tariffs on steel will rise to 50%."
+    assert not [d for d in sentence_problems("Per the fact sheet, steel tariffs rise to 50%.",
+                                             source_text=src) if d.blocking]
+
+
+@pytest.mark.parametrize("text, source", [
+    ("As described in the source code, the bug let users read memory.", ""),
+    ("As stated in the text of the bill, fines reach $10,000.", ""),
+    ("Grok's filter inspects the input text provided by users.", ""),
+    ("The licence covers article text supplied by AP and Reuters.", ""),
+    ("According to the factsheet, 40 countries signed.", "The EU factsheet lists 40 signatories."),
+    ("According to these fact sheets, 40 countries signed.",
+     "The agency published a fact sheet for each country."),
+])
+def test_ordinary_copy_about_sources_and_texts_is_not_an_echo(text, source):
+    """Review: the first prompt-echo patterns vetoed "as described in the
+    source code" and "input text provided by users"."""
+    assert not [d for d in sentence_problems(text, source_text=source or "nothing")
+                if d.blocking], sentence_problems(text, source_text=source or "nothing")
+
+
+@pytest.mark.parametrize("text, source", [
+    ("As described in the notes to its financial statements, the company set aside $2 billion.",
+     "The company disclosed in the notes to its financial statements that it set aside $2 billion."),
+    ("The fact sheet lists 12 countries.", "The State Department fact sheet lists 12 countries."),
+    ("According to the fact sheet, tariffs rise to 50%.",
+     "A White House fact\u2011sheet said tariffs would rise to 50%."),
+])
+def test_second_review_copy_is_not_an_echo(text, source):
+    assert not [d for d in sentence_problems(text, source_text=source) if d.blocking], \
+        sentence_problems(text, source_text=source)
+
+
+@pytest.mark.parametrize("text, source", [
+    ("According to the fact sheet, tariffs rise to 50%, based on the source spans.",
+     "A White House fact sheet said tariffs would rise to 50%."),
+    ("According to the checked facts, revenue rose 5%.", "nothing"),
+    ("Based on the facts provided, revenue rose 5%.", "nothing"),
+    ("Per the facts, revenue rose 5%.", "nothing"),
+    ("The source article does not give a date.", "nothing"),
+])
+def test_second_review_echoes_are_caught(text, source):
+    assert "the_notes" in {d.check for d in sentence_problems(text, source_text=source) if d.blocking}

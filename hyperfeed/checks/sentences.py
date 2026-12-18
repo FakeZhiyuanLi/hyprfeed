@@ -55,7 +55,7 @@ def _window_ids(cited: set[int], spans: dict[int, Span], window: int) -> set[int
 
 def _numbers_of(spans: list[Span]) -> list[tuple[int, numbers.Number]]:
     return [(s.id, n) for s in spans for n in numbers.numbers_in(s.text)
-            if n.kind in ("figure", "count")]
+            if n.kind in numbers.SOURCE_FIGURE_KINDS]
 
 
 def _where(found_ids: set[int], cited: set[int], window_ids: set[int]) -> str:
