@@ -120,7 +120,7 @@ def clean_checks(monkeypatch):
     state = {"bad": {}, "story": [], "meta": [("draft", r"(?i:\bthis draft\b)"), ("checker", r"(?i:\bthe checker\b)"),
                                 ("schema", r"(?i:\bschema\b)")], "seen": []}
 
-    def check_sentence(sentence, facts, spans):
+    def check_sentence(sentence, facts, spans, offered=None):
         state["seen"].append((sentence.text, sentence.type, list(sentence.fact_ids)))
         if sentence.text in state["bad"]:
             return [Defect(state["bad"][sentence.text], True, "flagged by test")]
@@ -771,3 +771,25 @@ def test_premise_adds_no_anchor_for_a_name_no_cited_fact_carries():
 def test_premise_without_claims_is_the_window_alone():
     assert vf.premise_ids(["f1"], ANCHOR_FACTS, ANCHOR_SPANS, window=1) == [4, 5, 6]
     assert vf.premise_ids(["f9"], ANCHOR_FACTS, ANCHOR_SPANS, claims=["Harvey Tenet."]) == []
+
+
+@pytest.mark.parametrize("text, alone", [
+    ("It ships in March.", True),
+    ("In March, it ships.", True),
+    ("But they did not say when.", True),
+    # Review: these never reach the model, which returns them unchanged.
+    ("Priced at $999, it will ship in March.", True),
+    ("Now in full production, it powers 40% of servers.", True),
+    ("Built on Llama, it scores 80% on the benchmark.", True),
+    ("Two weeks after launch, it has 5 million users.", True),
+    ("Like its rival, it runs on device.", True),
+    ("This week, it ships.", True),
+    # The writer run after the name rule: true openings the old test deleted.
+    ("Harvey introduced Harvey Tenet, its first post-trained open-weight model.", False),
+    ("Meta's smart glasses are selling fast, and that growth is raising concerns.", False),
+    ("This week, Apple shipped iOS 27.", False),
+    ("That same day, OpenAI released GPT-6.", False),
+])
+def test_an_opening_pronoun_is_decided_alone_only_when_it_is_the_subject(text, alone):
+    assert vf.opening_pronoun_alone(text) is alone
+

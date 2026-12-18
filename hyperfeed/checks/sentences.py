@@ -69,7 +69,8 @@ def _where(found_ids: set[int], cited: set[int], window_ids: set[int]) -> str:
 
 
 def _fact_defects(sentence: Sentence, facts: dict[str, Fact],
-                  spans: dict[int, Span], window: int) -> list[Defect]:
+                  spans: dict[int, Span], window: int,
+                  offered: Sequence[str] | None = None) -> list[Defect]:
     out: list[Defect] = []
     text = sentence.text or ""
     if not sentence.fact_ids:
@@ -166,11 +167,23 @@ def _fact_defects(sentence: Sentence, facts: dict[str, Fact],
             # from elsewhere in the article and hung this claim on it, which
             # neither the near-miss test nor the binding can see.
             carried = _mentioned(name.text, fact_names, known)
+            # Say WHICH facts give the name: the repair sees facts, never
+            # spans, so "span [9]" told it nothing it could act on.
+            givers = [] if carried else [
+                fid for fid, f in sorted(facts.items(), key=lambda kv: _fact_order(kv[0]))
+                if f.ok and fid not in sentence.fact_ids
+                and (offered is None or fid in offered)
+                and _mentioned(name.text, _carried([f]), known)]
             out.append(Defect("name_from_elsewhere", not carried,
                               f"{name.text!r} is named only in span "
                               f"{sorted(found)[:3]}, outside the citation"
                               + ("" if carried else
-                                 ", and no cited fact carries it")))
+                                 ", and no cited fact carries it"
+                                 + (f"; {', '.join(givers[:3])} "
+                                    f"{'names' if len(givers) == 1 else 'name'} it: "
+                                    f"cite {'it' if len(givers) == 1 else 'one'}, "
+                                    f"or leave the name out" if givers else
+                                    "; no fact names it: leave it out"))))
             continue
         miss = names_mod.near_miss(name.text, known)
         if miss:
@@ -324,6 +337,12 @@ def _straddling(name: str, spans: dict[int, Span], known: list[str]) -> set[int]
     return set()
 
 
+def _fact_order(fid: str) -> tuple:
+    """f2 before f10."""
+    m = re.match(r"(\D*)(\d+)$", fid)
+    return (m.group(1), int(m.group(2))) if m else (fid, 0)
+
+
 def _mentioned(name: str, text: str, known: list[str]) -> bool:
     if names_mod.mentions(text, name):
         return True
@@ -361,11 +380,13 @@ def _bridge_defects(sentence: Sentence, facts: dict[str, Fact]) -> list[Defect]:
 def check_sentence(sentence: Sentence, facts: dict[str, Fact],
                    spans: dict[int, Span], *,
                    window: int = config.CITATION_WINDOW,
-                   examples: Sequence[str] = ()) -> list[Defect]:
+                   examples: Sequence[str] = (),
+                   offered: Sequence[str] | None = None) -> list[Defect]:
     """Every deterministic defect in `sentence`. `facts` are the story's
     facts by id (already through check_fact); `spans` are the story
     source's spans by id; `examples` are worked examples the writer's prompt
-    showed, which must never come back verbatim."""
+    showed, which must never come back verbatim; `offered` are the fact ids
+    the writer (and so the repair) may cite, when narrower than `facts`."""
     if sentence.deleted:
         return []
     if sentence.type not in SENTENCE_TYPES:
@@ -376,7 +397,7 @@ def check_sentence(sentence: Sentence, facts: dict[str, Fact],
     if any(d.check in ("blank", "punctuation_only") for d in out):
         return out
     if sentence.type == "fact":
-        out.extend(_fact_defects(sentence, facts, spans, window))
+        out.extend(_fact_defects(sentence, facts, spans, window, offered))
     else:
         out.extend(_bridge_defects(sentence, facts))
     return out

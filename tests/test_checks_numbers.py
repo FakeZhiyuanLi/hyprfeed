@@ -179,3 +179,30 @@ def test_the_module_is_pure():
     imported |= {n.module.split(".")[0] for n in ast.walk(tree)
                  if isinstance(n, ast.ImportFrom) and n.module}
     assert imported <= {"__future__", "re", "dataclasses", "decimal"}, imported
+
+
+def test_joined_percentage_points_and_seconds():
+    """The agentic-search writer said "47.3 points" and "255 seconds" for a
+    source's "+47.3pp" and "255s", and both sentences were deleted because
+    the source figures were never parsed."""
+    assert [(n.value, n.unit) for n in figures_in("lifts accuracy by +47.3pp for MM 3.5")] == [(47.3, "pp")]
+    assert [(n.value, n.unit) for n in figures_in("p90 drops 255s → 154s")] == [
+        (255, "second"), (154, "second")]
+    assert licensed_by("47.3 points", "+47.3pp")
+    assert licensed_by("255 seconds", "p90 latency 255s")
+    # Decades and identifiers are not seconds.
+    for text in ("music of the 1990s", "in the 80s", "the B200s", "it's 5s's turn",
+                 "the iPhone 5s sold out", "Apple iPhone 6s owners"):
+        assert all(n.unit != "second" for n in figures_in(text)), text
+    # A percentage-point claim still needs a source unit.
+    assert not licensed_by("47.3pp", "47.3")
+    # Review: a plural model number is not seconds, in either direction.
+    for text in ("Air India will retire its 747s next year.", "the older Model 3s",
+                 "the 2s and 3s", "binary 1s and 0s"):
+        assert all(n.unit != "second" for n in figures_in(text)), text
+    assert not licensed_by("747 planes", "Air India will retire its 747s next year.")
+    # Review: an apostrophe after any OTHER unit still reads the figure.
+    assert [(n.value, n.unit) for n in figures_in("the 16GB’s price")] == [(16, "GB")]
+    assert [(n.value, n.unit) for n in figures_in("the 8GB's price")] == [(8, "GB")]
+    assert [(n.value, n.unit) for n in figures_in("a ‘10x’ leap")] == [(10, "x")]
+

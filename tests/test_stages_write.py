@@ -187,3 +187,12 @@ def test_live_write_schema_is_accepted():
     v = wr.write_variant("live1", "full", facts, title="Library to lend tools")
     print(v.dropped, v.detail, v.headline, [(s.type, s.fact_ids, s.text) for s in v.sentences])
     assert not v.dropped and v.sentences
+
+
+def test_the_writer_is_told_to_cite_the_fact_that_gives_a_name():
+    """Baseline 3: most name deletions were a name borrowed from an uncited fact."""
+    low = " ".join(wr.SYSTEM_PROMPT.split()).lower()
+    assert "every name in a fact sentence or bullet appears in a fact it cites" in low
+    assert "cite that fact as well" in low
+    assert "never spell out an acronym" in low
+

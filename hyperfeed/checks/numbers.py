@@ -105,7 +105,7 @@ _UNIT_WORDS = {
     "kilowatts": "kW", "megawatts": "MW", "gigawatts": "GW",
     "hz": "Hz", "mhz": "MHz", "ghz": "GHz", "nm": "nm", "fps": "fps",
     "ms": "ms", "milliseconds": "ms", "millisecond": "ms",
-    "seconds": "second", "second": "second", "secs": "second",
+    "seconds": "second", "second": "second", "secs": "second", "s": "second",
     "minutes": "minute", "minute": "minute", "mins": "minute",
     "hours": "hour", "hour": "hour", "hrs": "hour",
     "days": "day", "day": "day", "weeks": "week", "week": "week",
@@ -114,8 +114,19 @@ _UNIT_WORDS = {
     "parameters": "param", "parameter": "param", "params": "param",
     "x": "x", "×": "x",
 }
+# "+47.3pp" too: a source writes it joined, and a spoken sentence says "47.3
+# points" (the writer rightly does not read "pp" aloud), so an unparsed source
+# figure deleted a true sentence.
 _JOINED_UNIT_RE = re.compile(
-    r"(KB|MB|GB|TB|PB|kW|KW|MW|GW|W|GHz|MHz|Hz|nm|ms|fps|x|×)(?![A-Za-z0-9])")
+    r"(KB|MB|GB|TB|PB|kW|KW|MW|GW|W|GHz|MHz|Hz|nm|ms|fps|pp|x|×)(?![A-Za-z0-9])")
+# A joined "s" is seconds ("p90 drops 255s") only beside a word about time:
+# otherwise it is a plural ("the 747s", "Model 3s", "1s and 0s"), and reading
+# it as seconds both licensed a wrong count and deleted a true sentence.
+_JOINED_S_RE = re.compile(r"s(?![A-Za-z0-9'’])")
+_TIME_CONTEXT_RE = re.compile(
+    r"\b(?:latenc\w*|p50|p90|p95|p99|took|takes|taking|runtime|run time|duration|"
+    r"timeout|wall[- ]clock|seconds?|response times?|load times?|ttft|time to first)\b",
+    re.I)
 _SPACED_UNIT_RE = re.compile(
     r"[\s-]{1,2}(percentage points?|per cent|percent|pp|dollars?|usd|euros?|eur|"
     r"gbp|yen|kilobytes|megabytes|gigabytes|terabytes|petabytes|kb|mb|gb|tb|pb|"
@@ -285,6 +296,13 @@ def _digit_numbers(text: str) -> list[_Raw]:
                            and text[pos:pos + 2].lower() == "ms"):
             mult = _SUFFIXES[suffix.group(1)]
             pos = suffix.end()
+        elif not unit_m and _JOINED_S_RE.match(text, pos) and not cur \
+                and not num.endswith("0") \
+                and not re.search(r"[A-Z][\w-]*\s+$", text[max(0, start - 40):start]) \
+                and _TIME_CONTEXT_RE.search(text[max(0, start - 60):end + 40]):
+            # Never a decade ("the 1990s"), a currency plural ("$20s") or a
+            # product ("iPhone 5s"), and only beside a word about time.
+            unit, pos = "second", end + 1
         elif unit_m:
             unit = unit or _UNIT_WORDS.get(unit_m.group(1).lower(), unit_m.group(1))
             if unit_m.group(1) in ("x", "×"):
@@ -647,6 +665,12 @@ if __name__ == "__main__":
     assert vals("It raised $5B.") == [(5e9, "USD")]
     assert vals("It raised $5 billion.") == [(5e9, "USD")]
     assert vals("It scored 38.3% on the set.") == [(38.3, "%")]
+    assert vals("lifts accuracy by +47.3pp") == [(47.3, "pp")]
+    assert vals("p90 drops 255s → 154s") == [(255, "second"), (154, "second")]
+    assert vals("music of the 1990s and the 80s") == []
+    assert vals("Air India will retire its 747s next year.") == []
+    assert vals("the 16GB’s price") == [(16, "GB")]
+    assert licensed_by("47.3 points", "+47.3pp") and licensed_by("255 seconds", "p90 latency 255s")
     assert vals("two hundred forty-three hours") == [(243, "hour")]
     assert vals("In 2026, sales rose 5k.") == [(5000, "")], vals("In 2026, sales rose 5k.")
     assert years_in("In 2026, sales rose.")[0].value == 2026

@@ -82,6 +82,45 @@ _PRONOUNS = (r"(?:it|it's|its|this|that|that's|these|those|they|they're|their|"
 # subject comes after it.
 _FRONTED = r"(?:[^,;:.!?]{1,80},\s*)?"
 _PRONOUN_SUBJECT_RE = re.compile(rf"^\W*{_FRONTED}{_OPENERS}{_PRONOUNS}\b", re.IGNORECASE)
+# The same with a fronted phrase that READS as one ("In March, it ships."):
+# it opens on a preposition, a time word or a subordinator. The broad form
+# above also takes "Harvey introduced Harvey Tenet," as fronted and "its" as
+# the subject, which is harmless where it only routes a sentence to the
+# model, and deleted three true opening sentences where it decided alone.
+_FRONTED_STRICT = (r"(?:(?:in|on|at|after|before|during|since|until|by|for|with|without|"
+                   r"despite|according to|earlier|later|last|this|next|when|while|"
+                   r"although|though|because|as|if|once|unlike|under|over|following|"
+                   r"amid|among|today|yesterday|separately|overall|so far|in short)\b"
+                   r"[^,;:.!?]{0,80},\s*)?")
+_OPENING_PRONOUN_RE = re.compile(rf"^\W*{_FRONTED_STRICT}{_OPENERS}{_PRONOUNS}\b",
+                                 re.IGNORECASE)
+_AUXILIARIES = frozenset("is are was were has have had will would can could may might must "
+                         "should does did says said".split())
+
+
+def opening_pronoun_alone(text: str) -> bool:
+    """Is an OPENING sentence's subject a pronoun, decided without the model?
+
+    Yes for "It ships.", "In March, it ships.", "Priced at $999, it ships."
+    (review: those must never reach the model, which returns an unresolved
+    opener unchanged and lets it ship). No when what comes before the comma is
+    a clause of its own, so the pronoun belongs to an appositive or a second
+    clause ("Harvey introduced Harvey Tenet, its first...", "Meta's glasses
+    are selling, and that growth..."), or when a demonstrative is a
+    determiner ("This week, Apple shipped..."). Those go to the model."""
+    t = text.replace("\u2019", "'")
+    if not has_pronoun_subject(t):
+        return False
+    m = _OPENING_PRONOUN_RE.match(t)
+    if m:
+        word = m.group(0).split()[-1].lower() if m.group(0).split() else ""
+        return not (word in ("this", "that", "these", "those")
+                    and re.match(r"\s+(?:[\w'-]+\s+){0,2}[\w'-]+,", t[m.end():]))
+    before = t.split(",", 1)[0].split()
+    clause = any(w.lower().strip(".'") in _AUXILIARIES for w in before[1:]) or any(
+        before[i].lower().endswith("ed") and before[i - 1][:1].isupper()
+        for i in range(1, len(before)))
+    return not clause
 
 
 def has_pronoun_subject(text: str) -> bool:
@@ -147,9 +186,11 @@ class GraniteBudget:
 # tests patch these three hooks.
 
 
-def _check_sentence(sentence: Sentence, facts: dict[str, Fact], spans: dict[int, Span]) -> list:
+def _check_sentence(sentence: Sentence, facts: dict[str, Fact], spans: dict[int, Span],
+                    offered: list[str] | None = None) -> list:
     from hyperfeed.checks import sentences as sentence_checks
-    return sentence_checks.check_sentence(sentence, facts, spans, window=config.CITATION_WINDOW)
+    return sentence_checks.check_sentence(sentence, facts, spans, window=config.CITATION_WINDOW,
+                                          offered=offered)
 
 
 def _anchor_span_ids(claims, fact_ids, facts: dict[str, Fact], spans: dict[int, Span],
@@ -305,7 +346,7 @@ def _decontextualise(units: list[_Unit], call: Callable) -> None:
         if u.part == "headline":
             continue
         pronoun = has_pronoun_subject(u.sentence.text)
-        if pronoun and prev[u.part] is None:
+        if pronoun and prev[u.part] is None and opening_pronoun_alone(u.sentence.text):
             u.sentence.verdicts["decontext"] = None
             u.defects.append({"check": "opening_pronoun", "blocking": True,
                               "detail": "the opening sentence has a pronoun subject "
@@ -347,7 +388,8 @@ def _decontextualise(units: list[_Unit], call: Callable) -> None:
 def _check_round(units: list[_Unit], facts: dict[str, Fact], spans: dict[int, Span], *,
                  call: Callable, factcg: Callable, granite: Callable,
                  budget: GraniteBudget, round_no: int,
-                 granite_memo: dict | None = None) -> list[dict]:
+                 granite_memo: dict | None = None,
+                 offered: list[str] | None = None) -> list[dict]:
     """Run steps 1-4 on every unit. Fills each sentence's verdicts and
     returns the story-level blocking defects that name no sentence.
 
@@ -358,7 +400,7 @@ def _check_round(units: list[_Unit], facts: dict[str, Fact], spans: dict[int, Sp
         granite_memo = {}
     for u in units:
         u.defects = []
-        det = [defect_dict(d) for d in _check_sentence(u.sentence, facts, spans)]
+        det = [defect_dict(d) for d in _check_sentence(u.sentence, facts, spans, offered)]
         u.sentence.verdicts = {"round": round_no, "deterministic": det}
         u.defects += [d for d in det if d["blocking"]]
 
@@ -474,6 +516,9 @@ Rules:
   says nothing those facts do not say. Names and figures exactly as the facts
   write them, and each fact's status kept: nothing announced, proposed,
   reported or rumored is said to have shipped or be available.
+- Every name in a fact sentence or bullet appears in a fact it cites. When a
+  problem says another fact gives a name, cite that fact as well; when no
+  fact gives it, leave the name out.
 - Sentences of type context or transition carry no figures and no names, and
   assert nothing about what happened.
 - The opening sentence names its subject. No first person plural, no
@@ -624,7 +669,7 @@ def verify_variant(variant: Variant, facts: dict[str, Fact], spans: dict[int, Sp
         return variant
     current = copy.deepcopy(variant)
     kw = dict(call=call, factcg=factcg, granite=granite, budget=granite_budget,
-              granite_memo={})
+              granite_memo={}, offered=list(variant.fact_ids))
 
     units = _units(current)
     story_level = _check_round(units, facts, spans, round_no=1, **kw)

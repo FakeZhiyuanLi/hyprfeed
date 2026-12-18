@@ -469,3 +469,24 @@ def test_figure_binding_still_catches_a_brand_that_starts_with_a_place():
     fact = check_fact(Fact("x", "China Mobile's profit rose 12 percent.", "figure", [1],
                            names=["China Mobile"]), spans)
     assert not fact.ok, fact.checks
+
+
+def test_a_borrowed_name_says_which_fact_gives_it():
+    """The repair sees facts, never spans: the problem must name the fact to
+    cite, or the repair cannot do anything but delete."""
+    d = [x for x in check_sentence(
+        s("Ada Park said the update speeds up local inference by 30% on M5 Macs.", ["f2"]),
+        FACTS, SPANS, window=0) if x.check == "name_from_elsewhere"]
+    assert d and d[0].blocking, d
+    assert "f3 names it: cite it, or leave the name out" in d[0].detail, d[0].detail
+    d = [x for x in check_sentence(
+        s("Nvidia said the update speeds up local inference by 30% on M5 Macs.", ["f2"]),
+        FACTS, SPANS, window=0) if x.check == "name_from_elsewhere"]
+    assert d and "f7 names it" in d[0].detail, d
+    # Review: never point the repair at a fact it may not cite (an update
+    # variant is offered only the new facts).
+    d = [x for x in check_sentence(
+        s("Ada Park said the update speeds up local inference by 30% on M5 Macs.", ["f2"]),
+        FACTS, SPANS, window=0, offered=["f1", "f2"]) if x.check == "name_from_elsewhere"]
+    assert d and "f3" not in d[0].detail and "leave it out" in d[0].detail, d[0].detail
+

@@ -324,6 +324,47 @@ that names the article's subject (Harvey, Meta) is deleted by `entailment` too,
 because the FactCG premise holds only the cited spans. Relaxing the name check
 alone saves nothing there.
 
+### The writer names things as its cited facts do (2026-12-18)
+
+On baselines 1–3, 14 of the 18 name blocks on shipped sentences had one cause.
+The writer took a name from a fact the sentence did not cite, as in "Harvey
+notes that…" citing a fact that never says Harvey. The other 4 were names the
+extractor resolved ("OpenAI" in OpenAI's own report, "California Supreme
+Court").
+
+The fix was in three places:
+- **The writer and repair prompts.** Every name in a fact sentence must appear
+  in a fact it cites. A name that only another fact gives means citing that
+  fact too. An acronym is never spelled out, and a title or place is never
+  added. The opening sentence cites a fact that names its subject.
+- **The checker's message.** A blocking `name_from_elsewhere` now says which
+  citable facts give the name ("f3 names it: cite it, or leave the name out").
+  The repair sees facts, never spans, so "span [9]" gave it nothing to act on.
+- **Two check bugs this run exposed.** First, figures: "+47.3pp" is now
+  parsed, and a joined "255s" counts as seconds, but only beside a time word
+  ("p90", "latency"). A plural model number such as "747s" or "Model 3s" is
+  not seconds. Second, opening pronouns: an opening is deleted without a model
+  call only when the pronoun is the subject after an adverbial phrase ("In
+  March, it…", "Priced at $999, it…"). An opening whose text before the comma
+  is a clause ("Harvey introduced Harvey Tenet, its first…") goes to the
+  model.
+
+Run `20261217T233033Z` covered the 12 packets that had name blocks, with 2
+samples each and mutations off:
+
+| Name-check deletions per story | |
+|---|---|
+| Baseline 1 | 0.75 |
+| Baseline 2 | 0.42 |
+| Baseline 3 | 0.58 |
+| This run | 0.12 |
+
+The 3 that remain are the extractor-resolved names. Total deletions were
+flat, at 3.7% of sentences against 3.4–4.0%, because the two check bugs above
+deleted 5 true sentences in this run. Both bugs are fixed since. A replay over
+all four runs shows those 5 cleared, no new blocks, and no mutation catch
+lost.
+
 ## Tests
 
 ```sh

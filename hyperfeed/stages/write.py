@@ -14,6 +14,12 @@ What the prompt deliberately does NOT contain, each a v1 failure:
 - the spoken text as ONE string. Free models capped a one-string span at 256
   characters and closed the JSON cleanly; an ARRAY of sentences is the shape.
 
+- a sentence naming what only an UNCITED fact names. Baseline 3 lost most
+  of its true sentences to the name checks that way ("Harvey notes that..."
+  citing a fact that never says Harvey): the checks read the cited fact's
+  source sentences, so a borrowed name is a name from elsewhere. The rule is
+  to cite the fact that gives the name, not to drop the name.
+
 Bad output (schema violation, invalid JSON, truncation) earns ONE redraft that
 names the fault; then the variant is dropped as "undraftable". Transport
 faults are not bad writing and propagate to the caller unchanged.
@@ -42,13 +48,17 @@ Rules for the spoken sentences:
   sentence.
 - Every sentence of type fact cites, in fact_ids, every fact it rests on, and
   says nothing those facts do not say. Take every name and figure from the
-  facts exactly as written there.
+  facts exactly as written there: never spell out an acronym, add or change
+  a title, or add a place the fact does not give.
+- Every name in a fact sentence or bullet appears in a fact it cites. When
+  the sentence needs a name that only another fact gives, cite that fact as
+  well. When no fact gives it, leave the name out.
 - Keep each fact's status: never say something shipped, is out or is
   available when its fact says it was only announced, proposed, reported or
   rumored.
 - Sentences of type context or transition carry no figures and no names, and
   assert nothing about what happened.
-- The opening sentence names its subject.
+- The opening sentence names its subject, and cites a fact that names it.
 - No first person plural. Do not address the listener about the show, and do
   not sign off, thank, or tease what comes next.
 - Do not repeat a sentence, and do not open two sentences the same way.
