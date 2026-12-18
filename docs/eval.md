@@ -422,6 +422,53 @@ headline usually restates the opening fact, which no bullet may cite. Five of
 the run's 7 headline deletions were `figure_outside_citation` for that
 reason, for example the "£150 household fee" headline.
 
+### Headlines are checked against the opening sentence too (2026-12-18)
+
+A headline was checked as a fact sentence that cites its bullets' facts. It
+usually restates the story's opening sentence instead, and the bullets often
+don't cite that sentence's facts. Across five runs this rule blocked 60
+distinct headlines. Blind labels found 53 of them true, in
+`labels/headlines-blocked.jsonl`.
+
+The verifier now also checks the headline as citing the facts of the opening
+spoken fact sentence, running the deterministic checks, FactCG and Granite in
+the same round. A headline passes if either citation passes in full. The
+opening citation may only rescue a headline whose bullets' citation failed on
+where its support sits (`entailment`, `figure_outside_citation`,
+`name_from_elsewhere`). A content veto under the bullets' citation, such as a
+status conflict or a near-miss name, stands. Granite is spent on the second
+citation only when the first still fails.
+
+Offline replay over 235 headlines, with planted errors (figure, unit, name,
+entity, status, invented detail) applied to each headline:
+
+| Citation rule | Headlines blocked | True blocked | False blocked (of 7) | Planted caught (of 513) |
+|---|---|---|---|---|
+| Bullets only (before) | 63 | 56 | 7 | 489 |
+| Bullets + opening, as one premise | 26 | 22 | 4 | 480 |
+| Every cited fact | 13 | 12 | 1 | 434 |
+| Bullets **or** opening (chosen) | 40 | 33 | 7 | 487 |
+
+Merging the facts into one premise let three of the seven false headlines
+through. FactCG grows lenient as its premise grows, and planted status flips
+were the first to slip. Checking each citation separately keeps each premise
+narrow. The two planted errors the chosen rule loses both score 0.76 and 0.84
+under the opening citation, which is above Granite's borderline band.
+
+A review of the first version found two regressions, both fixed and tested:
+- The opening citation cleared a deterministic `status_conflict` that the
+  bullets' citation had caught. That let a false "has shipped" headline
+  through, because the opening fact's premise lacked the "will ship" sentence.
+- The second citation spent Granite budget even when the first had already
+  passed the headline.
+
+Run `20261218T052417Z` covered the 18 packets whose headlines were blocked in
+at least two runs (1 sample, mutations off, started before the two review
+fixes). Headline deletions fell from 5–11 per run on those packets to 1. Ten
+headlines passed on the opening citation; blind labels found all ten true.
+The one deletion ("Major financiers are working with Nvidia on a $500 billion
+plan…") is true as well.
+
 ## Tests
 
 ```sh

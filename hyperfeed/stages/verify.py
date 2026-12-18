@@ -4,7 +4,13 @@ Steps, per round (verify_variant runs at most two rounds):
 
   1. Deterministic. checks.sentences.check_sentence on the headline (as a
      fact sentence citing every bullet's facts), each bullet and each spoken
-     sentence; checks.prose.story_problems on the spoken story.
+     sentence; checks.prose.story_problems on the spoken story. A headline
+     usually restates the OPENING sentence, whose facts the bullets may not
+     cite, so it is also checked (steps 1 to 4) as citing the opening
+     sentence's facts, and it passes when either citation passes in full.
+     Each check keeps its narrow premise: citing both at once let three of
+     seven false headlines through, because FactCG grows lenient as the
+     premise grows.
   2. Decontextualise. One batched model call rewrites each sentence with a
      pronoun or demonstrative subject into a standalone statement, using the
      sentence before it, and classifies it as claim or judgment. The rewrite
@@ -242,6 +248,7 @@ class _Unit:
     sentence: Sentence
     defects: list[dict] = field(default_factory=list)  # blocking only
     uncited_claim: bool = False  # a context/transition sentence that asserts
+    alt_fact_ids: list[str] | None = None  # headline: the opening sentence's facts
 
     @property
     def label(self) -> str:
@@ -438,7 +445,11 @@ def _check_round(units: list[_Unit], facts: dict[str, Fact], spans: dict[int, Sp
     claim) pair must not spend the nightly budget twice."""
     if granite_memo is None:
         granite_memo = {}
-    for u in units:
+    alts = {id(u): _Unit("headline", Sentence(0, u.sentence.text, "fact", list(u.alt_fact_ids)))
+            for u in units if u.part == "headline" and u.alt_fact_ids}
+    primary_of = {id(a): u for u in units for a in [alts.get(id(u))] if a is not None}
+    every = units + list(alts.values())
+    for u in every:
         u.defects = []
         det = [defect_dict(d) for d in _check_sentence(u.sentence, facts, spans, offered)]
         u.sentence.verdicts = {"round": round_no, "deterministic": det}
@@ -467,7 +478,7 @@ def _check_round(units: list[_Unit], facts: dict[str, Fact], spans: dict[int, Sp
 
     _decontextualise(units, call)
 
-    claimable = [u for u in units if u.sentence.type == "fact"]
+    claimable = [u for u in every if u.sentence.type == "fact"]
     pairs: list[tuple[str, str]] = []
     scored: list[tuple[_Unit, str, list[int]]] = []
     for u in claimable:
@@ -548,6 +559,12 @@ def _check_round(units: list[_Unit], facts: dict[str, Fact], spans: dict[int, Sp
         v["granite"] = None
         verdict = SUPPORTED if factcg_ok else UNSUPPORTED
         wants_granite = (not factcg_ok or borderline) and not u.defects
+        primary = primary_of.get(id(u))
+        if primary is not None and not _rescuable(primary):
+            # The headline's other citation already settled it (passed, or
+            # failed on a content veto): this one cannot change the verdict,
+            # so it must not spend tonight's Granite budget.
+            wants_granite = False
         if wants_granite:
             key = (text, claim)
             if key in granite_memo:
@@ -572,6 +589,20 @@ def _check_round(units: list[_Unit], facts: dict[str, Fact], spans: dict[int, Sp
             if isinstance(v["granite"], dict):
                 detail += ", Granite agrees"
             u.defects.append({"check": "entailment", "blocking": True, "detail": detail + ")"})
+
+    for u in units:
+        alt = alts.get(id(u))
+        if alt is None:
+            continue
+        mine = {"fact_ids": list(u.sentence.fact_ids), "blocking": list(u.defects)}
+        theirs = {"fact_ids": list(alt.sentence.fact_ids), "blocking": list(alt.defects)}
+        if _rescuable(u) and not alt.defects:
+            # Supported as a restatement of the opening sentence.
+            u.sentence.verdicts = dict(alt.sentence.verdicts, cited_as="opening sentence",
+                                       bullets_citation=mine)
+            u.defects = []
+        else:
+            u.sentence.verdicts["opening_citation"] = theirs
 
     for u in units:
         v = u.sentence.verdicts
@@ -725,8 +756,33 @@ def _repair(variant: Variant, facts: dict[str, Fact], spans: dict[int, Span],
 # ------------------------------------------------------------------ entry
 
 
+# What a headline's opening-sentence citation may answer: defects about WHERE
+# the support sits. A content veto under the bullets' citation (a status
+# conflict, a near-miss name, a figure bound to another name) stands: the
+# review of this path passed a false "has shipped" headline because the
+# opening fact's premise left out the "will ship in March" sentence.
+RESCUABLE_HEADLINE_CHECKS = frozenset({"entailment", "figure_outside_citation",
+                                       "name_from_elsewhere"})
+
+
+def _rescuable(u: _Unit) -> bool:
+    """Did this headline citation fail, and only on where its support sits?"""
+    return bool(u.defects) and all(d["check"] in RESCUABLE_HEADLINE_CHECKS for d in u.defects)
+
+
+def opening_fact_ids(variant: Variant) -> list[str]:
+    """The facts the first spoken fact sentence cites: what a headline
+    restates."""
+    first = next((s for s in variant.sentences
+                  if s.type == "fact" and s.fact_ids and not s.deleted), None)
+    return list(first.fact_ids) if first else []
+
+
 def _units(variant: Variant) -> list[_Unit]:
-    units = [_Unit("headline", headline_sentence(variant))]
+    head = headline_sentence(variant)
+    alt = opening_fact_ids(variant)
+    units = [_Unit("headline", head,
+                   alt_fact_ids=alt if alt and set(alt) != set(head.fact_ids) else None)]
     units += [_Unit("bullet", b) for b in variant.bullets]
     units += [_Unit("sentence", s) for s in variant.sentences]
     return units

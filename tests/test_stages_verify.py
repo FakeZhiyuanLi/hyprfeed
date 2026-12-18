@@ -96,6 +96,20 @@ class FactCG:
         return [self.scores.get(claim, self.default) for _, claim in pairs]
 
 
+class ScoreByPremise(FactCG):
+    """Scores by (marker, claim): the first marker found in the premise wins;
+    the marker None matches any premise."""
+
+    def __call__(self, pairs):
+        self.pairs += list(pairs)
+        out = []
+        for premise, claim in pairs:
+            hit = [sc for (marker, c), sc in self.scores.items()
+                   if c == claim and (marker is None or marker in premise)]
+            out.append(hit[0] if hit else self.default)
+        return out
+
+
 class Granite:
     def __init__(self, verdicts=None, default=True):
         self.verdicts = verdicts or {}
@@ -875,4 +889,76 @@ def test_a_status_error_filed_as_context_needs_the_source_to_support_it():
     model = Model(decontext={claim: (claim, "claim")}, repair=[gateway.BadJSON("x", "{")])
     out, *_ = run(v, model=model, factcg=FactCG({claim: 0.3}))
     assert out.sentences[2].deleted and out.sentences[2].delete_reason == "context_claim"
+
+
+def test_a_headline_restating_the_opening_sentence_passes_on_its_facts():
+    """A headline is checked against its bullets' facts, but it usually
+    restates the opening sentence, which no bullet may cite: 53 of 60 headlines
+    blocked across five runs were true. It now also passes on the opening
+    sentence's facts alone (each premise kept narrow)."""
+    v = variant(headline="Harbor Robotics will ship its Tern 3 arm in March",
+                bullets=[("The arm costs $4,200.", ["f2"])],
+                sentences=[("Harbor Robotics will ship its Tern 3 arm in March.", "fact", ["f1"]),
+                           ("The arm costs $4,200.", "fact", ["f2"])])
+    head = "Harbor Robotics will ship its Tern 3 arm in March"
+    # The bullets' premise (span 2 +/- 1) holds span 3; the opening's (span 1 +/- 1) does not.
+    factcg = ScoreByPremise({("Rivals sell", head): 0.1, (None, head): 0.9})
+    out, model, factcg, *_ = run(v, factcg=factcg, granite=Granite(default=False))
+    h = json.loads(out.detail)["headline"]
+    assert out.headline == head and h["final"] == "pass", h
+    assert h["cited_as"] == "opening sentence" and h["bullets_citation"]["fact_ids"] == ["f2"]
+
+
+def test_a_headline_neither_citation_supports_is_deleted():
+    v = variant(headline="Harbor Robotics has shipped the Tern 3 arm",
+                bullets=[("The arm costs $4,200.", ["f2"])],
+                sentences=[("Harbor Robotics will ship its Tern 3 arm in March.", "fact", ["f1"]),
+                           ("The arm costs $4,200.", "fact", ["f2"])])
+    head = "Harbor Robotics has shipped the Tern 3 arm"
+    model = Model(repair=[gateway.BadJSON("x", "{")])
+    factcg = ScoreByPremise({("Rivals sell", head): 0.1, (None, head): 0.2})
+    out, *_ = run(v, model=model, factcg=factcg, granite=Granite(default=False))
+    d = json.loads(out.detail)
+    assert out.headline == "" and "headline_deleted" in d
+    assert d["headline"]["opening_citation"]["fact_ids"] == ["f1"]
+
+
+def test_a_content_veto_on_the_bullets_citation_is_not_rescued(real_checks):
+    """Review: the opening fact's premise left out "will ship in March", so a
+    false "has shipped" headline passed on it although the bullets' citation
+    caught the status conflict deterministically."""
+    spans = {1: Span(1, "Harbor Robotics finished testing its Tern 3 arm this week."),
+             2: Span(2, "Engineers ran it for 500 hours."),
+             3: Span(3, "The team is based in Oslo."),
+             4: Span(4, "Harbor Robotics will ship the Tern 3 arm in March."),
+             5: Span(5, "It has 80 employees.")}
+    from hyperfeed.checks.facts import check_fact
+    facts = {"f1": check_fact(Fact("f1", "Harbor Robotics finished testing its Tern 3 arm this week.",
+                                   "event", [1]), spans),
+             "f2": check_fact(Fact("f2", "Harbor Robotics will ship the Tern 3 arm in March.",
+                                   "event", [4], status="announced"), spans)}
+    head = "Harbor Robotics has shipped the Tern 3 arm"
+    v = Variant("s1", "full", ["f1", "f2"], head,
+                [Sentence(0, "Harbor Robotics will ship the Tern 3 arm in March.", "fact", ["f2"])],
+                [Sentence(0, "Harbor Robotics finished testing its Tern 3 arm this week.", "fact", ["f1"]),
+                 Sentence(1, "Harbor Robotics will ship the Tern 3 arm in March.", "fact", ["f2"])])
+    out = vf.verify_variant(v, facts, spans, call=Model(repair=[gateway.BadJSON("x", "{")]),
+                            factcg=FactCG(default=0.9), granite=Granite(),
+                            granite_budget=vf.GraniteBudget())
+    d = json.loads(out.detail)
+    assert out.headline == "" and "status_conflict" in d["headline"]["blocking"], d["headline"]
+
+
+def test_the_second_headline_citation_spends_no_granite_once_the_first_settled_it():
+    """Review: the opening citation spent the nightly Granite budget on a
+    headline its bullets' citation had already passed."""
+    head = "Harbor Robotics will ship its Tern 3 arm in March"
+    v = variant(headline=head, bullets=[("The arm costs $4,200.", ["f2"])],
+                sentences=[("Harbor Robotics will ship its Tern 3 arm in March.", "fact", ["f1"]),
+                           ("The arm costs $4,200.", "fact", ["f2"])])
+    factcg = ScoreByPremise({("Rivals sell", head): 0.9, (None, head): 0.1})
+    budget = vf.GraniteBudget(5)
+    out, model, factcg, granite, budget = run(v, factcg=factcg, budget=budget)
+    assert json.loads(out.detail)["headline"]["final"] == "pass"
+    assert [c for c in granite.calls if c[1] == head] == [] and budget.remaining == 5
 
