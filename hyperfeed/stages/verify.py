@@ -13,9 +13,12 @@ Steps, per round (verify_variant runs at most two rounds):
      production: it reads as framing and asserts a contradicting fact.
      Judgment survives resolution and stays judgment. Every context and
      transition sentence is classified too (the type is the writer's own
-     label, so it cannot exempt a claim), and one that resolves to a claim
-     is blocking: it asserts without citing. A spoken sentence that OPENS on
-     a pronoun has no antecedent and is blocking (opening_pronoun).
+     label, so it cannot exempt a claim). One that resolves to a claim
+     cites nothing, so step 3 checks it against RETRIEVED source sentences
+     at config.CONTEXT_CLAIM_SUPPORTED; below that it is blocking. (Every
+     such claim used to be blocking outright, and 51 of 58 were true.) A
+     spoken sentence that OPENS on a pronoun has no antecedent and is
+     blocking (opening_pronoun).
   3. FactCG on every fact sentence, bullet and the headline. The premise is
      the cited facts' spans +/- config.CITATION_WINDOW, joined in source order,
      NEVER the fact sheet (v1's report laundered a wrong name into "verified"
@@ -238,6 +241,7 @@ class _Unit:
     part: str                  # "headline" | "bullet" | "sentence"
     sentence: Sentence
     defects: list[dict] = field(default_factory=list)  # blocking only
+    uncited_claim: bool = False  # a context/transition sentence that asserts
 
     @property
     def label(self) -> str:
@@ -250,6 +254,44 @@ def headline_sentence(variant: Variant) -> Sentence:
     pool = variant.bullets or variant.sentences
     ids = list(dict.fromkeys(fid for s in pool for fid in s.fact_ids))
     return Sentence(0, variant.headline, "fact", ids)
+
+
+_RETRIEVE_STOP = frozenset("""a an the of on in at to for from with by and or but as is are
+was were be been being has have had will would can could may might should shall do does did
+also just now then so that which who whom it its this that these those they their them he his
+she her such there here new some several more most many any all over into about after before
+than up out not no""".split())
+
+
+def _retrieval_tokens(text: str) -> set[str]:
+    """Content words cut to five letters, so "applied" meets "applications"."""
+    return {t[:5] for t in re.findall(r"[a-z0-9]+", (text or "").lower().replace("\u2019", "'"))
+            if t not in _RETRIEVE_STOP and len(t) > 2}
+
+
+def retrieved_premise_ids(claim: str, spans: dict[int, Span], *,
+                          top_k: int = config.CONTEXT_PREMISE_TOP_K,
+                          lede: int = config.CONTEXT_PREMISE_LEDE,
+                          max_words: int = config.CONTEXT_PREMISE_MAX_WORDS) -> list[int]:
+    """Source sentences to check an UNCITED claim against: the `top_k` sharing
+    the most content words with it, plus the article's first `lede`, in source
+    order, cut at `max_words` (always inside FactCG's window; a premise over it
+    is refused, never truncated). Deterministic; ties go to the earlier span."""
+    c = _retrieval_tokens(claim)
+    if not c or not spans:
+        return []
+    scored = sorted(((len(c & _retrieval_tokens(spans[i].text)) / len(c), -i, i) for i in spans),
+                    reverse=True)
+    best = {i for share, _, i in scored[:top_k] if share > 0}
+    wanted = sorted(best | set(sorted(spans)[:lede]))
+    out, words = [], 0
+    for i in wanted:
+        n = len(spans[i].text.split())
+        if words + n > max_words:
+            continue
+        out.append(i)
+        words += n
+    return out
 
 
 def premise_ids(fact_ids: list[str], facts: dict[str, Fact], spans: dict[int, Span],
@@ -377,9 +419,7 @@ def _decontextualise(units: list[_Unit], call: Callable) -> None:
         u.sentence.verdicts["decontext"] = item["standalone"]
         u.sentence.verdicts["decontext_kind"] = item["kind"]
         if u.sentence.type != "fact" and item["kind"] == CLAIM:
-            u.defects.append({"check": f"{u.sentence.type}_claim", "blocking": True,
-                              "detail": "asserts a checkable claim without citing a fact: "
-                                        + item["standalone"]})
+            u.uncited_claim = True   # checked against retrieved sentences in step 3
 
 
 # ------------------------------------------------------------ one round
@@ -451,9 +491,51 @@ def _check_round(units: list[_Unit], facts: dict[str, Fact], spans: dict[int, Sp
         at = list(range(len(pairs), len(pairs) + len(claims)))
         pairs += [(text, c) for c in claims]
         scored.append((u, text, at))
+    # Uncited claims (context/transition sentences the classifier called a
+    # claim). Like a fact sentence, a rewrite that changed more than the
+    # subject is scored with the SPOKEN text too and the lower score stands:
+    # the review of this path shipped "Harbor Robotics is leaving the market"
+    # on a rewrite that said "entering". A status check over the retrieved
+    # sentences was measured and left out: on 158 labelled sentences it
+    # caught nothing the 0.85 bar missed and blocked one true sentence.
+    uncited: list[tuple[_Unit, list[int]]] = []
+    for u in units:
+        if not u.uncited_claim:
+            continue
+        claim = u.sentence.verdicts.get("decontext") or u.sentence.text
+        claims = [claim]
+        drift = decontext_drift(u.sentence.text, claim) if claim != u.sentence.text else []
+        if drift:
+            u.sentence.verdicts["decontext_drift"] = drift
+            claims.append(u.sentence.text)
+        ids = retrieved_premise_ids(" ".join(claims), spans)
+        u.sentence.verdicts["premise_spans"] = ids
+        if not ids:
+            u.defects.append({"check": f"{u.sentence.type}_claim", "blocking": True,
+                              "detail": "asserts a checkable claim without citing a fact, and "
+                                        "no source sentence could be found to check it: " + claim})
+            continue
+        text = " ".join(spans[i].text for i in ids)
+        uncited.append((u, list(range(len(pairs), len(pairs) + len(claims)))))
+        pairs += [(text, c) for c in claims]
     scores = list(factcg(pairs)) if pairs else []
     if len(scores) != len(pairs):
         raise RuntimeError(f"factcg returned {len(scores)} scores for {len(pairs)} pairs")
+    for u, at in uncited:
+        score, worst = min((float(scores[i]), pairs[i][1]) for i in at)
+        v = u.sentence.verdicts
+        v["factcg"] = round(score, 4)
+        if len(at) > 1:
+            v["factcg_claim"] = worst
+        if score >= config.CONTEXT_CLAIM_SUPPORTED:
+            v["entailment"] = SUPPORTED
+            continue
+        v["entailment"] = UNSUPPORTED
+        u.defects.append({"check": f"{u.sentence.type}_claim", "blocking": True,
+                          "detail": (f"asserts a checkable claim without citing a fact, and the "
+                                     f"source does not clearly support it (FactCG {v['factcg']}): "
+                                     f"{worst}. Make it a fact sentence citing the facts it "
+                                     f"rests on, or cut what it asserts")})
     lo, hi = config.FACTCG_BORDERLINE
     for u, text, at in scored:
         score, claim = min((float(scores[i]), pairs[i][1]) for i in at)
@@ -520,7 +602,8 @@ Rules:
   problem says another fact gives a name, cite that fact as well; when no
   fact gives it, leave the name out.
 - Sentences of type context or transition carry no figures and no names, and
-  assert nothing about what happened.
+  assert nothing about what happened. A sentence that says what happened is
+  a fact sentence and cites the facts it rests on.
 - The opening sentence names its subject. No first person plural, no
   sign-offs, nothing about the show or the draft itself.
 - headline: at most 120 characters. bullets: at most three, each citing its
@@ -741,7 +824,7 @@ if __name__ == "__main__":
 
     assert has_pronoun_subject("It costs $4,200.") and has_pronoun_subject("But that's new.")
     assert not has_pronoun_subject("Harbor Robotics ships it.")
-    _check_sentence = lambda s, f, sp: []  # noqa: E731  (offline: no checks module needed)
+    _check_sentence = lambda s, f, sp, offered=None: []  # noqa: E731  (offline: no checks module needed)
     _story_problems = lambda ss: []  # noqa: E731
     _meta_patterns = lambda: []  # noqa: E731
 

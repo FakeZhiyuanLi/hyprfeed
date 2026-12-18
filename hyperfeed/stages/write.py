@@ -57,7 +57,9 @@ Rules for the spoken sentences:
   available when its fact says it was only announced, proposed, reported or
   rumored.
 - Sentences of type context or transition carry no figures and no names, and
-  assert nothing about what happened.
+  assert nothing about what happened. A sentence that says what happened or
+  what something is, the opening sentence included, is a fact sentence and
+  cites the facts it rests on.
 - The opening sentence names its subject, and cites a fact that names it.
 - No first person plural. Do not address the listener about the show, and do
   not sign off, thank, or tease what comes next.

@@ -365,6 +365,63 @@ deleted 5 true sentences in this run. Both bugs are fixed since. A replay over
 all four runs shows those 5 cleared, no new blocks, and no mutation catch
 lost.
 
+### Context claims are checked, not deleted (2026-12-18)
+
+The verifier used to delete every context or transition sentence that the
+model classified as a claim, without checking it against the source. That
+happened to 58 sentences across four runs. Blind labels found 51 of them true,
+most of them opening lines that set the scene ("American air travel has faced
+a series of accidents and system failures").
+
+Such a sentence cites no fact, so it is now checked against source sentences
+retrieved for it: the 6 sentences that share the most content words with it,
+plus the article's first 3, capped at 1,200 words. It must score at least
+`CONTEXT_CLAIM_SUPPORTED` = 0.85 on FactCG. That is a higher bar than the 0.5
+for a fact sentence, which is checked against the source sentences it cites.
+
+The threshold was calibrated on 158 sentences: the 58 real deletions, labelled
+blind, and 100 false context sentences written for this test and each
+confirmed false by a second reader. The data is in
+`labels/context-claims.jsonl`.
+
+| Threshold | True kept (of 51) | Real false blocked (of 7) | Written false blocked (of 100) |
+|---|---|---|---|
+| 0.5 (+ Granite) | 51 | 2 | 77 |
+| 0.85 | 37 | 6 | 96 |
+
+At 0.5, five of the seven real false sentences passed, for example "The Prem
+is exploring adding Welsh sides" when the Prem says it is "not a serious
+option". Summary-level framing is where FactCG is weakest, so the bar is high.
+Granite changed nothing at 0.85, so it is not spent on these sentences.
+
+Two other parts of the change:
+- **Drift.** When the model's standalone rewrite changed more than the
+  subject, the spoken sentence is scored too and the lower score stands, as
+  for fact sentences. A review found the first version scored only the
+  rewrite.
+- **Prompts.** The writer and repair prompts now say that a sentence saying
+  what happened, the opening sentence included, is a fact sentence that cites
+  its facts.
+
+A status check over the retrieved sentences was measured and left out. It
+caught nothing that the 0.85 bar missed, and it blocked one true sentence.
+
+Run `20261218T021058Z` covered the 22 packets that had these deletions, with 1
+sample and mutations off:
+
+| | Sentences deleted | Context/transition claims deleted |
+|---|---|---|
+| Baselines 2–3 | 6.0–7.1% | 15–17 |
+| This run | 1.7% | 0 |
+
+The writer now files most framing as cited fact sentences. Five context claims
+remained, and all five were kept; blind labels found all five true.
+
+Not fixed: a headline is checked against the facts its bullets cite, but a
+headline usually restates the opening fact, which no bullet may cite. Five of
+the run's 7 headline deletions were `figure_outside_citation` for that
+reason, for example the "£150 household fee" headline.
+
 ## Tests
 
 ```sh

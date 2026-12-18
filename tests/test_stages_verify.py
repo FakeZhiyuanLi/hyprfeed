@@ -252,7 +252,8 @@ def test_pronoun_judgment_in_context_stays_judgment_but_a_resolved_claim_blocks(
         ("That is a research demo.", "context", [])])
     model = Model(decontext={"That is a research demo.": ("The Tern 3 arm is a research demo.", "claim")},
                   repair=[gateway.SchemaViolation(["x"], {})])
-    out, model, *_ = run(trap, model=model)
+    out, model, *_ = run(trap, model=model,
+                         factcg=FactCG({"The Tern 3 arm is a research demo.": 0.6}))
     s = out.sentences[2]
     assert s.verdicts["blocking"] == ["context_claim"] and s.deleted
     assert s.delete_reason == "context_claim"
@@ -278,7 +279,8 @@ def test_a_claim_filed_as_a_transition_is_still_caught():
                            ("Next comes the price.", "transition", [])])
     model = Model(decontext={"That is a research demo.": ("The Tern 3 arm is a research demo.", "claim")},
                   repair=[gateway.BadJSON("x", "{")])
-    out, model, *_ = run(v, model=model)
+    out, model, *_ = run(v, model=model,
+                         factcg=FactCG({"The Tern 3 arm is a research demo.": 0.6}))
     assert out.sentences[2].deleted and out.sentences[2].delete_reason == "transition_claim"
     assert not out.sentences[3].deleted  # a real transition is a judgment
     assert not out.dropped
@@ -290,8 +292,60 @@ def test_a_context_claim_without_a_pronoun_is_caught():
                            ("The arm is only a research demo.", "context", [])])
     model = Model(decontext={"The arm is only a research demo.": ("The arm is only a research demo.", "claim")},
                   repair=[gateway.BadJSON("x", "{")])
-    out, *_ = run(v, model=model)
+    out, *_ = run(v, model=model, factcg=FactCG({"The arm is only a research demo.": 0.84}))
     assert out.sentences[2].deleted and out.sentences[2].delete_reason == "context_claim"
+    detail = out.sentences[2].verdicts
+    assert detail["entailment"] == "unsupported" and detail["factcg"] == 0.84
+
+
+def test_a_context_claim_the_source_supports_is_kept():
+    """51 of 58 context and transition sentences deleted as claims across four
+    runs were true: a claim that cites nothing is checked against retrieved
+    source sentences, at a higher bar than a cited one, and kept when it passes."""
+    v = variant(sentences=[("Harbor Robotics will ship its Tern 3 arm in March.", "fact", ["f1"]),
+                           ("The arm costs $4,200.", "fact", ["f2"]),
+                           ("Harbor Robotics is entering the robot arm market.", "context", [])])
+    claim = "Harbor Robotics is entering the robot arm market."
+    model = Model(decontext={claim: (claim, "claim")})
+    factcg = FactCG({claim: 0.9})
+    out, model, factcg, granite, _ = run(v, model=model, factcg=factcg)
+    s = out.sentences[2]
+    assert not s.deleted and s.verdicts["final"] == "pass", s.verdicts
+    assert s.verdicts["entailment"] == "supported" and s.verdicts["premise_spans"]
+    assert model.named("repair") == []
+    # Scored against retrieved SOURCE sentences, never against the facts.
+    [(premise, scored)] = [(p, c) for p, c in factcg.pairs if c == claim]
+    assert premise == " ".join(SPANS[i].text for i in s.verdicts["premise_spans"])
+    assert granite.calls == []   # Granite adds nothing at this bar: not spent
+
+
+def test_an_uncited_claim_below_the_bar_tells_the_repair_what_to_do():
+    claim = "Harbor Robotics is entering the robot arm market."
+    v = variant(sentences=[("Harbor Robotics will ship its Tern 3 arm in March.", "fact", ["f1"]),
+                           ("The arm costs $4,200.", "fact", ["f2"]),
+                           (claim, "context", [])])
+    model = Model(decontext={claim: (claim, "claim")}, repair=[gateway.BadJSON("x", "{")])
+    out, model, *_ = run(v, model=model, factcg=FactCG({claim: 0.7}))
+    [call] = model.named("repair")
+    problems = call["messages"][-1]["content"]
+    assert "Make it a fact sentence citing the facts it rests on, or cut what it asserts" in problems
+    assert out.sentences[2].deleted
+
+
+def test_retrieved_premise_ids():
+    spans = {i: Span(i, t) for i, t in enumerate([
+        "Harbor Robotics makes industrial arms.", "It was founded in Oslo.", "Weather was mild.",
+        "Shares rose.", "The Tern 3 arm ships in March.", "Its price is $4,200.",
+        "Analysts expect the arm market to grow.", "Unrelated sports news."], start=1)}
+    ids = vf.retrieved_premise_ids("The Tern 3 arm market is growing.", spans, top_k=2, lede=1)
+    assert ids == [1, 5, 7]                  # the lede, then the two best, in order
+    assert vf.retrieved_premise_ids("The Tern 3 arm market is growing.", spans,
+                                    top_k=2, lede=1) == ids          # deterministic
+    assert vf.retrieved_premise_ids("", spans) == []
+    assert vf.retrieved_premise_ids("Zebra quokka.", spans, top_k=2, lede=0) == []
+    # Never more words than the cap: a premise over FactCG's window is refused.
+    long = {1: Span(1, "arm " * 2000), 2: Span(2, "The arm market grows.")}
+    assert vf.retrieved_premise_ids("The arm market grows.", long, max_words=100) == [2]
 
 
 def test_a_context_sentence_the_classifier_leaves_out_fails_closed():
@@ -792,4 +846,33 @@ def test_premise_without_claims_is_the_window_alone():
 ])
 def test_an_opening_pronoun_is_decided_alone_only_when_it_is_the_subject(text, alone):
     assert vf.opening_pronoun_alone(text) is alone
+
+
+def test_an_uncited_claim_whose_rewrite_drifted_is_scored_as_spoken_too():
+    """Review: the context path scored only the rewrite, so "leaving" shipped
+    on a rewrite that said "entering". The lower score stands, as for facts."""
+    spoken = "Harbor Robotics is leaving the robot arm market."
+    rewrite = "Harbor Robotics is entering the robot arm market."
+    v = variant(sentences=[("Harbor Robotics will ship its Tern 3 arm in March.", "fact", ["f1"]),
+                           ("The arm costs $4,200.", "fact", ["f2"]),
+                           (spoken, "context", [])])
+    model = Model(decontext={spoken: (rewrite, "claim")}, repair=[gateway.BadJSON("x", "{")])
+    factcg = FactCG({rewrite: 0.95, spoken: 0.05})
+    out, model, factcg, *_ = run(v, model=model, factcg=factcg)
+    s = out.sentences[2]
+    assert s.deleted and s.delete_reason == "context_claim", s.verdicts
+    assert s.verdicts["decontext_drift"] == ["leaving"] and s.verdicts["factcg"] == 0.05
+    assert {c for _, c in factcg.pairs} >= {rewrite, spoken}
+
+
+def test_a_status_error_filed_as_context_needs_the_source_to_support_it():
+    """Review: a context sentence skips the deterministic status check, so a
+    'has shipped' about an announced product rests on FactCG at 0.85."""
+    claim = "Harbor Robotics has shipped the Tern 3 arm."
+    v = variant(sentences=[("Harbor Robotics will ship its Tern 3 arm in March.", "fact", ["f1"]),
+                           ("The arm costs $4,200.", "fact", ["f2"]),
+                           (claim, "context", [])])
+    model = Model(decontext={claim: (claim, "claim")}, repair=[gateway.BadJSON("x", "{")])
+    out, *_ = run(v, model=model, factcg=FactCG({claim: 0.3}))
+    assert out.sentences[2].deleted and out.sentences[2].delete_reason == "context_claim"
 

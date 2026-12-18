@@ -97,6 +97,16 @@ V1_DATA_DIR = Path(os.environ.get("HYPERFEED_V1_DIR", Path.home() / "data/hyperf
 # pairs (M1); the harness reports how sensitive results are to them.
 FACTCG_SUPPORTED = 0.5            # FactCG score at or above: supported
 FACTCG_BORDERLINE = (0.35, 0.65)  # scores in this band also go to Granite
+# A context or transition sentence the classifier calls a claim cites no fact,
+# so it is checked against RETRIEVED source sentences and must clear a higher
+# bar. Measured 2026-12-18 on 158 sentences (51 true and 7 false real
+# deletions, 100 confirmed-false written ones): at 0.85, 37/51 true pass and
+# 6/7 real and 96/100 written false ones are blocked; at 0.5, 5 of the 7 real
+# false ones passed. Granite changed nothing at 0.85, so it is not spent here.
+CONTEXT_CLAIM_SUPPORTED = 0.85
+CONTEXT_PREMISE_TOP_K = 6         # best-matching source sentences
+CONTEXT_PREMISE_LEDE = 3          # plus the article's opening sentences
+CONTEXT_PREMISE_MAX_WORDS = 1200  # inside FactCG's 2,048-token window
 GRANITE_NIGHTLY_CAP = 40          # measured 9.3 s/check with a cached prefix (M0)
 CITATION_WINDOW = 1               # a sentence may match its cited spans +/- this many
 MAX_FACTS_PER_STORY = 12
