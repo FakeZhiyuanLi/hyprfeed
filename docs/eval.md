@@ -469,6 +469,87 @@ headlines passed on the opening citation; blind labels found all ten true.
 The one deletion ("Major financiers are working with Nvidia on a $500 billion
 plan…") is true as well.
 
+### Baseline 4: all of 2026-12-18's fixes on a fresh run (2026-12-18)
+
+Run `20261218T101508Z`: all 55 packets, Granite cap 250, mutations on, at
+commit `5fd7b67`. This includes the writer name rules, the joined `pp`/`s`
+figures, the context-claim check and the headline opening citation. The
+config hash changed from baseline 3 (`20261217T130030Z`), so `harness diff`
+says CONFIG CHANGED.
+
+| | Baseline 3 | Baseline 4 |
+|---|---|---|
+| Sentences spoken | 708 | 664 |
+| Sentences deleted | 23 | 13 |
+| Headlines deleted | 7 | 6 |
+| Bullets deleted | 3 | 2 |
+| Deletions that removed a true claim | 30 of 33 | 16 of 21 |
+| Mutation recall | 454/503 (90.3%) | 451/504 (89.5%) |
+| Control sentences flagged | 2/644 | 0/606 |
+
+`harness diff` reports five recall regressions, all small. Two classes cause
+them, and neither comes from the 2026-12-18 changes:
+
+- **prompt_echo, 41/55 to 37/55.** Both runs miss the same templates. "Per
+  the fact sheet, …" and "…, as stated in the article text provided." match
+  no pattern in `checks/prose.META_PATTERNS`, so only FactCG and Granite can
+  catch them. Granite calls most of them supported: 10 such misses in this
+  run against 4 in baseline 3. That gap predates baseline 3.
+- **invented_specific, 53/55 to 50/55.** All five misses are attribution
+  tails ("the company said in a statement on Monday", "according to three
+  people familiar with the matter"). FactCG failed four of them and Granite
+  called all five supported. The mutations land on different sentences in
+  each run, so a change of 3 in 55 is within sampling noise.
+
+Story length: full stories have 619 drafted sentences against 667, and
+12,692 kept words against 13,194 (−4%). Median story length fell from 12
+sentences to 11. Fact coverage did not change: of the facts each story was
+offered, 95% of non-quote facts and 94% of quotes are cited, against 96% and
+98%. One packet is an outlier. `reg-business-bbcnews` wrote 6 sentences
+against 12, leaving out every fact that names a person (Jenkins, Mills,
+Streeter, Thiru, Reynolds), although all of them were offered and passed
+their checks. One sample cannot show whether the name rule caused this.
+
+Two independent labelling passes, plus a third pass for the three
+disagreements, judged all 21 deletions. The labels are in
+`labels/baseline4-deletions.jsonl`. Five deletions removed a false claim:
+
+- Three sentences named "OpenAI" in OpenAI's own report, which says only
+  "we". This is the extractor-resolved name problem, and here deletion is the
+  correct result.
+- "In 2025 the FAA won Palantir a no-bid contract" makes the FAA the winner.
+  The source says Palantir won it.
+- A headline drops the source's "seemingly" ("Meta ran ads for an AI porn
+  tool that encouraged nudifying female US politicians").
+
+The 16 deletions of true claims:
+
+| Check | Deleted | True |
+|---|---|---|
+| `entailment` alone (FactCG and Granite both refused) | 6 sentences, 3 headlines | 5, 2 |
+| `status_conflict` on a headline | 3 | 3 |
+| `figure_binding` on a bullet | 2 | 2 |
+| `name_unsourced` with `entailment` | 3 | 0 |
+| `name_from_elsewhere` with `entailment` | 1 | 1 |
+| `status_vs_fact` | 1 | 1 |
+| `antecedent_deleted` (after a correct deletion) | 1 | 1 |
+| `near_duplicate` (true, but a repeat) | 1 | 1 |
+
+`context_claim` and `transition_claim` deleted nothing, against 17 in
+baseline 3. Six of the 16 true deletions are deterministic vetoes, which must
+be right every time:
+
+- **`figure_binding` on model names.** "LFM2.5-230M, LFM2.5-350M, …" read as
+  the figures 230M and 350M. Those figures were then bound to "QAD GGUFs"
+  instead of "QAD Q4". A size or version in a model name is part of the name.
+- **`status_conflict` on headlines.** It refused "GPT-5.6 model family now
+  available in Kiro" ("the source only says announced") and "DSpark draft
+  model checkpoints released" ("only says proposed"). The sources say "is now
+  available" and "Today, we release".
+- **`status_vs_fact`.** It read "The FAA released a revised staffing target"
+  as `available` and set that against the fact's `announced`. Releasing a
+  document is not shipping a product.
+
 ## Tests
 
 ```sh
