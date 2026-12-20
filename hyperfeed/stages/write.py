@@ -83,9 +83,13 @@ Rules for the telling:
   hedge and limit the fact has.
 - At first mention give a person's full name and the role the facts give,
   and an organisation's full name; after that a short name is enough.
-- For the ear: no parentheses, slashes or strings that cannot be read
-  aloud; say each figure once; keep both numbers of a comparison in one
-  sentence.
+- For the ear: each sentence short enough to say in one breath, so a fact
+  that carries several figures or clauses becomes two sentences citing it;
+  no parentheses, slashes or strings that cannot be read aloud; keep both
+  numbers of a comparison in one sentence.
+- Say each fact and each figure once. Do not restate in a later sentence
+  what an earlier one said, however phrased, and do not repeat a long title or
+  name in full once it has been given.
 - Leave out background and any fact you cannot connect to the event or the
   point. Leaving facts out is always allowed, and there is no required
   number of sentences.

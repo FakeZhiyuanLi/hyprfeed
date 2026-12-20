@@ -81,6 +81,11 @@ Rules:
   about its own product), written as the article names them; the fact's text
   then says who says it. Leave attribution empty when the article states the
   fact itself.
+- An organisation reporting its own results, figures or plans is making a
+  claim: attribute it to that organisation.
+- When the article argues a view rather than reporting news (a column, an
+  analysis, a review, a commentary), every fact that states its argument is
+  attributed to the outlet that published it, named as given with the title.
 - role says why a listener needs the fact: {", ".join(FACT_ROLES)}.
   event: what happened, the news itself. point: the article's own statement
   of why it matters, what it changes, or what it concludes; only when the
