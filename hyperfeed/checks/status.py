@@ -322,3 +322,103 @@ if __name__ == "__main__":
     assert status_conflict("rumored", ["Apple reportedly plans to launch a foldable."],
                            claimed_text="Apple reportedly plans a foldable.") is None
     print("status OK")
+
+
+# ------------------------------------------------------------ hedge upgrades
+# Baseline 4 caught 10 of 20 planted status flips, and the misses were nearly
+# all one shape: the source HEDGES a verb and the sentence asserts it
+# ("could raise" -> "will raise", "reportedly labeling" -> "officially
+# labeled", "plans to review" -> "has already begun to review"). FactCG scored
+# several above 0.5 and Granite called every one grounded: both read the
+# proposition, and the proposition is the same. The test here is aligned on
+# the VERB, so a hedge elsewhere in the span cannot convict an unrelated
+# "will" (a span-wide hedge-vs-booster test flagged 11 true sentences of
+# 2,640; aligned, none).
+
+_HEDGE_MODALS = r"(?:could|might|may|can)"
+_HEDGE_ADV = (r"(?:reportedly|allegedly|apparently|possibly|probably|potentially|"
+              r"purportedly|supposedly)")
+_FILL = r"(?:also\s+|potentially\s+|possibly\s+|eventually\s+|soon\s+|still\s+|now\s+)?"
+_PLAN = (r"(?:plans?|planning|planned|aims?|aiming|intends?|intending|expects?|"
+         r"expected|is set|are set|wants?|hopes?|hoping|seeks?|seeking|proposes?|proposed)")
+_ATTRIBUTION_RE = re.compile(
+    r"\b(?:report\w*|alleg\w*|according|said|says|claim\w*|sources?|believed|"
+    r"appears?|apparently|purportedly|supposedly|suggest\w*)\b", re.I)
+_SPEECH_BEFORE_RE = re.compile(
+    r"\b(?:said|says|told|announced|stated|added|wrote|confirmed|explained|"
+    r"argued|insisted|promised|warned)\b[^.;!?]*$", re.I)
+_QUOTE_CHARS_RE = re.compile(r"[\"\u201c\u201d\u2018\u2019']")
+_NOT_A_VERB = frozenset("been be to the a an his her its their that this".split())
+
+
+def _plain(text: str) -> str:
+    return _QUOTE_CHARS_RE.sub("", text or "")
+
+
+def _verb(words: list[str]) -> str:
+    """The verb phrase to align on: one word, or two after be/have/get."""
+    w = words[0].lower()
+    return " ".join(words[:2]).lower() if w in ("be", "have", "get") and len(words) > 1 else w
+
+
+def _stem(word: str) -> str:
+    """labeled / labeling / labels -> label: enough to align one verb."""
+    return re.sub(r"(?:ing|ed|es|s)$", "", word.lower()) if len(word) > 5 else word.lower()
+
+
+def _verb_re(v: str) -> str:
+    head, _, rest = v.partition(" ")
+    out = re.escape(_stem(head)) + r"\w*"
+    return out + (r"\s+" + re.escape(_stem(rest)) + r"\w*" if rest else "")
+
+
+def _hedged_modal(v: str, source: str) -> bool:
+    """Does the source say could/might/may/can VERB? A "would" is hedged only
+    outside reported speech: "she said it would be scrapped" is "will"."""
+    if re.search(rf"\b{_HEDGE_MODALS}\s+(?:not\s+)?{_FILL}{_verb_re(v)}\b", source, re.I):
+        return True
+    for m in re.finditer(rf"\bwould\s+(?:not\s+)?{_FILL}{_verb_re(v)}\b", source, re.I):
+        if not _SPEECH_BEFORE_RE.search(source[:m.start()]):
+            return True
+    return False
+
+
+def hedge_upgrade(claimed_text: str, span_texts: Iterable[str]) -> str | None:
+    """Why the claim asserts what its source only hedges, or None.
+
+    1. "will VERB" where the source says could/might/may VERB and never
+       will VERB;
+    2. "officially/definitely VERB" where the source says reportedly VERB;
+    3. the source says "reportedly VERB", the claim has VERB and no hedge or
+       attribution at all;
+    4. "already" where the source only plans to VERB.
+    """
+    t = _plain(claimed_text)
+    src = _plain(" ".join(span_texts))
+    if not t.strip() or not src.strip():
+        return None
+    for m in re.finditer(rf"\b(will|is going to|are going to)\s+{_FILL}(\w+(?:\s+\w+)?)", t, re.I):
+        v = _verb(m.group(2).split())
+        if _hedged_modal(v, src) and not re.search(
+                rf"\b(?:will|'ll|is going to|are going to|shall)\s+(?:not\s+)?{_FILL}{_verb_re(v)}\b",
+                src, re.I):
+            return f"the source hedges {v!r} with a modal; the sentence says {m.group(1)!r}"
+    for m in re.finditer(r"\b(officially|definitely|certainly|formally)\s+(\w+)", t, re.I):
+        v = m.group(2)
+        if re.search(rf"\b{_HEDGE_ADV}\s+{_verb_re(v)}\b", src, re.I) \
+                and not re.search(rf"\b{m.group(1)}\b", src, re.I):
+            return f"the source only reports {v!r}; the sentence says {m.group(1)!r}"
+    if not _ATTRIBUTION_RE.search(t) and not re.search(_HEDGE_ADV, t, re.I) \
+            and not re.search(rf"\b(?:{_HEDGE_MODALS}|would)\b", t, re.I):
+        for m in re.finditer(rf"\b({_HEDGE_ADV})\s+(\w+)", src, re.I):
+            v = m.group(2)
+            if v.lower() in _NOT_A_VERB:
+                continue
+            if re.search(rf"\b{_verb_re(v)}\b", t, re.I):
+                return (f"the source says {m.group(0)!r}; the sentence drops "
+                        f"{m.group(1).lower()!r} and states it as fact")
+    if re.search(r"\balready\b", t, re.I) and not re.search(r"\balready\b", src, re.I):
+        for m in re.finditer(rf"\b{_PLAN}\s+to\s+(\w+)", src, re.I):
+            if re.search(rf"\b{_verb_re(m.group(1))}\b", t, re.I):
+                return f"the source says {m.group(0)!r}; the sentence says it has already happened"
+    return None

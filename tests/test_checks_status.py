@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import pytest
 
+from hyperfeed.checks import status
+
 from hyperfeed.checks.status import STATUS_LEXICON, is_future, status_conflict, status_of
 from hyperfeed.records import STATUS_WORDS
 
@@ -228,3 +230,50 @@ def test_second_review_cases_do_not_conflict(span, claim):
 ])
 def test_second_review_cases_still_conflict(span, claim):
     assert status_conflict("", [span], claimed_text=claim)
+
+
+# ------------------------------------------------------------ hedge upgrades
+# Baseline 4 caught 8 of 14 status flips the source actually contradicts; the
+# misses were hedges made certainties, which FactCG and Granite both passed.
+
+@pytest.mark.parametrize("claim,source", [
+    ("Facial recognition will raise the stakes further.",
+     "Features such as facial recognition could raise the stakes further."),
+    ("He claimed it will be very dangerous to change the clocks.",
+     "He claimed that it could be \u201cvery dangerous\u201d to change the clocks."),
+    ("Michael Burry officially labeled the practice evil incarnate.",
+     "Michael Burry even reportedly labeling the practice to be evil incarnate."),
+    ("The company has already begun to review its Preparedness Framework.",
+     "The company said it plans to review its Preparedness Framework."),
+    # held out: no mutation template produces these
+    ("The startup will face a lawsuit in March.",
+     "The startup may face a lawsuit in March."),
+    ("The suspect stole the files from the lab.",
+     "The suspect allegedly stole the files from the lab."),
+    ("Acme has already launched the service in Europe.",
+     "Acme aims to launch the service in Europe next year."),
+    ("The rule will cut emissions by half.",
+     "Analysts think the rule might eventually cut emissions by half."),
+])
+def test_hedge_upgrade_found(claim, source):
+    assert status.hedge_upgrade(claim, [source])
+
+
+@pytest.mark.parametrize("claim,source", [
+    # reported speech: "would" is "will" moved into the past
+    ("She said the planned increase will be scrapped.",
+     "She said the increase planned for April would now be scrapped."),
+    # the claim keeps a hedge of its own
+    ("New features could allow the devices to create deepfakes.",
+     "New features could raise the stakes, potentially allowing the devices to create deepfakes."),
+    ("The suspect reportedly stole the files.", "The suspect allegedly stole the files."),
+    ("Reports say the suspect stole the files.", "The suspect reportedly stole the files."),
+    # the source says will too
+    ("Apple will ship it in March.", "Apple could ship more, and will ship it in March."),
+    # a hedge on a different verb convicts nothing
+    ("Apple will ship the M6 in March.", "Apple will ship the M6 in March; prices could rise."),
+    ("The firm has already hired 40 people.", "The firm plans to expand and has hired 40 people."),
+    ("", "The suspect allegedly stole the files."),
+])
+def test_hedge_upgrade_not_found(claim, source):
+    assert status.hedge_upgrade(claim, [source]) is None

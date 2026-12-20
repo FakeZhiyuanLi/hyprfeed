@@ -238,6 +238,11 @@ def _fact_defects(sentence: Sentence, facts: dict[str, Fact],
     # announcement. Baseline 2 deleted eight true sentences that way.
     cited_texts = [spans[i].text for i in sorted(cited)]
     conflict = status.status_conflict("", cited_texts, claimed_text=text)
+    # A hedge made a certainty: aligned on the verb, so it reads the window
+    # (a hedge and its verb may sit in the sentence next to the cited one).
+    upgrade = status.hedge_upgrade(_unquoted(text), [s.text for s in window_spans])
+    if upgrade:
+        out.append(Defect("hedge_upgrade", True, upgrade))
     if conflict:
         out.append(Defect("status_conflict", True, conflict))
     else:

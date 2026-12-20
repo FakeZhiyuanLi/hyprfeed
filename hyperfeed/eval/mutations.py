@@ -674,10 +674,17 @@ def status_flip(sentence: Sentence, facts, spans, other: Packet | None = None,
     facts, spans = _as_facts(facts), _as_spans(spans)
     rng = _rng("status_flip", sentence, seed)
     masked = _mask_quotes(sentence.text)
+    # Flip only a cue the SOURCE states. A writer's own "reportedly" over a
+    # flat statement of fact ("Apple has removed Kromix, according to a
+    # spokesperson") flipped to "officially" is still true: baseline 4 counted
+    # such flips as misses. A status flip has to contradict the source.
+    cited = _cited_text(sentence, facts, spans).lower()
     hits = []
     for pattern, repl, guard in _STATUS_FLIPS:
         for m in re.finditer(rf"\b{pattern}\b", masked, flags=re.IGNORECASE):
             if _name_lookalike(masked, m) or _negated(masked, m.start()):
+                continue
+            if not re.search(rf"\b{re.escape(m.group(0).lower())}\b", cited):
                 continue
             if not _guard_ok(guard, masked, m):
                 continue

@@ -496,3 +496,14 @@ def test_status_flip_refinements_from_real_packets():
         s, f, sp = _one(text)
         assert M.status_flip(s, f, sp) is None, text
     assert M.names_in("About 60 people work there and Almost 90 agree.") == []
+
+
+def test_status_flip_only_flips_a_cue_the_source_states():
+    # The writer's own "reportedly" over a flat fact: "officially" is still true.
+    sp = {1: Span(1, "Apple has removed Kromix from the App Store, a spokesperson said.")}
+    f = {"f1": Fact("f1", sp[1].text, "claim", [1])}
+    s = Sentence(1, "Apple has reportedly removed Kromix from the App Store.", "fact", ["f1"])
+    assert M.status_flip(s, f, sp) is None
+    s, f, sp = _one("Apple has reportedly removed Kromix from the App Store.",
+                    ["Apple has reportedly removed Kromix from the App Store."])
+    assert "officially" in M.status_flip(s, f, sp).mutated.text

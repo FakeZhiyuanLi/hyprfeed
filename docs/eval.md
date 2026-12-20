@@ -642,6 +642,40 @@ distinct real sentences and bullets flagged. The four mutation templates are
 covered by name, so 100% is an upper bound; seven held-out phrasings in
 `tests/test_checks_prose.py` are the honest evidence that it generalises.
 
+## Hedges made certainties, and status flips that are not errors (2026-12-20)
+
+Baseline 4 caught 10 of 20 planted status flips. Read one by one, the misses
+were two different things.
+
+1. Flips that do not contradict the source. The generator flipped any cue in
+   the WRITER's sentence, including a "reportedly" the writer added over a fact
+   the source states flatly ("Apple has removed Kromix, according to a
+   spokesperson" -> "officially removed"). That sentence is still true, so a
+   miss there measures nothing. `mutations.status_flip` now flips only a cue
+   that the cited spans state. Over the five stored runs that had status flips,
+   32 of 91 were writer-only cues.
+2. Hedges made certainties, which FactCG scored as supported and Granite called
+   grounded: "could raise" -> "will raise", "reportedly labeling" ->
+   "officially labeled", "plans to review" -> "has already begun to review".
+   `status.hedge_upgrade` finds them by aligning on the VERB: will VERB where the
+   window says could/might/may VERB (a "would" inside reported speech is a
+   backshifted "will" and does not count); officially VERB over reportedly
+   VERB; a reportedly-VERB dropped with no attribution or modal left in the
+   claim; "already" over "plans to VERB". `sentences._fact_defects` reports it
+   as the blocking defect `hedge_upgrade`. A first version that tested any hedge
+   in the span against any booster in the claim flagged 11 true sentences out
+   of 2,640. The aligned version flags 0.
+
+Replay on source-stated flips only: baseline 4 went from 8/14 to 14/14, and
+all four runs together from 34/59 to 57/59. The check was written while
+looking at these misses, so that figure is an upper bound. The evidence that
+it generalises is the eight held-out cases in `tests/test_checks_status.py`;
+the next fresh run is the real measure.
+
+Owner call taken under the standing instruction of 2026-12-20 ("hedge-word
+status"): a hedge in the source is part of the claim. A sentence that drops it
+is unsupported, and the repair round restores it.
+
 ## Tests
 
 ```sh
