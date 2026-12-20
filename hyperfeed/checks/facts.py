@@ -62,6 +62,79 @@ def _neighbours(spans: dict[int, Span], ids: list[int], window: int = 1) -> list
     return [spans[i] for i in sorted(want) if i in spans]
 
 
+_PRONOUN_SAID_RE = re.compile(
+    r"\b(?:he|she|they)\s+(?:also\s+)?(?:said|says|added|adds|told|tells|wrote|writes|"
+    r"noted|notes|explained|explains|continued|argued|argues|warned|warns|replied)\b|"
+    r"\b(?:said|says|added|adds|wrote|writes)\s+(?:he|she|they)\b", re.I)
+SPEAKER_LOOKBACK = 5
+
+
+_QUOTE_MARKS_RE = re.compile(r'["\u201c\u201d]')
+QUOTE_MAX_SPANS = 5
+
+
+def _quote_extent(spans: dict[int, Span], where: int) -> tuple[int, int]:
+    """The spans a quotation runs across, from the one that opens it to the
+    one that closes it. A reporter's multi-sentence quote opens in one span
+    and closes several later, and the attribution sits at either end."""
+    def marks(i: int) -> int:
+        return len(_QUOTE_MARKS_RE.findall(spans[i].text)) if i in spans else 0
+    first = where
+    if marks(where) % 2 == 0:            # no unbalanced mark here: a middle span
+        for i in range(where - 1, where - QUOTE_MAX_SPANS, -1):
+            if i not in spans:
+                break
+            if marks(i) % 2 == 1:
+                first = i
+                break
+            if marks(i):
+                break
+    last = first
+    if marks(first) % 2 == 1:
+        for i in range(first + 1, first + QUOTE_MAX_SPANS):
+            if i not in spans:
+                break
+            last = i
+            if marks(i) % 2 == 1:
+                break
+        else:
+            last = first
+    return first, max(last, where)
+
+
+def speaker_in_reach(speaker: str, spans: dict[int, Span], where: int) -> bool:
+    """Is `speaker` the one the source credits with the quote in span `where`?
+
+    The quote's own extent is found first (it may open spans before `where`
+    and close spans after). The speaker counts when named in that extent or
+    the span either side of it. Or: the quote is credited there to a PRONOUN
+    ("...," she said), and the nearest earlier span that names anyone names
+    the speaker. Reporters name a speaker once and then write "she said";
+    baseline 4 withheld 15 of 80 quotes, most of them one of these two ways.
+    The nearest-name rule is what keeps a quote from being handed to a
+    person named earlier when someone else was named since.
+    """
+    first, last = _quote_extent(spans, where)
+    reach = [spans[i] for i in range(first - 1, last + 2) if i in spans]
+    if any(names_mod.speaker_named(speaker, s.text) for s in reach):
+        return True
+    if not any(_PRONOUN_SAID_RE.search(s.text) for s in reach):
+        return False
+    for j in range(first - 1, first - 1 - SPEAKER_LOOKBACK, -1):
+        if j not in spans:
+            continue
+        text = spans[j].text
+        if names_mod.speaker_named(speaker, text):
+            return True
+        # Anyone else named since is the nearer antecedent. An acronym (the
+        # BBC, NTSB) is an organisation, and words inside quotation marks are
+        # what someone said, not who is speaking.
+        outside = re.sub(r"[\"\u201c][^\"\u201d]*[\"\u201d]", " ", text)
+        if any(not n.isupper() for n in names_mod.names_in(outside)):
+            return False
+    return False
+
+
 def _comparable_numbers(text: str) -> list[numbers.Number]:
     return [n for n in numbers.numbers_in(text) if n.kind in numbers.SOURCE_FIGURE_KINDS]
 
@@ -166,8 +239,7 @@ def check_fact(fact: Fact, spans: dict[int, Span]) -> Fact:
                          + quotes.explain_miss(fact.quote, " ".join(cited_texts)))
                 elif not (fact.speaker or "").strip():
                     _set(fact, "quote", False, "the quote has no speaker")
-                elif not any(names_mod.speaker_named(fact.speaker, s.text)
-                             for s in _neighbours(spans, [where])):
+                elif not speaker_in_reach(fact.speaker, spans, where):
                     _set(fact, "quote", False,
                          f"{fact.speaker!r} is not named in span {where} or "
                          "its neighbours")

@@ -190,3 +190,41 @@ def test_recheck_replaces_old_results():
     f.span_ids = [8]
     check_fact(f, SPANS)
     assert f.ok, f.checks
+
+
+# ------------------------------------------------------------ quote speakers
+# Baseline 4 withheld 15 of 80 quotes, most because the speaker was named one
+# or more sentences away from the quoted words.
+from hyperfeed.checks.facts import speaker_in_reach  # noqa: E402
+
+
+def _sp(*texts):
+    return {i: Span(i, t) for i, t in enumerate(texts, 1)}
+
+
+def test_speaker_in_reach_multi_sentence_quote_named_where_it_closes():
+    sp = _sp("The NTSB issued 50 recommendations.",
+             '"It is frustrating for us.',
+             'It is heartbreaking for the families," said Jennifer Homendy.')
+    assert speaker_in_reach("Jennifer Homendy", sp, 2)
+
+
+def test_speaker_in_reach_pronoun_after_the_nearest_name():
+    sp = _sp('Lisa Nandy said: "All of us benefit from the BBC."',
+             "She warned that the BBC faced a shortfall.",
+             '"This institution will die," she said.')
+    assert speaker_in_reach("Lisa Nandy", sp, 3)
+
+
+def test_speaker_in_reach_refuses_a_name_further_back_than_another():
+    sp = _sp("Lisa Nandy set out the plan.",
+             "Kemi Badenoch called it the worst of all worlds.",
+             '"It will not survive a year," she said.')
+    assert not speaker_in_reach("Lisa Nandy", sp, 3)
+    assert speaker_in_reach("Kemi Badenoch", sp, 3)
+
+
+def test_speaker_in_reach_needs_an_attribution_to_reach_back():
+    sp = _sp("Lisa Nandy set out the plan.", "The fee is 150 pounds.",
+             '"It will not survive a year."')
+    assert not speaker_in_reach("Lisa Nandy", sp, 3)
