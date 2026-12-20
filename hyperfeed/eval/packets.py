@@ -89,12 +89,87 @@ def _host(url: str) -> str:
     return host[4:] if host.startswith("www.") else host
 
 
-def outlet_of(url: str) -> str:
+def _site_owner(url: str) -> str:
     host = _host(url)
     for domain, name in OUTLETS.items():
         if host == domain or host.endswith("." + domain):
             return name
     return host
+
+
+# Sites that publish OTHER organisations' posts at /<section>/<org>/<slug>.
+# Such a post belongs to the org in the path, and the site only hosts it:
+# baseline 5 shipped about twenty "Hugging Face says" sentences for Liquid
+# AI's own release posts on huggingface.co/blog/LiquidAI/, because the outlet
+# was taken from the domain and the extractor credited every claim to it.
+HOSTED_SECTIONS = {"huggingface.co": "blog"}
+# Translations of the site's own posts sit at /blog/<language>/<slug>: a
+# language code in the org position is the site's own post, not an org's.
+_LANGUAGE_SEGMENTS = frozenset("zh zh-cn zh-tw cn ko ja fr de es pt it ru ar hi tr vi id".split())
+
+
+def _fold(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", text.lower())
+
+
+def hosted_org(url: str) -> str:
+    """The org path segment of a post a site hosts for someone else, or ""."""
+    host = _host(url)
+    for domain, section in HOSTED_SECTIONS.items():
+        if host == domain or host.endswith("." + domain):
+            parts = [p for p in urlsplit(url).path.split("/") if p]
+            if len(parts) >= 3 and parts[0] == section \
+                    and parts[1].lower() not in _LANGUAGE_SEGMENTS \
+                    and _fold(parts[1]) != _fold(_site_owner(url)):
+                return parts[1]
+    return ""
+
+
+def _org_words(segment: str) -> list[str]:
+    """A path segment split the way it would be spoken: "LiquidAI" is Liquid
+    AI, "MultiverseComputingCAI" is Multiverse Computing CAI, "Dharma-AI" is
+    Dharma AI."""
+    spaced = re.sub(r"[-_.]+", " ", segment)
+    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", spaced)
+    spaced = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", " ", spaced)
+    return spaced.split()
+
+
+def org_display_name(segment: str, text: str = "") -> str:
+    """How the article itself writes the org in `segment`, else the segment
+    spelled out. Tries the whole name, then shorter leading runs of it (never
+    a single word of a longer name: "Liquid" alone names nothing), and takes
+    the article's own spelling, so "MultiverseComputingCAI" is the
+    "Multiverse Computing" the post names in its own text."""
+    words = _org_words(segment)
+    if not words:
+        return segment
+    for k in range(len(words), 0 if len(words) == 1 else 1, -1):
+        pattern = r"(?<![\w-])" + r"[\s-]*".join(re.escape(w) for w in words[:k]) + r"(?![\w-])"
+        found = Counter(m.group(0) for m in re.finditer(pattern, text or "", re.I))
+        if found:
+            return found.most_common(1)[0][0]
+    return " ".join(words)
+
+
+def outlet_of(url: str, text: str = "") -> str:
+    """Who published the article at `url`: the site owner, or, for a post a
+    site hosts for another org, that org as the article's text writes it."""
+    org = hosted_org(url)
+    if org:
+        return org_display_name(org, text)
+    return _site_owner(url)
+
+
+def recomputed_outlet(packet: Packet) -> str | None:
+    """The outlet `packet` would get from today's outlet_of, when that differs
+    from the saved one, else None. Only hosted-org posts are recomputed: a
+    regular packet's outlet is the feed's own name, which no URL rule knows."""
+    src = packet.source
+    if not hosted_org(src.url):
+        return None
+    new = outlet_of(src.url, src.text)
+    return new if new != src.outlet else None
 
 
 def topic_of(url: str) -> str:
@@ -133,7 +208,7 @@ def _unique(base: str, taken: set[str]) -> str:
 
 def make_source(url: str, title: str, text: str, published: str = "",
                 outlet: str = "") -> Source:
-    return Source(url=url, title=title.strip(), outlet=outlet or outlet_of(url),
+    return Source(url=url, title=title.strip(), outlet=outlet or outlet_of(url, text),
                   published=published, text=text, spans=split_spans(text))
 
 
@@ -667,7 +742,27 @@ def main(argv: list[str] | None = None) -> int:
                    help="overwrite existing packets (and re-fetch every regular feed)")
     ls = sub.add_parser("list", help="list saved packets")
     ls.add_argument("--tag", action="append", default=[], help="filter: packets with ALL tags")
+    ou = sub.add_parser("outlets", help="show saved packets whose outlet outlet_of now "
+                                        "gives differently (--write to save them)")
+    ou.add_argument("--write", action="store_true",
+                    help="rewrite those packets with the new outlet (overwrites them)")
     args = ap.parse_args(argv)
+
+    if args.cmd == "outlets":
+        changed = []
+        for p in load_packets():
+            new = recomputed_outlet(p)
+            if new is not None:
+                print(f"{p.id}: {p.source.outlet!r} -> {new!r}  ({p.source.url})")
+                p.source.outlet = new
+                changed.append(p)
+        if args.write and changed:
+            written, _ = save_packets(changed, force=True)
+            print(f"rewrote {len(written)} packet(s) in {_packets_dir()}")
+        else:
+            print(f"{len(changed)} packet(s) would change"
+                  + ("" if args.write else "; nothing written (use --write)"))
+        return 0
 
     if args.cmd == "build":
         built: list[Packet] = []
@@ -704,6 +799,8 @@ if __name__ == "__main__" and len(sys.argv) == 1:
     assert topic_of("https://openai.com/index/asana") == "ai"
     assert topic_of("https://arstechnica.com/tech-policy/2026/08/x/") == "policy"
     assert outlet_of("https://www.theverge.com/a/1") == "The Verge"
+    assert outlet_of("https://huggingface.co/blog/LiquidAI/qad") == "Liquid AI"
+    assert outlet_of("https://huggingface.co/blog/some-post") == "Hugging Face"
     assert _url_month("https://arstechnica.com/apple/2026/08/x/") == "2026-08"
     rss = (b"<?xml version='1.0'?><rss><channel><item><title>A</title>"
            b"<link>https://example.com/a</link><pubDate>Tue, 15 Dec 2026 10:00:00 GMT</pubDate>"

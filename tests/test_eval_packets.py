@@ -396,3 +396,59 @@ def test_real_v1_transition_leaks_are_all_tagged():
     for part in ("grok-exfiltrates", "meta-ai-glasses", "lfm25-dspark"):
         hit = [p for i, p in base.items() if part in i]
         assert hit and "v1_failure" in hit[0].tags and "breach at Microsoft" in hit[0].notes, part
+
+
+# ------------------------------------------------------------- publisher
+
+
+LIQUID = "https://huggingface.co/blog/LiquidAI/qad"
+
+
+def test_a_post_a_site_hosts_for_an_org_is_published_by_that_org():
+    # Baseline 5 shipped "Hugging Face says" for Liquid AI's own release posts.
+    assert P.outlet_of(LIQUID) == "Liquid AI"                        # path spelled out
+    assert P.outlet_of(LIQUID, "Today Liquid AI releases QAD.") == "Liquid AI"
+    assert P.outlet_of("https://huggingface.co/blog/Dharma-AI/gpu-pt2") == "Dharma AI"
+    # The article's own spelling wins, and a trailing path token it never
+    # writes is dropped rather than invented.
+    assert P.outlet_of("https://huggingface.co/blog/MultiverseComputingCAI/qah",
+                       "This work is part of Multiverse Computing's research.") \
+        == "Multiverse Computing"
+    assert P.outlet_of("https://huggingface.co/blog/nvidia/x", "NVIDIA ships it.") == "NVIDIA"
+    # One word of a longer name never stands for it.
+    assert P.outlet_of(LIQUID, "A liquid cooling loop.") == "Liquid AI"
+
+
+def test_the_sites_own_posts_and_other_sites_keep_their_owner():
+    assert P.outlet_of("https://huggingface.co/blog/smollm3") == "Hugging Face"
+    assert P.outlet_of("https://huggingface.co/blog/huggingface/some-post") == "Hugging Face"
+    assert P.outlet_of("https://huggingface.co/blog/zh/smollm3") == "Hugging Face"
+    assert P.outlet_of("https://huggingface.co/LiquidAI/LFM2.5-2.6B") == "Hugging Face"
+    assert P.outlet_of(ASANA) == "OpenAI"
+    assert P.outlet_of("https://www.theguardian.com/football/2026/dec/16/x") == "The Guardian"
+    assert P.hosted_org(ASANA) == "" and P.hosted_org(LIQUID) == "LiquidAI"
+
+
+def _hosted_packet(outlet: str, url: str = LIQUID, tags=("v1", "ai")) -> Packet:
+    from hyperfeed.records import Source
+    return Packet("v1-qad", list(tags), Source(url, "QAD", outlet, "", "We release QAD.", []))
+
+
+def test_recomputed_outlet_changes_only_hosted_posts_with_a_stale_outlet():
+    assert P.recomputed_outlet(_hosted_packet("Hugging Face")) == "Liquid AI"
+    assert P.recomputed_outlet(_hosted_packet("Liquid AI")) is None
+    # A regular packet's outlet is its feed's own name: never recomputed.
+    assert P.recomputed_outlet(_hosted_packet("Variety", "https://variety.com/2026/x/",
+                                              ("regular", "culture"))) is None
+
+
+def test_outlets_command_reports_and_writes_only_with_write(dirs, capsys):
+    _, ev = dirs
+    P.save_packets([_hosted_packet("Hugging Face")])
+    assert P.main(["outlets"]) == 0
+    out = capsys.readouterr().out
+    assert "v1-qad: 'Hugging Face' -> 'Liquid AI'" in out and "nothing written" in out
+    assert P.load_packets()[0].source.outlet == "Hugging Face"
+    assert P.main(["outlets", "--write"]) == 0
+    assert P.load_packets()[0].source.outlet == "Liquid AI"
+    assert P.main(["outlets"]) == 0 and "0 packet(s) would change" in capsys.readouterr().out

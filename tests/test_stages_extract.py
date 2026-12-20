@@ -208,3 +208,14 @@ def test_live_extract_schema_is_accepted():
     got = ex.extract(src)
     print([(f.id, f.ok, f.kind, f.status, f.span_ids, f.text) for f in got])
     assert got and all(set(f.span_ids) <= {1, 2} for f in got)
+
+
+def test_attribution_rules_name_the_publisher_the_author_and_the_customer():
+    # Baseline 5: "Asana says" for OpenAI's narration of its Asana customer
+    # story, "The Guardian argues" for a signed column, "Google notes" where
+    # Ars spoke in its own voice.
+    system = " ".join(ex.SYSTEM_PROMPT.lower().split())
+    assert "we, us and our are that publisher" in system
+    assert "customers or its partners" in system and "attribute the fact to the publisher" in system
+    assert "author the article names" in system
+    assert "never add a" in system
