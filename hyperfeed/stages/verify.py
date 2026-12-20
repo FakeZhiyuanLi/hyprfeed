@@ -255,6 +255,18 @@ class _Unit:
         return "headline" if self.part == "headline" else f"{self.part} {self.sentence.idx}"
 
 
+_ORPHAN_RE = re.compile(
+    r"^\W*(?:(?:[Tt]he|[Tt]his|[Tt]hese|[Tt]hat|[Tt]hose|[Ii]ts|[Tt]heir)\s+"
+    r"(?:[a-z][\w'\u2019-]*\s+){0,2}?[a-z][\w'\u2019-]*\b|(?:[Ii]t|[Tt]hey|[Hh]e|[Ss]he)\b)")
+
+
+def orphan_opening(text: str) -> bool:
+    """Would this sentence, opening a story, leave its subject unnamed? A
+    determiner and lowercase nouns ("The company's platform", "The
+    operators") or a pronoun. "The DSpark models" names something."""
+    return bool(_ORPHAN_RE.match(text or ""))
+
+
 def headline_sentence(variant: Variant) -> Sentence:
     """The headline as a fact sentence citing every bullet's facts (or, with no
     bullets, every fact the spoken sentences cite)."""
@@ -853,6 +865,21 @@ def verify_variant(variant: Variant, facts: dict[str, Fact], spans: dict[int, Sp
             s.deleted = True
             s.delete_reason = "antecedent_deleted"
         previous = s
+
+    # The opening names the story's subject. When it was deleted, a sentence
+    # that now opens the story with "The company ..." or "The operators ..."
+    # names nothing: the listener never learns whose company. Twenty stored
+    # stories shipped that way. Delete such openers until one names its own
+    # subject; the minimum below then decides whether a story is left.
+    if current.sentences and current.sentences[0].deleted:
+        for s in current.sentences[1:]:
+            if s.deleted:
+                continue
+            if orphan_opening(s.text):
+                s.deleted = True
+                s.delete_reason = "opening_lost"
+                continue
+            break
 
     survivors = [s for s in current.sentences if not s.deleted and s.type == "fact"]
     if story_level:

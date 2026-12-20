@@ -971,3 +971,36 @@ def test_the_second_headline_citation_spends_no_granite_once_the_first_settled_i
     assert json.loads(out.detail)["headline"]["final"] == "pass"
     assert [c for c in granite.calls if c[1] == head] == [] and budget.remaining == 5
 
+
+
+# ------------------------------------------------------------ orphaned openers
+# Twenty stored stories lost their opening sentence and then opened on "The
+# company ..." or "The operators ...": the listener never heard whose.
+
+@pytest.mark.parametrize("text,orphan", [
+    ("The company announced a button.", True), ("The operators prompted ChatGPT.", True),
+    ("It shipped in March.", True), ("Their platform grew.", True),
+    ("These tools are older.", True), ("The DSpark draft models deliver 3x.", False),
+    ("The Oakland Roots folded.", False), ("The Bank of England meets Thursday.", False),
+    ("OpenAI said it slowed.", False), ("Hedge funds bought.", False),
+    ("The 2.6B model leads.", False),
+])
+def test_orphan_opening(text, orphan):
+    assert vf.orphan_opening(text) is orphan
+
+
+def test_orphaned_opener_is_deleted_when_the_opening_was(clean_checks):
+    clean_checks["bad"]["Harbor Robotics will ship its Tern 3 arm in March."] = "status_word"
+    v = variant(sentences=[("Harbor Robotics will ship its Tern 3 arm in March.", "fact", ["f1"]),
+                           ("The arm costs $4,200.", "fact", ["f2"]),
+                           ("Harbor Robotics sells the Tern 3 arm for $4,200.", "fact", ["f2"]),
+                           ("Harbor Robotics makes arms for small shops.", "fact", ["f3"])])
+    out, *_ = run(v, model=Model(repair=[gateway.BadJSON("x", "{")]))
+    s = out.sentences
+    assert s[0].deleted and s[1].deleted and s[1].delete_reason == "opening_lost"
+    assert not s[2].deleted and not s[3].deleted and not out.dropped
+
+
+def test_a_definite_opener_stays_when_the_opening_did(clean_checks):
+    out, *_ = run()
+    assert not out.sentences[1].deleted
