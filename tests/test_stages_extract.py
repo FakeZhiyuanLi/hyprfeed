@@ -101,7 +101,8 @@ def test_ids_are_sequential_and_follow_prior_facts(passthrough_checks):
     assert [f.id for f in got] == ["f1", "f2"]
     assert got[1].span_ids == [2]  # duplicates collapsed
     assert got[1].figures[0].value == "$4,200"
-    assert [s for _, s in passthrough_checks] == [[1, 2, 3], [1, 2, 3]]
+    # the article spans, plus span 0: the byline naming the publisher
+    assert [s for _, s in passthrough_checks] == [[0, 1, 2, 3], [0, 1, 2, 3]]
 
     stub = Stub({"facts": [fact_item()]})
     got = ex.extract(source(), call=stub, prior_facts=[Fact("f3", "x", "event", [1]),

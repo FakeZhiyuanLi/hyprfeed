@@ -30,7 +30,8 @@ from typing import Callable, Iterable
 
 from hyperfeed import config
 from hyperfeed.providers import gateway
-from hyperfeed.records import FACT_KINDS, FACT_ROLES, STATUS_WORDS, Fact, Figure, Source, Span
+from hyperfeed.records import (FACT_KINDS, FACT_ROLES, STATUS_WORDS, Fact, Figure, Source, Span,
+                               check_spans)
 
 PURPOSE = "extract"
 # Spans shown to the model, by estimated tokens (chars / CHARS_PER_TOKEN).
@@ -231,7 +232,7 @@ def extract(source: Source, *, call: Callable = gateway.json_call,
             messages = messages + [{"role": "user", "content": (
                 f"Your previous reply was rejected ({exc.kind}). Reply again with "
                 "JSON that matches the schema.")}]
-    spans_by_id = {s.id: s for s in source.spans}
+    spans_by_id = check_spans(source)
     budget_note = None
     if len(shown) < len(source.spans):
         budget_note = {"blocking": False, "shown_through": shown[-1].id,

@@ -295,6 +295,8 @@ def check_fact(fact: Fact, spans: dict[int, Span]) -> Fact:
 
         if fact.attribution:
             near = " ".join(x.text for x in _neighbours(spans, fact.span_ids, window=2))
+            if 0 in spans:                      # the byline: the publisher's own claims
+                near += " " + spans[0].text
             named = names_mod.speaker_named(fact.attribution, near)
             _set(fact, "attribution", named,
                  "ok" if named else f"{fact.attribution!r} is not named within two "

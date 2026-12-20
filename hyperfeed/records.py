@@ -150,3 +150,26 @@ if __name__ == "__main__":
     v = Variant("s1", "full", ["f1"], "H", [Sentence(0, "b", "fact", ["f1"])], [Sentence(0, "s", "fact", ["f1"])])
     assert variant_from(to_dict(v)) == v
     print("types OK")
+
+
+# The article's publisher is part of the source: "OpenAI says it banned ..."
+# is true of a post on openai.com that only ever says "we". Checks read span
+# 0, a byline, alongside the article's own sentences (which start at 1); the
+# extractor never sees it and so no fact can cite it. Without it, the first
+# run that attributed claims deleted 11 of 14 sentences of OpenAI's own report
+# as naming someone "not named anywhere in the source".
+BYLINE_SPAN_ID = 0
+
+
+def byline(source: "Source") -> Span | None:
+    outlet = (source.outlet or "").strip()
+    return Span(BYLINE_SPAN_ID, f"This article was published by {outlet}.") if outlet else None
+
+
+def check_spans(source: "Source") -> dict[int, Span]:
+    """The spans checks read: the article's sentences by id, plus the byline."""
+    spans = {s.id: s for s in source.spans}
+    if BYLINE_SPAN_ID in spans:
+        raise ValueError("span ids start at 1; 0 is the byline")
+    b = byline(source)
+    return ({BYLINE_SPAN_ID: b} if b else {}) | spans

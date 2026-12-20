@@ -61,7 +61,7 @@ from hyperfeed.checks import numbers
 from hyperfeed.eval import mutations as mutation_lib
 from hyperfeed.eval import packets as packet_lib
 from hyperfeed.providers import gateway, verifiers
-from hyperfeed.records import Fact, Packet, Span, Variant, to_dict
+from hyperfeed.records import Fact, Packet, Span, Variant, check_spans, to_dict
 from hyperfeed.stages import extract as extract_stage
 from hyperfeed.stages import verify as verify_stage
 from hyperfeed.stages import write as write_stage
@@ -532,7 +532,7 @@ def score_mutations(packet: Packet, verified: Variant, facts: dict[str, Fact],
 
 def run_packet(packet: Packet, sample: int, ctx: _Context) -> dict:
     """Everything for one packet and sample, as the JSON record written to disk."""
-    spans = {s.id: s for s in packet.source.spans}
+    spans = check_spans(packet.source)
     timings: dict[str, float] = {}
     record: dict[str, Any] = {
         "packet_id": packet.id, "sample": sample, "tags": list(packet.tags),
