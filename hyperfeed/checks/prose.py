@@ -296,6 +296,63 @@ NEAR_DUPLICATE_RATIO = 0.9
 NEAR_DUPLICATE_MIN_WORDS = 5
 OPENING_WORDS = 5
 
+_CASED_RE = re.compile(r"[A-Za-z0-9]+(?:'[A-Za-z]+)?")
+
+
+def _cased(text: str) -> list[str]:
+    """_words with the case kept, token for token."""
+    return _CASED_RE.findall((text or "").replace("\u2019", "'"))
+
+
+def _shared_prefix(a: list[str], b: list[str]) -> int:
+    n = 0
+    for x, y in zip(a, b):
+        if x != y:
+            break
+        n += 1
+    return n
+
+
+def _names_or_figures(text: str, upto: int) -> bool:
+    """Do the first `upto` words carry a name or a figure: a word with a
+    capital or a digit, the sentence's first word excepted (it is
+    capitalised either way)?"""
+    return any(any(c.isupper() or c.isdigit() for c in w) for w in _cased(text)[1:upto])
+
+
+def opening_defect(a: Sentence, wa: list[str], b: Sentence, wb: list[str]) -> Defect | None:
+    """Judge sentence `b` opening like the earlier sentence `a` (word lists
+    from _words). None when they share fewer than OPENING_WORDS words.
+
+    The check exists for a STUCK writer (v1 run45, run55), and blocks only
+    the two shapes one takes:
+      * a TURN said twice: both are transitions, or one is and the opening
+        they share is a phrase with no name or figure in it;
+      * a sentence RESTARTED: past the shared opening, `b` says no word that
+        `a` did not already say.
+    Sharing a subject and its verb ("The M6 has a 12-core CPU" / "The M6 has
+    a 12-core GPU"), an attribution ("404 Media reported that") or a list's
+    frame is how true sentences about one subject read. Baseline 5 deleted
+    seven true sentences for it when repair kept the opening, so that case is
+    advisory (`shared_opening`): style, never a reason to delete a fact.
+    Whole sentences said again are duplicate and near_duplicate's job.
+    """
+    shared = _shared_prefix(wa, wb)
+    if shared < OPENING_WORDS:
+        return None
+    opening = " ".join(wb[:shared])
+    where = f"opens with the same {shared} words as sentence {a.idx}"
+    turns = (a.type, b.type).count("transition")
+    if turns == 2 or (turns == 1 and not _names_or_figures(b.text, shared)):
+        why = "a transition said twice"
+    elif set(wb[shared:]) <= set(wa):
+        why = "the same sentence restarted, adding no word of its own"
+    else:
+        return Defect("shared_opening", False,
+                      f"{where}: {opening!r}; a shared subject or attribution "
+                      f"(style only)", b.idx)
+    return Defect("repeated_opening", True, f"{where}, {why}: {opening!r}", b.idx)
+
 
 def story_problems(sentences: list[Sentence], *,
                    episode_end: bool = False) -> list[Defect]:
@@ -341,16 +398,15 @@ def story_problems(sentences: list[Sentence], *,
                 out.append(Defect("near_duplicate", True,
                                   f"nearly repeats sentence {a.idx} "
                                   f"({ratio:.0%} the same words)", b.idx))
-    openings: dict[str, tuple[int, list[str]]] = {}
+    openings: dict[str, tuple[Sentence, list[str]]] = {}
     for s, words in keyed:
-        if len(words) < OPENING_WORDS + 1:
+        if len(words) < OPENING_WORDS:
             continue
-        opening = " ".join(words[:OPENING_WORDS])
-        first = openings.setdefault(opening, (s.idx, words))
-        if first[0] != s.idx and first[1] != words:  # exact repeats reported above
-            out.append(Defect("repeated_opening", True,
-                              f"opens with the same {OPENING_WORDS} words as "
-                              f"sentence {first[0]}: {opening!r}", s.idx))
+        first = openings.setdefault(" ".join(words[:OPENING_WORDS]), (s, words))
+        if first[0] is not s and first[1] != words:  # exact repeats reported above
+            d = opening_defect(first[0], first[1], s, words)
+            if d is not None:
+                out.append(d)
     allowed = texts[-1].idx if (episode_end and texts) else None
     where = "before the end of the episode" if episode_end else "inside a story"
     for s in texts:
@@ -389,4 +445,10 @@ if __name__ == "__main__":
              "Take care.", "Signing off."], start=1)]
     assert sum(d.check == "signoff" for d in story_problems(run56)) == 5
     assert sum(d.check == "signoff" for d in story_problems(run56, episode_end=True)) == 4
+    specs = [Sentence(0, "The M6 has a 12-core CPU.", "fact", ["f1"]),
+             Sentence(1, "The M6 has a 12-core GPU.", "fact", ["f2"])]
+    assert [(d.check, d.blocking) for d in story_problems(specs)] == [("shared_opening", False)]
+    turns = [Sentence(0, "Unrelated, and worth a few minutes.", "transition"),
+             Sentence(1, "Unrelated, and worth a few minutes: a cheaper chip.", "transition")]
+    assert [(d.check, d.blocking) for d in story_problems(turns)] == [("repeated_opening", True)]
     print("prose OK")
