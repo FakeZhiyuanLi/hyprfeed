@@ -313,11 +313,36 @@ def _shared_prefix(a: list[str], b: list[str]) -> int:
     return n
 
 
+# Words that open a sentence without naming anything. A capitalised first
+# word outside this set is read as a name: the first word is capitalised
+# either way, so its case alone says nothing, and "OpenAI says it will"
+# shares a subject, not a turn. Missing a word here only makes a repeat
+# advisory, never blocking.
+_PLAIN_OPENERS = frozenset("""
+a an the this that these those it its they their there here
+now then next so and but or yet also still even only just
+meanwhile staying turning moving back over elsewhere separately unrelated
+finally first second third last another one some several many more most other
+in on at for with to from of by as after before while when where
+which what why how across beyond into onto toward towards about against
+""".split())
+
+TURN_TYPES = ("transition", "context")
+
+
 def _names_or_figures(text: str, upto: int) -> bool:
-    """Do the first `upto` words carry a name or a figure: a word with a
-    capital or a digit, the sentence's first word excepted (it is
-    capitalised either way)?"""
-    return any(any(c.isupper() or c.isdigit() for c in w) for w in _cased(text)[1:upto])
+    """Do the first `upto` words carry a name or a figure? A word with a
+    capital or a digit counts, except that the sentence's FIRST word counts
+    only when it has a digit, a capital past its first letter, or is not a
+    plain opener (_PLAIN_OPENERS)."""
+    words = _cased(text)[:upto]
+    if not words:
+        return False
+    head = words[0]
+    if (any(c.isdigit() for c in head) or any(c.isupper() for c in head[1:])
+            or head.lower() not in _PLAIN_OPENERS):
+        return True
+    return any(any(c.isupper() or c.isdigit() for c in w) for w in words[1:])
 
 
 def opening_defect(a: Sentence, wa: list[str], b: Sentence, wb: list[str]) -> Defect | None:
@@ -326,8 +351,10 @@ def opening_defect(a: Sentence, wa: list[str], b: Sentence, wb: list[str]) -> De
 
     The check exists for a STUCK writer (v1 run45, run55), and blocks only
     the two shapes one takes:
-      * a TURN said twice: both are transitions, or one is and the opening
-        they share is a phrase with no name or figure in it;
+      * a TURN said twice: both are transitions, or one is a transition or
+        a context line and the opening they share has no name or figure in
+        it. The defect goes on the TURN, never on a fact sentence, so a
+        fact that reuses a turn as its lead-in loses the turn, not itself;
       * a sentence RESTARTED: past the shared opening, `b` says no word that
         `a` did not already say.
     Sharing a subject and its verb ("The M6 has a 12-core CPU" / "The M6 has
@@ -341,17 +368,24 @@ def opening_defect(a: Sentence, wa: list[str], b: Sentence, wb: list[str]) -> De
     if shared < OPENING_WORDS:
         return None
     opening = " ".join(wb[:shared])
-    where = f"opens with the same {shared} words as sentence {a.idx}"
-    turns = (a.type, b.type).count("transition")
-    if turns == 2 or (turns == 1 and not _names_or_figures(b.text, shared)):
-        why = "a transition said twice"
-    elif set(wb[shared:]) <= set(wa):
-        why = "the same sentence restarted, adding no word of its own"
-    else:
-        return Defect("shared_opening", False,
-                      f"{where}: {opening!r}; a shared subject or attribution "
-                      f"(style only)", b.idx)
-    return Defect("repeated_opening", True, f"{where}, {why}: {opening!r}", b.idx)
+    where = f"opens with the same {shared} words as sentence"
+    named = _names_or_figures(a.text, shared) or _names_or_figures(b.text, shared)
+    if a.type == b.type == "transition":
+        return Defect("repeated_opening", True,
+                      f"{where} {a.idx}, a transition said twice: {opening!r}", b.idx)
+    if b.type in TURN_TYPES and not named:
+        return Defect("repeated_opening", True,
+                      f"{where} {a.idx}, a turn said twice: {opening!r}", b.idx)
+    if a.type in TURN_TYPES and not named:
+        return Defect("repeated_opening", True,
+                      f"{where} {b.idx}, a turn said twice: {opening!r}", a.idx)
+    if set(wb[shared:]) <= set(wa):
+        return Defect("repeated_opening", True,
+                      f"{where} {a.idx}, the same sentence restarted, adding no "
+                      f"word of its own: {opening!r}", b.idx)
+    return Defect("shared_opening", False,
+                  f"{where} {a.idx}: {opening!r}; a shared subject or attribution "
+                  f"(style only)", b.idx)
 
 
 def story_problems(sentences: list[Sentence], *,
@@ -398,14 +432,23 @@ def story_problems(sentences: list[Sentence], *,
                 out.append(Defect("near_duplicate", True,
                                   f"nearly repeats sentence {a.idx} "
                                   f"({ratio:.0%} the same words)", b.idx))
-    openings: dict[str, tuple[Sentence, list[str]]] = {}
+    # Each sentence is judged against EVERY earlier one with its opening, not
+    # only the first: two turns repeating each other must not escape because
+    # a fact held the opening before them. Blocking results all count (one
+    # per sentence); an advisory is kept only when nothing blocked.
+    openings: dict[str, list[tuple[Sentence, list[str]]]] = {}
+    flagged: set[tuple[str, int | None]] = set()
     for s, words in keyed:
         if len(words) < OPENING_WORDS:
             continue
-        first = openings.setdefault(" ".join(words[:OPENING_WORDS]), (s, words))
-        if first[0] is not s and first[1] != words:  # exact repeats reported above
-            d = opening_defect(first[0], first[1], s, words)
-            if d is not None:
+        earlier = openings.setdefault(" ".join(words[:OPENING_WORDS]), [])
+        found = [d for a, wa in earlier if wa != words  # exact repeats reported above
+                 for d in [opening_defect(a, wa, s, words)] if d is not None]
+        earlier.append((s, words))
+        found = [d for d in found if d.blocking] or found[:1]
+        for d in found:
+            if (d.check, d.idx) not in flagged:
+                flagged.add((d.check, d.idx))
                 out.append(d)
     allowed = texts[-1].idx if (episode_end and texts) else None
     where = "before the end of the episode" if episode_end else "inside a story"
@@ -451,4 +494,8 @@ if __name__ == "__main__":
     turns = [Sentence(0, "Unrelated, and worth a few minutes.", "transition"),
              Sentence(1, "Unrelated, and worth a few minutes: a cheaper chip.", "transition")]
     assert [(d.check, d.blocking) for d in story_problems(turns)] == [("repeated_opening", True)]
+    lead_in = [Sentence(0, "Then, to the other half of the deal.", "transition"),
+               Sentence(1, "Then, to the other half of the deal, Apple sold 4 million units.",
+                        "fact", ["f1"])]
+    assert [(d.check, d.idx) for d in story_problems(lead_in)] == [("repeated_opening", 0)]
     print("prose OK")

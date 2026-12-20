@@ -172,14 +172,19 @@ def test_run55_repeated_transition_is_caught_at_any_length():
 
 
 def test_near_duplicates_and_shared_openings():
-    story = _story("The M5 chip runs local models twice as fast as the M4.",
-                   "The M5 chip runs local models twice as fast as the M4 did.",
-                   "The M5 chip runs local apps on every new MacBook Pro this year.")
+    texts = ("The M5 chip runs local models twice as fast as the M4.",
+             "The M5 chip runs local models twice as fast as the M4 did.",
+             "The M5 chip runs local apps on every new MacBook Pro this year.")
+    story = [Sentence(i, t, "fact", ["f1"]) for i, t in enumerate(texts)]
     found = {(d.check, d.idx, d.blocking) for d in story_problems(story)}
     assert ("near_duplicate", 1, True) in found
     # A shared subject and verb is how two facts about one chip read.
     assert ("shared_opening", 2, False) in found
     assert not [d for d in story_problems(story) if d.check == "repeated_opening"]
+    # Two TRANSITIONS opening alike are a stuck writer, names or not
+    # (run55 said "Staying with Quantization-Aware Healing" four times).
+    found = {(d.check, d.idx, d.blocking) for d in story_problems(_story(*texts))}
+    assert ("repeated_opening", 2, True) in found
 
 
 def _typed(*pairs):
@@ -249,11 +254,65 @@ def test_run45_a_turn_said_twice_blocks():
     assert _openings(story) == [("repeated_opening", 2, True)]
 
 
-def test_a_transition_reused_as_a_facts_lead_in_blocks():
+def test_a_transition_reused_as_a_facts_lead_in_blocks_the_transition():
+    # The defect goes on the turn whatever the order: a fact is never
+    # deleted for repeating a turn, the turn is.
+    fact = "Then, to the other half of the deal, Apple sold 4 million units."
     story = _typed(("transition", "Then, to the other half of the deal."),
-                   ("fact", "Apple shipped the M5 in October."),
-                   ("fact", "Then, to the other half of the deal, Apple sold 4 million units."))
+                   ("fact", "Apple shipped the M5 in October."), ("fact", fact))
+    assert _openings(story) == [("repeated_opening", 0, True)]
+    story = _typed(("fact", fact), ("fact", "Apple shipped the M5 in October."),
+                   ("transition", "Then, to the other half of the deal."))
     assert _openings(story) == [("repeated_opening", 2, True)]
+
+
+@pytest.mark.parametrize("turn,fact", [
+    ("OpenAI says it will not stop there.",
+     "OpenAI says it will not show ads to Plus or Pro users."),
+    ("Google said it is not done yet.",
+     "Google said it is not raising Workspace prices this year."),
+    ("404 Media reported that the case is not closed.",
+     "404 Media reported that the Airtag was tracked to a facility in Las Vegas."),
+])
+def test_a_one_word_subject_opening_a_sentence_is_a_name(turn, fact):
+    # The first word is capitalised either way, but a subject there is still
+    # a name: a turn sharing only it and an attribution frame is advisory.
+    for story in (_typed(("transition", turn), ("fact", fact)),
+                  _typed(("fact", fact), ("transition", turn))):
+        assert _openings(story) == [("shared_opening", 1, False)]
+
+
+@pytest.mark.parametrize("first,second", [
+    ("Unrelated, and worth a few minutes: a cheaper chip.",
+     "Unrelated, and worth a few minutes: a new lawsuit."),
+    ("Here is a look at the new pricing.", "Here is a look at the new chip."),
+])
+def test_a_turn_typed_as_context_said_twice_blocks(first, second):
+    # The writer types the same frame as transition and as context.
+    story = _typed(("context", first), ("fact", "Apple shipped the M5 in October."),
+                   ("context", second))
+    assert _openings(story) == [("repeated_opening", 2, True)]
+    story = _typed(("transition", first), ("fact", "Apple shipped the M5 in October."),
+                   ("context", second))
+    assert _openings(story) == [("repeated_opening", 2, True)]
+
+
+def test_context_lines_sharing_a_named_subject_are_advisory():
+    # Context lines carry names; two about one subject are not a stuck turn.
+    story = _typed(("context", "American air travel has faced a series of accidents."),
+                   ("fact", "The FAA grounded 40 aircraft in March."),
+                   ("context", "American air travel has faced growing safety challenges."))
+    assert _openings(story) == [("shared_opening", 2, False)]
+
+
+def test_two_turns_repeating_each_other_block_after_a_fact_held_the_opening():
+    # run55's shape with varied tails. Each sentence is judged against every
+    # earlier one with its opening, not only the first.
+    story = _typed(("fact", "Staying with Nvidia for a moment, its revenue rose 10 percent."),
+                   ("transition", "Staying with Nvidia for a moment, the chips."),
+                   ("fact", "The H300 ships in March."),
+                   ("transition", "Staying with Nvidia for a moment, the pricing."))
+    assert _openings(story) == [("shared_opening", 1, False), ("repeated_opening", 3, True)]
 
 
 def test_a_transition_sharing_only_a_named_subject_is_advisory():
