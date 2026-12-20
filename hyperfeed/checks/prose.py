@@ -96,6 +96,17 @@ BANNED_FORMS: tuple[tuple[str, str, bool], ...] = (
 # Whole-sentence sign-off phrases. A sentence is a sign-off when nothing but
 # these phrases and filler remains once they are removed.
 SIGNOFF_PATTERNS: tuple[str, ...] = (
+    # Longer forms first: each pattern is removed in turn, and a bare
+    # "stay tuned" taken first would leave "for more on this story" behind.
+    r"stay tuned(?: for (?:more|updates|further updates|details|what comes next))?"
+    r"(?: on (?:this|that|the) (?:story|one|developing story|front))?",
+    r"watch this space",
+    r"(?:we'?ll|we will|i'?ll|i will) keep you (?:posted|updated|informed)"
+    r"(?: (?:as|while) (?:this|it|the story|things) (?:develops?|unfolds?|progress(?:es)?))?",
+    r"stay with us",
+    r"more (?:on (?:that|this|the story|this story) )?"
+    r"(?:tomorrow|later|soon|next time|to come|after the break)",
+    r"keep an eye (?:on|out for) (?:this space|this story|this|updates)",
     r"(?:thanks|thank you)(?: so much| all| everyone| again)? for "
     r"(?:listening|tuning in|joining(?: us)?|your time)",
     r"(?:thanks|thank you)(?: so much| all| everyone| again)?",
@@ -117,6 +128,11 @@ SIGNOFF_PATTERNS: tuple[str, ...] = (
 )
 _SIGNOFF_FILLER = frozenset("and so well everyone all folks friends again for "
                             "now today you".split())
+
+# Where a sentence that says something can have a sign-off glued on: after a
+# comma, semicolon or colon, or a spaced dash.
+_CLAUSE_SPLIT_RE = re.compile(r"\s*[,;:]\s*|\s+[-\u2013\u2014]\s+|\u2014")
+SIGNOFF_CLAUSE_MAX = 3   # trailing clauses tried together
 
 # Repair or prompt language echoed into copy.
 META_PATTERNS: tuple[tuple[str, str], ...] = (
@@ -169,6 +185,32 @@ def is_signoff(text: str) -> bool:
         return False
     rest = [w for w in _words(stripped) if w not in _SIGNOFF_FILLER]
     return not rest
+
+
+def signoff_clause(text: str) -> str | None:
+    """The sign-off glued onto the END of a sentence that says something
+    else ("..., so watch this space."), or None.
+
+    Only trailing clauses are tried, and only outside quotes. A one-word
+    tail ("is called, simply, Goodbye") and a Title Case tail (a work's
+    name) are names, not a narrator signing off.
+    """
+    own = _unquoted(text or "").replace("\u2019", "'").strip().rstrip(".!?\u2026 ")
+    parts = _CLAUSE_SPLIT_RE.split(own)
+    for k in range(1, min(SIGNOFF_CLAUSE_MAX, len(parts) - 1) + 1):
+        head = " ".join(parts[:-k])
+        if not re.search(r"[A-Za-z0-9]", head):
+            break
+        tail = ", ".join(parts[-k:]).strip()
+        words = re.findall(r"[A-Za-z']+", tail)
+        if len(words) < 2:
+            continue
+        content = [w for w in words if w.lower() not in _SIGNOFF_FILLER]
+        if content and all(w[0].isupper() for w in content):
+            continue
+        if is_signoff(tail):
+            return tail
+    return None
 
 
 _LEAD_RE = re.compile(r"^(?:(?:as \w+ (?:in|by)|according to|per|based on|from|in) )?"
@@ -309,14 +351,20 @@ def story_problems(sentences: list[Sentence], *,
             out.append(Defect("repeated_opening", True,
                               f"opens with the same {OPENING_WORDS} words as "
                               f"sentence {first[0]}: {opening!r}", s.idx))
-    signoffs = [s for s in texts if is_signoff(s.text)]
     allowed = texts[-1].idx if (episode_end and texts) else None
-    for s in signoffs:
+    where = "before the end of the episode" if episode_end else "inside a story"
+    for s in texts:
         if s.idx == allowed:
             continue
-        where = "before the end of the episode" if episode_end else "inside a story"
-        out.append(Defect("signoff", True,
-                          f"a sign-off {where}: {s.text.strip()!r}", s.idx))
+        if is_signoff(s.text):
+            out.append(Defect("signoff", True,
+                              f"a sign-off {where}: {s.text.strip()!r}", s.idx))
+            continue
+        clause = signoff_clause(s.text)
+        if clause:
+            out.append(Defect("signoff", True,
+                              f"a sign-off clause {where}: {clause!r}; end the "
+                              f"sentence where its fact ends", s.idx))
     return out
 
 

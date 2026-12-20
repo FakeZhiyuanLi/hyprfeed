@@ -621,6 +621,27 @@ Still open, and older than these fixes:
   shifted year there has no year check.
 - "Per the fact sheet" is exempt whenever the source mentions any fact sheet.
 
+## Sign-off clauses (2026-12-20)
+
+Baseline 4 missed 15 of 55 planted sign-offs. Every miss was a sign-off GLUED
+ONTO a fact sentence ("..., so watch this space."), and `is_signoff` only asks
+whether a whole sentence is nothing but a sign-off. `prose.signoff_clause` now
+tries the last one to three clauses (after a comma, semicolon, colon or spaced
+dash, outside quotes) against the same sign-off phrases, and `story_problems`
+reports a hit as a `signoff` defect, so the repair round is told to end the
+sentence where its fact ends. A one-word tail ("is called, simply, Goodbye") and
+a Title Case tail (an album called See You Tomorrow) are names, not sign-offs.
+
+Decision, taken without the owner (standing instruction of 2026-12-20): a
+sign-off clause is blocking and repaired like a whole-sentence sign-off; it is
+not trimmed in code, because the repair round already exists and a trim would
+be a second way to change shipped text.
+
+Replay over every stored run: 222 of 222 planted sign-offs flagged, 0 of 2,663
+distinct real sentences and bullets flagged. The four mutation templates are
+covered by name, so 100% is an upper bound; seven held-out phrasings in
+`tests/test_checks_prose.py` are the honest evidence that it generalises.
+
 ## Tests
 
 ```sh

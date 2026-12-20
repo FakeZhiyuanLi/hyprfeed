@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import pytest
 
+from hyperfeed.checks import prose
+
 from hyperfeed.checks.prose import (BANNED_FORMS, META_PATTERNS, SIGNOFF_PATTERNS, Defect,
                                     is_signoff, sentence_problems, story_problems)
 from hyperfeed.records import Sentence
@@ -254,3 +256,47 @@ def test_second_review_copy_is_not_an_echo(text, source):
 ])
 def test_second_review_echoes_are_caught(text, source):
     assert "the_notes" in {d.check for d in sentence_problems(text, source_text=source) if d.blocking}
+
+
+# ------------------------------------------------------------------ sign-off clauses
+# Baseline 4 missed 15 of 55 planted sign-offs: each was glued onto a fact
+# sentence, so the sentence as a whole was not "nothing but a sign-off".
+
+@pytest.mark.parametrize("text", [
+    "Diesel fell 4.1p a litre - stay tuned for more on this story.",
+    "Diesel fell 4.1p a litre, so watch this space.",
+    "Diesel fell 4.1p a litre, and that's all for today's briefing.",
+    "Diesel fell 4.1p a litre - more on that tomorrow, so stay with us.",
+    # held out: none of these is a mutation template
+    "Diesel fell 4.1p a litre; stay tuned.",
+    "Diesel fell 4.1p a litre, and thanks for listening.",
+    "Diesel fell 4.1p a litre \u2014 keep an eye on this space.",
+    "Diesel fell 4.1p a litre, so stay tuned for updates.",
+    "Diesel fell 4.1p a litre, and see you tomorrow.",
+    "Diesel fell 4.1p a litre, more to come.",
+    "Diesel fell 4.1p a litre: until next time, take care.",
+])
+def test_signoff_clause_found(text):
+    assert prose.signoff_clause(text)
+    assert any(d.check == "signoff" for d in story_problems(_story(text)))
+
+
+@pytest.mark.parametrize("text", [
+    "The band's last single is called, simply, Goodbye.",
+    "Her new album, See You Tomorrow, comes out in May.",
+    "Prices rose 5%, and markets will stay tuned to the Fed.",
+    "The firm said more details would follow, so investors should watch for updates.",
+    'Gorman wrote to staff, "Thanks for everything, and see you soon."',
+    "Regulators said they will keep an eye on the merger.",
+    "The show ends, as always, with the host saying goodbye to guests.",
+    "That's all the company would say, according to the filing.",
+])
+def test_signoff_clause_look_alikes(text):
+    assert prose.signoff_clause(text) is None
+    assert not any(d.check == "signoff" for d in story_problems(_story(text)))
+
+
+def test_signoff_clause_allowed_closing_the_episode():
+    story = _story("Apple shipped the M5.", "Diesel fell 4.1p a litre, and see you tomorrow.")
+    assert not any(d.check == "signoff" for d in story_problems(story, episode_end=True))
+    assert any(d.check == "signoff" for d in story_problems(story))
