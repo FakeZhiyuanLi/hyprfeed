@@ -14,9 +14,9 @@ status_conflict() refuses only what the source contradicts:
   B. the claim says it is OUT, the source does not, and the source says it
      is still future, proposed or rumored;
   C. the claim asserts what the source only reports as a RUMOR;
-  D. the claim says it was only PREVIEWED or teased, and the source says the
-     same thing was released then, with no pre-release stage in sight
-     (preview_conflict).
+  D. the claim says it was only PREVIEWED, and the source says the same
+     thing was released then, with no pre-release stage or preview material
+     (a trailer, first images) in sight (preview_conflict).
 A source that merely does not mention status contradicts nothing. Pure.
 """
 
@@ -79,15 +79,15 @@ _EXCLUSIONS: dict[str, tuple[str, ...]] = {
                 # Exfiltration, not a rumour: "Copilot leaked them to the
                 # attacker-controlled server" read as a rumoured leak, and
                 # rule C then refused a true sentence that said the exploit
-                # "will instruct Copilot" (baseline 5, Copilot s3). A pronoun
-                # object is exfiltration unless it went to the press or to
-                # someone named ("leaked it to Bloomberg").
-                r"\bleak(?:ed|s|ing)?\s+(?:it|them|(?:these|those)(?=\s*(?:[,;:]|to\b)))"
-                r"\b(?!\s+to\s+(?:the\s+)?(?:press\b|media\b|reporters?\b|"
-                r"journalists?\b|news\b|(?-i:[A-Z])))",
-                r"\bleak(?:ed|s|ing)?\b(?:\s+[\w'-]+){0,6}?\s+to\s+(?:the\s+|an?\s+)?"
-                r"(?:[\w-]+\s+)?(?:attacker|hacker|server|third[- ]part|"
-                r"remote\s+server|malicious)",
+                # "will instruct Copilot" (baseline 5, Copilot s3). Only by
+                # WHERE it went: a pronoun object alone ("leaked them
+                # online", "leaked it to a rival") is a press leak as often
+                # as not, and a bare "server" is where leakers post ("posted
+                # to a Discord server"). At most two words between, none a
+                # participle, so "a leaked roadmap posted to" stays a leak.
+                r"\bleak(?:ed|s|ing)?\b(?:\s+(?![\w'-]*ed\b)[\w'-]+){0,2}?\s+to\s+"
+                r"(?:the\s+|an?\s+|their\s+|its\s+)?(?:[\w-]+\s+)?"
+                r"(?:attacker|hacker|adversar|malicious|remote|external|third[- ]part)",
                 # Speculative decoding: "approaches of speculation". The
                 # "AI lab leak" above is an agent escaping its sandbox; the
                 # lab-leak THEORY is still a hypothesis.
@@ -299,23 +299,55 @@ def _realised_cue(texts: Iterable[str]) -> str:
 # be the release itself, in the first person). "Announced" and
 # "unveiled" are left out on purpose: writers use them for launches, and the
 # sentence is usually true.
+#
+# "Teased" is left out too, and so is everything that is released AS the
+# preview: releasing a trailer, first images or a short video IS teasing, so
+# "Netflix teased the fifth season" against "Netflix released a trailer for
+# the fifth season" is true, and a pre-release word anywhere in the cited
+# spans silences the rule. "The same thing" means every content word of the
+# claim's object is in the released object, names and version numbers whole:
+# one shared generic word ("GPU", "Starlink") tied "previewed its Rubin GPU"
+# to "launched its Blackwell Ultra GPU" in review.
 _PREVIEW_CLAIM_RE = re.compile(
-    r"\b(?:previewed|teased|gave\s+(?:an?\s+)?(?:preview|sneak\s+peek|early\s+look|"
-    r"first\s+look)\s+(?:of|at))\b", re.I)
+    r"\b(?:previewed|gave\s+(?:an?\s+)?preview\s+of)\b", re.I)
 _RELEASE_VERB_RES = [_cue_re(p) for p in (
     "released", "launched", "published", "rolled out", "shipped",
     "we release", "we are releasing", "we're releasing",
     "we launch", "we are launching", "we're launching")]
 _PRE_RELEASE_RE = re.compile(
     r"\b(?:preview\w*|teas(?:e|ed|es|er|ers|ing)|betas?|draft\w*|early\s+access|"
-    r"unveil\w*|show(?:ed|s|ing|n)?\s+off|showcas\w*|demo(?:s|ed|ing|nstrat\w*)?\b|"
+    r"unveil\w*|show(?:ed|s|ing|n)?\b|showcas\w*|demo(?:s|ed|ing|nstrat\w*)?\b|"
     r"reveal\w*|"
     r"introduc\w*|announc\w*|wwdc|i/o|keynote|prototyp\w*|sneak\s+peek|"
-    r"first\s+look|early\s+look|ahead\s+of\s+(?:its|the)\s+(?:release|launch))", re.I)
+    r"first\s+look|early\s+look|ahead\s+of\s+(?:its|the)\s+(?:release|launch)|"
+    # material released AS a preview
+    r"trailers?|images?|footage|videos?|clips?|renders?|renderings?|glimpse\w*|"
+    r"screenshots?|photos?|pictures?|concepts?|mock-?ups?|hint\w*|roadmaps?|"
+    r"outlines?|excerpts?|samples?|preliminary|interim|"
+    # or released to a few, which is how a preview is given
+    r"testers?|trusted|limited|employees|insiders?|waitlists?|invit\w*|"
+    r"red[- ]team\w*|alpha|experimental|canary|nightly|pilots?|trials?|testing)", re.I)
+# Launches that are not releases: a rocket ("launched Starship V3 on its
+# seventh test flight"), an inquiry, an attack.
+_NOT_A_RELEASE_RE = re.compile(
+    r"\blaunch(?:ed|es)?\b(?:\s+[\w'-]+){0,3}?\s+(?:satellites?|rockets?|missiles?|"
+    r"probes?|spacecraft|crew|astronauts?|missions?|investigations?|inquir(?:y|ies)|"
+    r"campaigns?|attacks?|offensives?|strikes?|raids?|lawsuits?|suits?|bids?|"
+    r"appeals?|reviews?)\b|"
+    r"\blaunch(?:ed|es)?\b[^.;!?]*?\b(?:from|flights?|orbit\w*|pad|lift-?off|"
+    r"into\s+space|boosters?)\b", re.I)
 _PASSIVE_BEFORE_RE = re.compile(r"\b(?:been|was|were|is|are|be|being)\s+(?:\w+\s+)?$", re.I)
 _OBJECT_STOP = frozenset("""a an the of on in at to for from with by and or but as is are was
 were be been being has have had its it this that these those their his her our your new
 which who what when where while also now then today just only some all""".split())
+# Where an object noun phrase ends ("a revised staffing target | calling
+# for ..."). On the claim's side "of" does not end it ("the fifth season of
+# Stranger Things" is one thing, and every word of it must be released); on
+# the source's side it does, because what was released is the head ("an
+# outline | of the AI bill", "the first images | of the film").
+_NP_END = frozenset("""for from to in on at by with about as into during after before
+alongside under over than that which who whom whose and or but while when where because
+since through via across amid ahead including""".split())
 _ANCHOR_RE = re.compile(
     r"\b(?:january|february|march|april|maymonth|june|july|august|september|"
     r"october|november|december|monday|tuesday|wednesday|thursday|friday|"
@@ -331,28 +363,67 @@ def _anchors(text: str) -> set[str]:
     return {" ".join(a.lower().split()) for a in _ANCHOR_RE.findall(t)}
 
 
-def _object_words(text: str, m: re.Match) -> set[str]:
-    """Content words of what the verb at `m` acts on, cut to five letters:
-    the words after it, or before it when it is passive ("GGUFs have been
-    previewed"). Within the clause."""
+def _object_key(word: str) -> str:
+    """A word as the object test compares it: a token carrying a digit
+    whole ("18", "LFM2.5-2.6B", "Q4_0"), so a version is never matched by
+    its family; a short capitalised token whole ("Model Y", "AI"); any
+    other content word cut to five letters. "" for a stop word."""
+    w = re.sub(r"^[^\w]+|[^\w]+$", "", word)
+    lw = w.lower()
+    if not lw or lw in _OBJECT_STOP:
+        return ""
+    if re.search(r"\d", lw) or (len(lw) <= 2 and w.isupper()):
+        return lw
+    return lw[:5] if len(lw) > 2 else ""
+
+
+def _bare(word: str) -> str:
+    return re.sub(r"^[^\w]+|[^\w]+$", "", word).lower()
+
+
+def _object(text: str, m: re.Match, *, claim: bool) -> list[str]:
+    """The object of the verb at `m`, as _object_key words in order: the
+    subject when the verb is passive ("QAD Q4_0 GGUFs have been
+    previewed"), else the noun phrase after it, ended by a preposition, a
+    clause word or a participle ("target | calling for"), never by a
+    gerund modifier ("staffing target"). For the claim it runs through
+    "of" and, when passive, takes the whole subject; for the source it
+    stops at "of" and keeps only the subject's last phrase, so a source
+    can only ever offer fewer words."""
     if _PASSIVE_BEFORE_RE.search(text[:m.start()]):
-        clause = re.split(r"[.!?;:,]\s", text[:m.start()])[-1]
-        words = clause.split()[-8:]
-    else:
-        clause = re.split(r"[.!?;:,](?:\s|$)", text[m.end():])[0]
-        words = clause.split()[:6]
-    out = set()
-    for w in words:
-        w = re.sub(r"^[^\w]+|[^\w]+$", "", w.lower())
-        if len(w) > 2 and w not in _OBJECT_STOP:
-            out.add(w[:5])
+        words = re.split(r"[.!?;:,]\s", text[:m.start()])[-1].split()
+        aux = len(words) - 1
+        while aux >= 0 and _bare(words[aux]) in _OBJECT_STOP:
+            aux -= 1
+        words = words[:aux + 1]
+        if claim:
+            words = words[-8:]
+        else:
+            bare = [_bare(w) for w in words]
+            if "of" in bare:
+                words, bare = words[:bare.index("of")], bare[:bare.index("of")]
+            cut = max((i for i, b in enumerate(bare) if b in _NP_END), default=-1)
+            words = words[cut + 1:]
+        return [k for k in (_object_key(w) for w in words) if k]
+    words = re.split(r"[.!?;:,](?:\s|$)", text[m.end():])[0].split()[:8]
+    bare = [_bare(w) for w in words] + [""]
+    out: list[str] = []
+    for i, w in enumerate(words):
+        if bare[i] in _NP_END or (not claim and bare[i] == "of"):
+            break
+        if len(bare[i]) > 5 and bare[i].endswith("ing") and (
+                bare[i + 1] in _NP_END or bare[i + 1] in _OBJECT_STOP
+                or not bare[i + 1] or bare[i + 1][0].isdigit()):
+            break
+        if (k := _object_key(w)):
+            out.append(k)
     return out
 
 
 def preview_conflict(claimed_text: str, span_texts: Iterable[str]) -> str | None:
-    """Rule D: the claim says it was only previewed or teased; a cited span
-    says the same thing was released, and no cited span mentions any
-    pre-release stage. None otherwise."""
+    """Rule D: the claim says it was only previewed; a cited span says the
+    same thing was released at the same time, and no cited span mentions
+    any pre-release stage or preview material. None otherwise."""
     claim = (claimed_text or "").replace("’", "'")
     texts = [t.replace("’", "'") for t in span_texts if t]
     pm = _PREVIEW_CLAIM_RE.search(claim)
@@ -366,7 +437,10 @@ def preview_conflict(claimed_text: str, span_texts: Iterable[str]) -> str | None
         for pre in _PRE_RELEASE_RE.finditer(t):
             if not (pre.group(0).lower().startswith("draft") and _excluded("proposed", t, pre)):
                 return None
-    want = _object_words(claim, pm)
+    want = set(_object(claim, pm, claim=True))
+    # One content word is not an identity ("previewed its chip").
+    if len(want) < 2:
+        return None
     times = _anchors(claim)
     for t in texts:
         if not times <= _anchors(t):
@@ -375,13 +449,19 @@ def preview_conflict(claimed_text: str, span_texts: Iterable[str]) -> str | None
             for m in p.finditer(t):
                 if _excluded("available", t, m) or _realised_reading(t, m) != "realised":
                     continue
+                if any(n.start() <= m.start() < n.end() for n in _NOT_A_RELEASE_RE.finditer(t)):
+                    continue
                 # With no time in the claim, "Apple previewed iOS 27" may be
                 # about a preview months before "Apple released iOS 27 on
                 # Monday". Only a launch post in the first person ("Today, we
                 # release ...") leaves no earlier preview to describe.
                 if not times and not m.group(0).lower().startswith("we"):
                     continue
-                if want & _object_words(t, m):
+                # Every word of the claim's object is in what was released,
+                # and the claim names its head: "released iOS 27 release
+                # notes" did not release what "previewed iOS 27" names.
+                got = _object(t, m, claim=False)
+                if got and want <= set(got) and got[-1] in want:
                     return (f"the claim says it was only {pm.group(0).lower()!r}, but "
                             f"the source says it was released "
                             f"({(_window_before(t, m.start(), 3) + ' ' + m.group(0)).strip()!r})")
