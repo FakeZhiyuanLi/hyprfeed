@@ -64,7 +64,31 @@ Rules for the spoken sentences:
 - No first person plural. Do not address the listener about the show, and do
   not sign off, thank, or tease what comes next.
 - Do not repeat a sentence, and do not open two sentences the same way.
-- Use only the facts you need; there is no required number of sentences.
+
+Rules for the telling:
+- The facts are listed in order of importance, each with its role. Open
+  with what happened and who did it or who it happened to: the event. Never
+  open with a date, a definition, a credential, a product description, a
+  method, or how to get something.
+- When a fact has the role point, say it within the first three sentences.
+- Keep the sentences about one thread together, and do not return to a
+  thread once you have left it.
+- Put a cause, consequence or caveat in the same sentence as the fact it
+  explains, or in the next one.
+- End on a consequence, a reaction, what happens next, or the point. Never
+  end on background or on how to get a product.
+- Link two facts with because, so, which means, after, despite or as a
+  result only when a fact you cite states that link.
+- When a fact names who says it, the sentence says who says it. Keep every
+  hedge and limit the fact has.
+- At first mention give a person's full name and the role the facts give,
+  and an organisation's full name; after that a short name is enough.
+- For the ear: no parentheses, slashes or strings that cannot be read
+  aloud; say each figure once; keep both numbers of a comparison in one
+  sentence.
+- Leave out background and any fact you cannot connect to the event or the
+  point. Leaving facts out is always allowed, and there is no required
+  number of sentences.
 
 Rules for the page:
 - headline: one line, at most 120 characters, stating the main fact with
@@ -130,7 +154,9 @@ def variant_schema(fact_ids: list[str]) -> dict:
 def fact_lines(facts: list[Fact], recap: set[str]) -> str:
     lines = []
     for f in facts:
-        tags = [f.kind, f"status {f.status}"]
+        tags = [f"role {f.role}", f.kind, f"status {f.status}"]
+        if f.attribution:
+            tags.append(f"says {f.attribution}")
         if f.id in recap:
             tags.append("recap")
         if f.quote:

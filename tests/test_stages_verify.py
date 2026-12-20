@@ -614,8 +614,17 @@ def test_deleting_an_antecedent_deletes_the_pronoun_sentence_after_it(clean_chec
 def test_failing_headline_is_removed(clean_checks):
     clean_checks["bad"]["Harbor ships the Tern 3 in March"] = "names_subset"
     out, *_ = run(model=Model(repair=[gateway.BadJSON("x", "{")]))
-    assert out.headline == ""
+    # Removed, and replaced by the first bullet that passed: a page needs one.
+    assert out.headline == out.bullets[0].text and not out.bullets[0].deleted
     assert json.loads(out.detail)["headline_deleted"] == "Harbor ships the Tern 3 in March"
+    assert json.loads(out.detail)["headline_fallback"] == "first verified bullet"
+
+
+def test_failing_headline_with_no_passing_bullet_stays_empty(clean_checks):
+    clean_checks["bad"]["Harbor ships the Tern 3 in March"] = "names_subset"
+    clean_checks["bad"]["The Tern 3 ships in March."] = "status_word"
+    out, *_ = run(model=Model(repair=[gateway.BadJSON("x", "{")]))
+    assert out.headline == "" and "headline_fallback" not in json.loads(out.detail)
 
 
 def test_failing_bullet_is_deleted_not_the_story(clean_checks):
@@ -919,7 +928,7 @@ def test_a_headline_neither_citation_supports_is_deleted():
     factcg = ScoreByPremise({("Rivals sell", head): 0.1, (None, head): 0.2})
     out, *_ = run(v, model=model, factcg=factcg, granite=Granite(default=False))
     d = json.loads(out.detail)
-    assert out.headline == "" and "headline_deleted" in d
+    assert "headline_deleted" in d and out.headline != d["headline_deleted"]
     assert d["headline"]["opening_citation"]["fact_ids"] == ["f1"]
 
 
@@ -946,7 +955,7 @@ def test_a_content_veto_on_the_bullets_citation_is_not_rescued(real_checks):
                             factcg=FactCG(default=0.9), granite=Granite(),
                             granite_budget=vf.GraniteBudget())
     d = json.loads(out.detail)
-    assert out.headline == "" and "status_conflict" in d["headline"]["blocking"], d["headline"]
+    assert "headline_deleted" in d and "status_conflict" in d["headline"]["blocking"], d["headline"]
 
 
 def test_the_second_headline_citation_spends_no_granite_once_the_first_settled_it():

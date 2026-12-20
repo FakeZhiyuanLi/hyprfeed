@@ -835,6 +835,15 @@ def verify_variant(variant: Variant, facts: dict[str, Fact], spans: dict[int, Sp
         if u.sentence.verdicts["final"] == FAIL:
             u.sentence.deleted = True
             u.sentence.delete_reason = ",".join(dict.fromkeys(u.sentence.verdicts["blocking"]))
+    # A page needs a headline. A deleted one falls back to the first bullet
+    # that passed: it was verified as a sentence in its own right, and it
+    # states one of the story's facts. Baseline 4 shipped six empty ones.
+    if not current.headline:
+        fallback = next((b.text for b in current.bullets
+                         if not b.deleted and len(b.text) <= HEADLINE_MAX_CHARS), "")
+        if fallback:
+            current.headline = fallback
+            detail["headline_fallback"] = "first verified bullet"
     # A pronoun subject whose antecedent was deleted now points at something
     # else when spoken: delete it too (cascades in order).
     previous: Sentence | None = None

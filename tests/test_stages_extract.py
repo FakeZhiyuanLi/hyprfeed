@@ -26,7 +26,8 @@ def source(spans=SPANS):
 
 def fact_item(text="Harbor Robotics will ship the Tern 3 arm in March.", span_ids=(1,), **kw):
     item = {"text": text, "kind": "event", "span_ids": list(span_ids), "status": "announced",
-            "names": ["Harbor Robotics", "Tern 3"], "figures": [], "quote": None, "speaker": None}
+            "names": ["Harbor Robotics", "Tern 3"], "figures": [], "quote": None, "speaker": None,
+            "role": "event", "attribution": ""}
     item.update(kw)
     return item
 

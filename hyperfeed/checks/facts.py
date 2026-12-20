@@ -18,11 +18,11 @@ from hyperfeed.checks import numbers, quotes, status
 from hyperfeed.records import FACT_KINDS, STATUS_WORDS, Fact, Span
 
 BLOCKING_FACT_CHECKS = ("shape", "citations", "figures", "quote", "binding",
-                        "near_miss", "status", "marketing")
+                        "near_miss", "status", "hedge", "marketing")
 # Recorded for the operator, never blocking: an extractor resolves "the
 # company" to its name from context, so a name absent from the cited spans is
 # not evidence of an error unless it nearly matches one that is there.
-ADVISORY_FACT_CHECKS = ("names_unsourced",)
+ADVISORY_FACT_CHECKS = ("names_unsourced", "attribution")
 
 # A claim that is only these, with no number and nothing checkable behind it.
 MARKETING_TERMS = frozenset("""
@@ -150,7 +150,7 @@ def check_fact(fact: Fact, spans: dict[int, Span]) -> Fact:
     cited_texts = [s.text for s in cited]
 
     if not cited:
-        for name in ("figures", "quote", "binding", "near_miss", "status"):
+        for name in ("figures", "quote", "binding", "near_miss", "status", "hedge"):
             _set(fact, name, False, "nothing cited to check against")
     else:
         problems = _figure_problems(fact, cited, spans)
@@ -215,6 +215,18 @@ def check_fact(fact: Fact, spans: dict[int, Span]) -> Fact:
                                           else "", cited_texts,
                                           claimed_text=fact.text)
         _set(fact, "status", conflict is None, conflict or "ok")
+
+        # The extractor is told to copy hedges; this checks that it did,
+        # because a fact made certain is a sentence made certain downstream.
+        upgrade = status.hedge_upgrade(fact.text, [x.text for x in _neighbours(spans, fact.span_ids)])
+        _set(fact, "hedge", upgrade is None, upgrade or "ok")
+
+        if fact.attribution:
+            near = " ".join(x.text for x in _neighbours(spans, fact.span_ids, window=2))
+            named = names_mod.speaker_named(fact.attribution, near)
+            _set(fact, "attribution", named,
+                 "ok" if named else f"{fact.attribution!r} is not named within two "
+                                    f"sentences of the cited spans")
 
     marketing = _marketing_only(fact)
     _set(fact, "marketing", marketing is None, marketing or "ok")

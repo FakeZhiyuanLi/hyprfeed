@@ -135,7 +135,7 @@ def test_update_marks_recap_and_allows_at_most_one():
     v = wr.write_variant("s1", "update", FACTS, title="T", recap_fact_ids=["f1", "f2"], call=stub)
     assert not v.dropped and len(stub.calls) == 2
     user = stub.calls[0]["messages"][-1]["content"]
-    assert "f1 (event; status announced; recap)" in user and "UPDATE" in user
+    assert "f1 (role detail; event; status announced; recap)" in user and "UPDATE" in user
     assert "recap" in stub.calls[1]["messages"][-1]["content"]
 
     stub = Stub(two_recaps, two_recaps)

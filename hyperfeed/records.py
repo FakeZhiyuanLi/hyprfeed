@@ -12,6 +12,10 @@ from typing import Any
 
 STATUS_WORDS = ("announced", "available", "shipped", "proposed", "reported", "rumored", "n/a")
 FACT_KINDS = ("event", "figure", "quote", "claim")
+# What a fact DOES in the story, which the writer orders and selects by.
+# Kind says what a fact is made of; role says why a listener needs it.
+FACT_ROLES = ("event", "point", "cause", "consequence", "next", "reaction",
+              "caveat", "detail", "background")
 SENTENCE_TYPES = ("fact", "context", "transition")
 VARIANT_KINDS = ("full", "update")
 
@@ -50,6 +54,8 @@ class Fact:
     figures: list[Figure] = field(default_factory=list)
     quote: str | None = None     # verbatim quoted words, when kind == "quote"
     speaker: str | None = None   # who the source says said them
+    role: str = "detail"       # one of FACT_ROLES
+    attribution: str = ""      # who the source credits with the claim; "" = stated as fact
     checks: dict[str, Any] = field(default_factory=dict)  # check name -> result
     ok: bool = True          # False once any blocking fact check fails
 

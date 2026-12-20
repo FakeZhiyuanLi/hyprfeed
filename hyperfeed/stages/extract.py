@@ -30,7 +30,7 @@ from typing import Callable, Iterable
 
 from hyperfeed import config
 from hyperfeed.providers import gateway
-from hyperfeed.records import FACT_KINDS, STATUS_WORDS, Fact, Figure, Source, Span
+from hyperfeed.records import FACT_KINDS, FACT_ROLES, STATUS_WORDS, Fact, Figure, Source, Span
 
 PURPOSE = "extract"
 # Spans shown to the model, by estimated tokens (chars / CHARS_PER_TOKEN).
@@ -70,8 +70,31 @@ Rules:
   mentions, as written in the article.
 - text states the fact as one plain sentence and adds nothing the cited
   sentences do not say.
-- At most {config.MAX_FACTS_PER_STORY} facts. When there are more, keep the
-  ones a reader most needs.
+- Copy every hedge and limit the article puts on a claim into the fact:
+  may, could, might, reportedly, allegedly, expected, plans to, up to, some,
+  about, if. A fact is never more certain or more general than its sentence.
+- Name the subject in full in every fact: no pronoun, and no generic noun
+  standing in for a name the article gives.
+- attribution is the person or organisation the article credits with the
+  claim (a forecast, judgment, accusation, estimate, or a company's claim
+  about its own product), written as the article names them; the fact's text
+  then says who says it. Leave attribution empty when the article states the
+  fact itself.
+- role says why a listener needs the fact: {", ".join(FACT_ROLES)}.
+  event: what happened, the news itself. point: the article's own statement
+  of why it matters, what it changes, or what it concludes; only when the
+  article says so, never your own reading. cause and consequence: only when
+  the article itself links the two. next: what is scheduled or expected to
+  happen. reaction: someone's response, objection or opposing view. caveat:
+  a limit the article puts on another claim. detail: supporting specifics.
+  background: biography, history, method, setup, availability, or how to get
+  a product.
+- Read the whole article before choosing. Choose by importance to a
+  listener, never by position in the article, and list the facts in order
+  of importance: the event first, then the point if the article makes one.
+  Never fill the list in reading order. Prefer the point, causes,
+  consequences, what happens next and reactions over background.
+- At most {config.MAX_FACTS_PER_STORY} facts.
 """
 
 
@@ -99,9 +122,11 @@ def facts_schema(span_ids: list[int]) -> dict:
             "figures": {"type": "array", "items": figure},
             "quote": {"type": ["string", "null"]},
             "speaker": {"type": ["string", "null"]},
+            "role": {"type": "string", "enum": list(FACT_ROLES)},
+            "attribution": {"type": "string"},
         },
         "required": ["text", "kind", "span_ids", "status", "names", "figures",
-                     "quote", "speaker"],
+                     "quote", "speaker", "role", "attribution"],
         "additionalProperties": False,
     }
     return {
@@ -176,6 +201,8 @@ def _fact_from_reply(item: dict, fact_id: str) -> Fact:
         figures=[Figure(f["value"], f["unit"], f["name"]) for f in item["figures"]],
         quote=quote,
         speaker=speaker,
+        role=item.get("role") if item.get("role") in FACT_ROLES else "detail",
+        attribution=(item.get("attribution") or "").strip(),
     )
 
 
