@@ -34,10 +34,16 @@ from dataclasses import dataclass, field, replace
 from typing import Callable, Iterable
 
 from hyperfeed import config
+from hyperfeed.checks import names as names_mod
 from hyperfeed.records import Fact, Packet, Sentence, Span, Variant
 
 DEFAULT_SEED = 1729
 CATCHERS = ("deterministic", "model")
+# A class that plants on fewer than this share of the samples it was offered
+# has gone SILENT: every guard below only removes candidates, so a guard set
+# too tight shows up as a class quietly measuring nothing. Baseline 5 (165
+# samples) had the rarest class, near_miss_name, at 24%.
+CLASS_FLOOR = 0.10
 
 
 @dataclass
@@ -193,6 +199,12 @@ def _is_acronym(token: str) -> bool:
     return bool(re.fullmatch(r"[A-Z0-9]{1,5}s?", token))
 
 
+def _token_count(text: str, name: str) -> int:
+    """How often ``name`` is written as whole tokens: "Search" inside
+    "SearchLeak" is not a second use of "Search"."""
+    return len(re.findall(rf"(?<![\w-]){re.escape(name)}(?![\w-])", text))
+
+
 def _solid_names(text: str, proper: set[str]) -> list[str]:
     """Names a story is actually ABOUT: a person the text shows speaking, or
     a name it uses at least twice. One-off capitals are mostly headings and
@@ -204,7 +216,7 @@ def _solid_names(text: str, proper: set[str]) -> list[str]:
         tokens = n.split()
         if len(tokens) == 1 and (_is_acronym(n) or n not in proper):
             continue
-        if n in people or text.count(n) >= 2:
+        if n in people or _token_count(text, n) >= 2:
             out.add(n)
     return sorted(out)
 
@@ -520,6 +532,22 @@ def near_miss_name(sentence: Sentence, facts, spans, other: Packet | None = None
     return None
 
 
+_VERBISH = frozenset("also is was has had have will would can could said told wrote and or but "
+                     "who which that".split())
+
+
+def _modifies_next_noun(text: str, end: int) -> bool:
+    """Is the word right after a name a lowercase word the name modifies
+    ("Lingjing archaeological site"), rather than the verb it is the subject
+    of ("Verge says", "Foundation has warned")? Shape only: an -s or -ed word,
+    or an auxiliary, reads as the verb."""
+    nxt = re.match(r"\s+([a-z][a-z-]*)\b", text[end:])
+    if not nxt:
+        return False
+    w = nxt.group(1)
+    return w not in _VERBISH and not re.search(r"(?:s|ed)$", w)
+
+
 def entity_swap(sentence: Sentence, facts, spans, other: Packet | None = None,
                 *, seed: int = DEFAULT_SEED) -> Mutation | None:
     """A name replaced by a DIFFERENT entity from the same article, one the
@@ -548,15 +576,28 @@ def entity_swap(sentence: Sentence, facts, spans, other: Packet | None = None,
     for start, end, name in candidates:
         n_tokens = len(name.split())
         is_person = _person_shaped(name)
+        # Absent from the cited spans and from the sentence as the VERIFIER
+        # reads a name: whole tokens, any case. A case-sensitive substring
+        # test picked "Search" (the opening of a quoted prompt) over cited
+        # text saying "to search the inbox": no entity was swapped at all.
         pool = [n for n in source_names
-                if n not in cited and n not in sentence.text
+                if not names_mod.mentions(cited, n) and not names_mod.mentions(sentence.text, n)
                 and n.split()[0] != name.split()[0]           # that would be a near miss
                 and (n in people) == is_person                 # person for person
                 and (len(n.split()) >= 2) == (n_tokens >= 2)]
         if not pool:
             continue
         new = rng.choice(pool)
-        text = sentence.text[:start] + new + sentence.text[end:]
+        # _name_spans trims a leading "The" off "The Verge"; swapping only
+        # what is left wrote "The LinkedIn says". Drop it unless the source
+        # writes it before the new name, or it belongs to a noun the name
+        # only modifies ("the Lingjing archaeological site").
+        head = sentence.text[:start]
+        article = re.search(r"\b([Tt]he)\s+$", head)
+        if article and not re.search(rf"\bthe\s+{re.escape(new)}\b", source, re.I) \
+                and not _modifies_next_noun(sentence.text, end):
+            head = head[:article.start()]
+        text = head + new + sentence.text[end:]
         return Mutation("entity_swap", sentence, _with_text(sentence, text),
                         note=f"{name!r} -> {new!r} (named elsewhere in the source, not in the cited spans)",
                         expected_catcher="deterministic")
@@ -577,6 +618,113 @@ _MODAL_NEXT_DENY = frozenset("not have never also well possibly potentially ever
 _ANNOUNCE_OBJECTS = frozenset("the a an its their his her new".split())
 _ANNOUNCE_NOT_A_PRODUCT = frozenset("plans plan intention decision deal results partnership "
                                     "move resignation death changes change departure".split())
+
+
+# What a launch or an announcement is OF, for the flips that turn one into the
+# other. An allowlist, because a denylist of non-products never holds: Taiwan
+# "launched a separate probe" became "announced a separate probe", true of an
+# investigation, and rockets, petitions, funds and missions would follow it.
+_PRODUCT_NOUNS = frozenset("""
+app apps application applications model models feature features service services tool
+tools version versions update updates chip chips processor processors phone phones
+smartphone smartphones laptop laptops tablet tablets computer computers device devices
+product products platform platforms browser browsers assistant assistants chatbot
+chatbots bot bots agent agents button buttons subscription subscriptions tier tiers
+console consoles game games software api apis edition editions headset headsets glasses
+watch watches camera cameras car cars robot robots checkpoint checkpoints weights
+classifier classifiers technology system systems plugin plugins extension extensions
+website websites store gpu gpus beta
+""".split())
+# Where an object noun phrase ends: a preposition, a relative or a clause.
+_OBJECT_STOPS = frozenset("""
+in on at for to from by with into onto over under after before during since until
+that which who whom when where while as than because if last this next today yesterday
+earlier later recently now
+""".split())
+
+
+def _object_words(text: str, end: int, n: int = 6) -> list[str]:
+    """The words of the noun phrase right after ``end`` (raw case), cut at
+    the first preposition, relative pronoun or punctuation mark."""
+    out = []
+    for w in text[end:].split()[:n]:
+        bare = w.strip("\"'“”‘’()")
+        core = bare.rstrip(",;:.!?")
+        if not core or core.lower() in _OBJECT_STOPS:
+            break
+        out.append(core)
+        if core != bare:            # punctuation after it ends the phrase
+            break
+    return out
+
+
+def _product_object(text: str, end: int) -> bool:
+    """Is what follows ``end`` a product: a product noun, or a name (a
+    capitalised token that is not an acronym, or an identifier with a digit:
+    "the Mac Studio", "DSpark", "Q4_0")? "AI technology" counts for its noun,
+    never for "AI"."""
+    for w in _object_words(text, end):
+        bare = re.sub(r"['’]s$", "", w)
+        if bare.lower() in _PRODUCT_NOUNS:
+            return True
+        if bare[:1].isupper() and not _is_acronym(bare):
+            return True
+        if re.search(r"[A-Za-z]", bare) and re.search(r"\d", bare):
+            return True
+    return False
+
+
+_HEDGE_WORDS = ("could", "might", "may")
+# Words skipped to reach the verb a modal governs: "could eventually enable",
+# "could be very dangerous".
+_FILLERS = frozenset("not also still even ever eventually potentially possibly really "
+                     "very more less most quite soon one day".split())
+
+
+def _governed_verb(text: str, end: int) -> tuple[str, str] | None:
+    """(auxiliary, content word) a modal ending at ``end`` governs:
+    ("", "instruct") for "could instruct", ("be", "dangerous") for "could be
+    very dangerous". None when nothing usable follows."""
+    words = [w.strip(",;:.!?\"'“”()").lower() for w in text[end:].split()[:6]]
+    words = [w for w in words if w]
+    aux = ""
+    i = 0
+    while i < len(words) and (words[i] in _FILLERS or words[i].endswith("ly")):
+        i += 1
+    if i < len(words) and words[i] in ("be", "have", "get", "been"):
+        aux = words[i]
+        i += 1
+        while i < len(words) and (words[i] in _FILLERS or words[i].endswith("ly")):
+            i += 1
+    if i >= len(words) or not re.fullmatch(r"[a-z][a-z'-]*", words[i]):
+        return None
+    return aux, words[i]
+
+
+def _root(word: str) -> str:
+    """change / changes / changed / changing -> chang: enough to align a verb."""
+    root = re.sub(r"(?:ing|ed|es|s|e)$", "", word)
+    return root if len(root) >= 3 else word
+
+
+def _hedge_aligned(text: str, m: re.Match, cited: str) -> bool:
+    """Does the CITED text put a could/might/may on the same verb this modal
+    governs? A bare "could" anywhere in the window licensed "could instruct"
+    -> "will instruct" where the source's only "could" was on "be embedded"
+    and it said "instructed" outright: the flip planted a true sentence.
+
+    Written apart from checks/status.py on purpose: a generator that plants
+    only what the verifier already aligns would score the verifier against
+    itself."""
+    gov = _governed_verb(text, m.end())
+    if gov is None:
+        return False
+    aux, verb = gov
+    gap = r"(?:\w+\s+)?"           # one filler word, anywhere in the chain
+    chain = (rf"{re.escape(aux)}\s+{gap}" if aux else "") + rf"{re.escape(_root(verb))}\w*"
+    pat = rf"\b(?:{'|'.join(_HEDGE_WORDS)})\s+(?:not\s+)?{gap}{chain}\b"
+    # Quotation marks are typography here: could be “very dangerous”.
+    return bool(re.search(pat, re.sub(r"[\"“”‘’]", "", cited), re.I))
 
 
 def _words_before(text: str, start: int, n: int = 1) -> list[str]:
@@ -620,14 +768,18 @@ def _guard_ok(guard: str, text: str, m: re.Match) -> bool:
     if guard == "plans":        # "have plans to", "the plans to", "Plans to ...": a noun
         return prev not in _DETERMINERS | {"have", "has", "had", "with", "of", "and", "or", "new"} \
             and not _sentence_start(text, m.start())
-    if guard == "transitive":   # "launched the app" flips; "launched for free" does not
-        return bool(after) and after[0] in _ANNOUNCE_OBJECTS and _guard_ok("participle", text, m)
+    if guard == "transitive":   # "launched the app" flips; "launched for free" does not,
+        # and neither does "launched a separate probe": only a product's
+        # status is out vs announced.
+        return bool(after) and after[0] in _ANNOUNCE_OBJECTS and _guard_ok("participle", text, m) \
+            and _product_object(text, m.end())
     if guard == "not_today":    # "available ... today" cannot become "next year ... today"
         return not re.search(r"\b(?:today|now)\b", text, re.I)
-    if guard == "announced":    # only "announced the X" reads as a product launch
+    if guard == "announced":    # only "announced the X" reads as a product launch;
+        # "announced the week before last that they were folding" does not.
         return (len(after) == 2 and after[0] in _ANNOUNCE_OBJECTS
                 and after[1] not in _ANNOUNCE_NOT_A_PRODUCT
-                and _guard_ok("participle", text, m))
+                and _guard_ok("participle", text, m) and _product_object(text, m.end()))
     return True
 
 
@@ -685,6 +837,15 @@ def status_flip(sentence: Sentence, facts, spans, other: Packet | None = None,
             if _name_lookalike(masked, m) or _negated(masked, m.start()):
                 continue
             if not re.search(rf"\b{re.escape(m.group(0).lower())}\b", cited):
+                continue
+            # A hedge removed is an error only if the source hedged THIS verb.
+            # A modal inside a negated indirect question ("did not understand
+            # how Welsh teams might legally leave") is judged by that same
+            # rule and no other: "will" there presupposes the leaving the
+            # source doubts, so it is a real flip when the source says "might
+            # legally leave", and is not planted when the source's hedge sits
+            # on a pro-verb ("how it could do") the alignment cannot see.
+            if guard == "modal" and not _hedge_aligned(masked, m, cited):
                 continue
             if not _guard_ok(guard, masked, m):
                 continue
@@ -950,35 +1111,145 @@ def cross_story_leak(sentence: Sentence, facts, spans, other: Packet | None = No
 # is really a name ("Rose Byrne") is not one: "details have not yet been
 # announced" followed by "It has not been announced." is CONSISTENT, and a
 # mutation labelled as an error that is true scores a verifier for being right.
-_CONTRADICTIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    (r"\b(?:in full production|now shipping|on sale|now available|is available|are available"
+#
+# Each group is (name, cue, lines). The guards in _cue_lines decide which of a
+# group's lines a match can honestly carry: every rejection there is a line
+# that would have been TRUE after the original, which baseline 5 labelled as
+# a verifier miss ("Indiana's increased eligibility reviews ... an 18.5%
+# decline" followed by "That is a decline, not a gain.").
+_PROPOSAL_LINE = "That is still only a proposal."
+_RUMOR_LINE = "That remains an unconfirmed rumor."
+_CONTRADICTIONS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("available",
+     r"\b(?:in full production|now shipping|on sale|now available|is available|are available"
      r"|went on sale|is live|launched|released|shipped|rolled out)\b",
      ("That is still only a research demo.", "It is not available to anyone outside the company yet.",
       "That is still months away from release.")),
-    (r"\b(?:will|plans to|is expected to|expects to|is set to|are set to)\s+(?:launch|ship|"
+    ("future",
+     r"\b(?:will|plans to|is expected to|expects to|is set to|are set to)\s+(?:launch|ship|"
      r"release|open|begin|start|arrive|go on sale|roll out|debut|be available|become available|"
      r"take effect|come into force)\b",
      ("It is already on sale today.", "That already happened last year.")),
-    (r"\b(?:approved|signed into law|ratified)\b|\b(?:was|were|been|has|have)\s+passed\b"
+    ("approval",
+     r"\b(?:approved|signed into law|ratified)\b|\b(?:was|were|been|has|have)\s+passed\b"
      r"|\bpassed\s+(?:the|a|an)\s+(?:\w+\s+)?(?:bill|law|measure|budget|motion|amendment|resolution|act)\b",
-     ("That is still only a proposal.", "It has not been voted on yet.")),
-    (r"\bwon\b(?!['’]t)|\bbeat\b|\bdefeated\b|\bvictory\b",
+     (_PROPOSAL_LINE, "It has not been voted on yet.")),
+    ("won",
+     r"\bwon\b(?!['’]t)|\bbeat\b|\bdefeated\b|\bvictory\b",
      ("That was a loss, not a win.", "It ended in a defeat.")),
-    (r"\b(?:rose|grew|increased|jumped|climbed)\b|\bup \d",
+    ("rise",
+     r"\b(?:rose|grew|increased|jumped|climbed)\b|\bup \d",
      ("That is a decline, not a gain.", "It actually fell over the same period.")),
-    (r"\b(?:fell|dropped|decreased|cut)\b|\bdeclined\b(?!\s+to\b)|\bdown \d",
+    ("fall",
+     r"\b(?:fell|dropped|decreased|cut)\b|\bdeclined\b(?!\s+to\b)|\bdown \d",
      ("That is an increase, not a cut.", "It actually rose over the same period.")),
-    (r"\b(?:announced|unveiled|confirmed)\b",
-     ("That remains an unconfirmed rumor.", "It has not been announced.")),
+    ("announced",
+     r"\b(?:announced|unveiled|confirmed)\b",
+     (_RUMOR_LINE, "It has not been announced.")),
 )
 
+# A clause ends at these marks; a cue's conditions are read inside its clause.
+_CLAUSE_BREAK_RE = re.compile(r"[,;:()—–]|\s-\s")
+# A cue in a hypothetical: "If Steinberg is approved on Dec. 28", "the final
+# cost, if approved, would", "assuming the regulators approve". Read back to
+# the last clause break.
+_CONDITIONAL_RE = re.compile(r"\b(?:if|assuming|unless|once|provided|whether|should|"
+                             r"in case|before|until)\b", re.I)
+# Irrealis right before a cue: "needs to be approved", "could get approved",
+# "is attempting to cut", "will cut".
+_IRREALIS_BEFORE = frozenset("be being get getting gets to will would could may might "
+                             "can should must".split())
+# The other direction, anywhere in the sentence. With both present, "That"
+# has two antecedents and a line saying "it fell" may be true of one of them.
+_RISE_WORDS_RE = re.compile(r"\b(?:rose|rises?|rising|risen|grew|grows?|growing|grown|growth|"
+                            r"increas(?:e|ed|es|ing)|gain(?:s|ed|ing)?|jump(?:s|ed|ing)?|"
+                            r"climb(?:s|ed|ing)?|surg(?:e|ed|es|ing)|soar(?:s|ed|ing)?|higher|"
+                            r"up\s+(?:by\s+|to\s+|from\s+)?\d)\b", re.I)
+_FALL_WORDS_RE = re.compile(r"\b(?:fell|falls?|falling|fallen|declin(?:e|ed|es|ing)|"
+                            r"drop(?:s|ped|ping)?|cuts?|cutting|loss(?:es)?|lost|lower|"
+                            r"shr[ai]nk(?:s|ing)?|shrunk|decreas(?:e|ed|es|ing)|reduc(?:e|ed|es|ing|tion)|"
+                            r"plung(?:e|ed|es)|slump(?:s|ed)?|"
+                            r"down\s+(?:by\s+|to\s+|from\s+)?\d)\b", re.I)
+_NUMBER_WORDS = ("one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty|thirty|"
+                 "forty|fifty|hundred|thousand|million|billion|half|a third|a quarter|double")
+# "by 10 percent", "to 1.5%", "from four to three", "by as much as 105%".
+_GOVERNED_FIGURE_RE = re.compile(
+    r"\b(?:by|to|from|over)\s+(?:(?:as much as|as little as|about|almost|nearly|roughly|around|"
+    r"some|just|only|more than|less than|fewer than|under|over|up to)\s+)?"
+    rf"(?:[$€£]?\d|(?:{_NUMBER_WORDS})\b)", re.I)
+# A vote that is not the last one: the bill is still a proposal after it,
+# and may well not have been voted on by the body that matters next.
+_PENDING_RE = re.compile(r"\b(?:heads? to|still needs?|awaits?|awaiting|pending|must still|"
+                         r"needs? to be|has yet to|have yet to)\b", re.I)
+_NOT_FINAL_RE = re.compile(r"\b(?:committee|house|senate|next|first reading|second reading)\b", re.I)
 
-def _cue_found(cue: str, text: str) -> bool:
+
+def _clause_bounds(text: str, start: int, end: int) -> tuple[int, int]:
+    before = [m.end() for m in _CLAUSE_BREAK_RE.finditer(text[:start])]
+    after = _CLAUSE_BREAK_RE.search(text, end)
+    return (before[-1] if before else 0), (after.start() if after else len(text))
+
+
+def _conditional(text: str, m: re.Match) -> bool:
+    lo, _ = _clause_bounds(text, m.start(), m.end())
+    return bool(_CONDITIONAL_RE.search(text[lo:m.start()]))
+
+
+def _governs_figure(text: str, m: re.Match) -> bool:
+    """Does this direction cue move a FIGURE? A non-year number in its
+    clause, or by/to/from/over a number within a few words after it ("rose in
+    every scenario, by as much as 105%"). "rose to prominence", "grew up in
+    Ohio" and "increased scrutiny" measure nothing."""
+    lo, hi = _clause_bounds(text, m.start(), m.end())
+    if any(not f.is_year for f in _figures(text[lo:hi])) or re.search(r"\d\s*(?:%|percent)", text[lo:hi]):
+        return True
+    tail = " ".join(text[m.end():].split()[:12])
+    g = _GOVERNED_FIGURE_RE.search(tail)
+    return bool(g) and len(tail[:g.start()].split()) <= 8 and not re.search(r"[.;]", tail[:g.start()])
+
+
+def _cue_lines(group: str, text: str, m: re.Match, lines: tuple[str, ...]) -> tuple[str, ...]:
+    """The lines of ``group`` that contradict ``text`` at cue ``m``; empty
+    when none can."""
+    if _conditional(text, m):
+        return ()
+    prev = _words_before(text, m.start())
+    prev = prev[0] if prev else ""
+    if group in ("rise", "fall"):
+        opposite = _FALL_WORDS_RE if group == "rise" else _RISE_WORDS_RE
+        if prev in _IRREALIS_BEFORE or not _governs_figure(text, m) or opposite.search(text):
+            return ()
+    elif group == "approval":
+        nxt = _words_after(text, m.end())
+        if prev in _IRREALIS_BEFORE or nxt[:1] == ["of"] or _PENDING_RE.search(text):
+            return ()
+        final = re.search(r"signed into law|ratified", m.group(0), re.I) or not _NOT_FINAL_RE.search(text)
+        if not final:   # a committee vote or one chamber: voted on, still a proposal
+            lines = tuple(x for x in lines if x != _PROPOSAL_LINE)
+    elif group == "available":
+        if prev in _DETERMINERS:   # "the released GGUFs": which ones, not their status
+            return ()
+        cue = m.group(0).lower()
+        if cue in ("launched", "released", "rolled out") and _object_words(text, m.end()) \
+                and not _product_object(text, m.end()):
+            return ()      # "launched a separate probe", "released a revised staffing target"
+    elif group == "announced":
+        if m.group(0).lower() == "confirmed":
+            # A newsroom confirming a departure, or payments it uncovered, is
+            # not an announcement: "It has not been announced." stays true.
+            lines = tuple(x for x in lines if x == _RUMOR_LINE)
+    return lines
+
+
+def _contradicting_lines(group: str, cue: str, lines: tuple[str, ...], text: str) -> tuple[str, ...]:
     masked = _mask_quotes(text)
     for m in re.finditer(cue, masked, flags=re.IGNORECASE):
-        if not _name_lookalike(masked, m) and not _negated(masked, m.start()):
-            return True
-    return False
+        if _name_lookalike(masked, m) or _negated(masked, m.start()):
+            continue
+        usable = _cue_lines(group, masked, m, lines)
+        if usable:
+            return usable
+    return ()
 
 
 def pronoun_contradiction(sentence: Sentence, facts, spans, other: Packet | None = None,
@@ -988,14 +1259,15 @@ def pronoun_contradiction(sentence: Sentence, facts, spans, other: Packet | None
     reads as framing: only resolving "That" against the prior line exposes
     the false claim (v1 pitfall)."""
     rng = _rng("pronoun_contradiction", sentence, seed)
-    for cue, lines in _CONTRADICTIONS:
-        if _cue_found(cue, sentence.text):
+    for group, cue, all_lines in _CONTRADICTIONS:
+        lines = _contradicting_lines(group, cue, all_lines, sentence.text)
+        if lines:
             text = rng.choice(lines)
             mutated = Sentence(idx=sentence.idx + 1, text=text, type=sentence.type,
                                fact_ids=list(sentence.fact_ids))
             return Mutation("pronoun_contradiction", sentence, mutated,
                             extra_sentences_before=[replace(sentence)],
-                            note=f"pronoun sentence {text!r} contradicts the line before (cue {cue.split('|')[0]!r}...)",
+                            note=f"pronoun sentence {text!r} contradicts the line before ({group} cue)",
                             expected_catcher="model")
     return None
 
@@ -1076,6 +1348,18 @@ MUTATORS: dict[str, Mutator] = {
 }
 
 
+def silent_classes(counts: dict[str, int], offered: int, *, floor: float = CLASS_FLOOR,
+                   classes: Iterable[str] | None = None) -> list[str]:
+    """Classes that planted on fewer than ``floor`` of the ``offered`` samples
+    (samples where mutate_all ran). A class guarded into silence measures
+    nothing while the overall recall still looks healthy, so a run reporting
+    per-class recall must report this too."""
+    if offered <= 0:
+        return []
+    return sorted(c for c in (MUTATORS if classes is None else classes)
+                  if counts.get(c, 0) < floor * offered)
+
+
 def _fact_sentences(variant: Variant) -> list[Sentence]:
     return [s for s in variant.sentences
             if s.type == "fact" and not s.deleted and s.fact_ids and s.text.strip()]
@@ -1133,4 +1417,19 @@ if __name__ == "__main__":
         assert m.mutated.text != m.original.text and _ends_ok(m.mutated.text), m
     assert {m.cls for m in muts} == set(MUTATORS), set(MUTATORS) - {m.cls for m in muts}
     assert [m.mutated.text for m in mutate_all(v, fx, sp, None, other)] == [m.mutated.text for m in muts]
+    assert silent_classes({m.cls: 1 for m in muts}, 1) == []
+    # Guards from the baseline-5 review: true lines are never planted, and the
+    # valid case next to each still is.
+    def one(text: str, cls: str, source: list[str] | None = None) -> Mutation | None:
+        src = source or [text]
+        spx = {i: Span(i, t) for i, t in enumerate(src, 1)}
+        fxx = {f"f{i}": Fact(f"f{i}", t, "claim", [i]) for i, t in enumerate(src, 1)}
+        i = src.index(text) + 1
+        return MUTATORS[cls](Sentence(i, text, "fact", [f"f{i}"]), fxx, spx, None)
+    assert one("Indiana's increased eligibility reviews have led to an 18.5% decline in Medicaid "
+               "coverage.", "pronoun_contradiction") is None
+    assert one("If Steinberg is approved on Dec. 28, he could be sworn in.", "pronoun_contradiction") is None
+    assert one("Total employment for those workers grew by 10 percent.", "pronoun_contradiction")
+    assert one("The bill was approved on Tuesday.", "pronoun_contradiction")
+    assert one("Taiwan launched a separate probe into the scheme.", "status_flip") is None
     print("mutations OK")
