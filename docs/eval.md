@@ -676,6 +676,146 @@ Owner call taken under the standing instruction of 2026-12-20 ("hedge-word
 status"): a hedge in the source is part of the claim. A sentence that drops it
 is unsupported, and the repair round restores it.
 
+## Editorial review: is it interesting, and does it say why it matters? (2026-12-20)
+
+Every gate above asks whether a sentence is TRUE. None asks whether the story
+is worth hearing. On 2026-12-20 the owner asked for a judgment on three axes,
+interesting, accurate and insightful, and said Claude should make it. So
+every story baseline 4 shipped was read against its source article by a panel
+of Claude editors. Each editor read about seven stories. The rubric is in
+`hyperfeed/eval/editorial.md`, and scores run 1-5, where 5 is a good human
+radio bulletin and 3 is competent but flat.
+
+| Baseline 4, 55 stories | mean | distribution |
+|---|---|---|
+| interest | 2.45 | 1:3  2:27  3:22  4:3 |
+| insight | 1.95 | 1:12  2:34  3:9 |
+| accuracy (against the article, emphasis and omission included) | 3.29 | 2:10  3:21  4:22  5:2 |
+| for the ear | 2.09 | 1:7  2:36  3:12 |
+
+- The lead was right in 18 of 55 stories.
+- Every one of the 55 articles says in its own words why the event matters.
+  The story conveyed that in 17.
+- Most common defects:
+  - a list of facts with no thread (46);
+  - insight the extractor never pulled (44);
+  - hard to follow by ear (39);
+  - a buried lead (35);
+  - no "so what" (35);
+  - padding (35).
+
+The cause sits upstream of the writer. The extractor filled its twelve facts
+in READING ORDER and had no notion of why a fact matters, so the "why it
+matters" paragraph (usually near the end) rarely became a fact. The writer
+then read what it got in the order it got it. Line-by-line accuracy is close
+to solved; editorial accuracy is not. The editors' accuracy complaints were
+mostly:
+- a dropped hedge or limit;
+- one analyst's forecast spoken as consensus;
+- a company's claims about its own product spoken without "X says";
+- the article's framing lost (an article arguing that flying is very safe,
+  retold as a safety crisis).
+
+What changed, in order:
+- `2a04ed9`: hedges made certainties are a deterministic defect, at both the
+  fact and the sentence level.
+- `3560321`:
+  - Facts carry a ROLE: event, point, cause, consequence, next, reaction,
+    caveat, detail or background.
+  - Facts carry an ATTRIBUTION.
+  - Facts are listed by importance, and keep their hedges.
+  - The writer has rules for the telling:
+    - open on the event;
+    - give the point within three sentences;
+    - keep threads together;
+    - link two facts only where a fact states the link;
+    - keep attribution and hedges;
+    - leave background out.
+  - No length target and no worked example; both v1 lessons still hold.
+- `37e4729`: the fact gate credits a quote to a speaker named where the quote
+  opens or closes, or to the nearest named person before a "she said". Quotes
+  carry the reactions, and 15 of 80 were being withheld.
+
+The editors' synthesis also proposed things that were NOT done, and why:
+- A separate selection call, and article-kind tiers: measure the prompt
+  change first.
+- An in-loop model judge of interest: a taste check belongs in the bench,
+  not the gate.
+- A free-form "why it matters" sentence written by the model: it would
+  either be deleted or ship the model's own analysis.
+
+### Trial 1 against baseline 4, blind (24 stories)
+
+The run was 20261220T123903Z, at `3560321`, on 24 of the 55 packets (all 16
+regular packets and 8 v1 packets), with no mutations. Editors saw Story A and
+Story B in alternating order and were not told which was which.
+
+| 24 stories | baseline 4 | trial 1 |
+|---|---|---|
+| preferred | 7 | **17** |
+| interest | 2.62 | 3.00 |
+| insight | 2.25 | 2.75 |
+| accuracy against the article | 3.42 | 3.75 |
+| for the ear | 2.79 | 2.75 |
+| conveys the article's own why-it-matters | 38% | **75%** |
+| accuracy complaints per story | 3.25 | 2.75 |
+
+Structurally:
+- Stories went from 11.0 to 9.8 spoken sentences and from 236 to 264 words.
+  There are fewer sentences, but they are longer.
+- 14 of the 24 articles yielded a `point` fact; 12 of the 14 stories used it,
+  8 of them within the first three sentences.
+
+Of the seven stories the editors preferred in baseline 4:
+- One was a bug: an OpenAI post says "we", and "OpenAI says" failed the name
+  check. Fixed by `0f331d0` (the byline).
+- One lost its news because the fact gate withheld the deciding quote. Fixed
+  by `37e4729`.
+- The rest were the trial's remaining weaknesses:
+  - an agency's own figures spoken as fact;
+  - an opinion column read as news;
+  - sentences too long to follow by ear;
+  - the same projection said twice.
+
+`8525bf0` addresses those in the prompts. Listenability did not move, and
+that is the next target.
+
+### Trial 3 against baseline 4, blind (the same 24 stories)
+
+The run was 20261220T133703Z, at `8525bf0`, which includes the byline, the
+speaker fix, orphaned openers, and the round-two prompts.
+
+| 24 stories | baseline 4 | trial 3 |
+|---|---|---|
+| preferred | 4 | **20** |
+| interest | 2.54 | 3.33 |
+| insight | 2.08 | 2.96 |
+| accuracy against the article | 3.25 | 3.79 |
+| for the ear | 2.67 | 2.67 |
+| lead right | 71% | 88% |
+| conveys the article's why-it-matters | 25% | 67% |
+
+Panel noise: baseline 4 scored 2.62 on interest in one review and 2.54 in the
+other. Read differences under about 0.15 as noise.
+
+Structurally:
+- 276 words and 11.8 sentences per story.
+- Mean sentence length 23.3 words, against 27.0 in trial 1 and 21.5 in
+  baseline 4.
+- 18 sentences over 35 words, against 44 in trial 1 and 11 in baseline 4.
+- Quotes withheld by the fact gate fell from 14 to 4.
+- No story is left without a headline.
+
+Of the four stories still preferred in baseline 4, two lost a causal thread
+the article had, one closed on an article-update note, and one was a narrow
+call.
+
+Still wrong, by the editors' account:
+- Listening has not improved: long sentences, jargon left unexplained, and
+  runs of three figures.
+- A feature article's human angle loses to its policy facts (Medicaid).
+- The same decision is still said twice in some stories.
+
 ## Tests
 
 ```sh
