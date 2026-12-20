@@ -490,3 +490,298 @@ def test_a_borrowed_name_says_which_fact_gives_it():
         FACTS, SPANS, window=0, offered=["f1", "f2"]) if x.check == "name_from_elsewhere"]
     assert d and "f3" not in d[0].detail and "leave it out" in d[0].detail, d[0].detail
 
+
+
+# ------------------------------------------------------ invented specifics
+# Baseline 5 shipped thirteen appended tails ("..., the company said in a
+# statement on Monday.", "..., according to three people familiar with the
+# matter.") that FactCG failed and Granite called grounded. These checks veto
+# without a model, so the false-positive cases below matter as much as the
+# catches.
+
+def _frame(text, source, published="", type_="fact"):
+    spans = {i: Span(i, t) for i, t in enumerate(source, 1)}
+    fact = check_fact(Fact("f1", source[0], "event", [1]), spans)
+    return {(d.check, d.blocking) for d in check_sentence(
+        s(text, ["f1"] if type_ == "fact" else [], type_), {"f1": fact}, spans,
+        published=published)}
+
+
+_PLAIN = ["Mistral released an agentic search model for enterprise documents.",
+          "Financial statements and contracts are among the documents it reads."]
+
+
+@pytest.mark.parametrize("claim", [
+    "Mistral released the model on Monday.",
+    "Mistral released the model last Friday.",
+    "On Tuesday, Mistral released the model.",
+    "Mistral released the model Thursday evening.",
+    "Mistral released the model by Sunday.",
+])
+def test_an_invented_weekday_blocks(claim):
+    assert ("date_unsourced", True) in _frame(claim, _PLAIN)
+
+
+@pytest.mark.parametrize("claim", [
+    "Analysts call it a Monday-morning problem for Mistral.",
+    "Mistral released the model in time for Cyber Monday.",
+    "Mistral told the Mail on Sunday it released the model.",
+    "Mistral released a model trained on Saturday Night Live transcripts.",
+    "Mistral released a model that, one tester said, 'keeps thinking it is Monday'.",
+    "Mistral released a model whose Monday's launch event drew crowds.",
+])
+def test_a_weekday_that_is_no_date_passes(claim):
+    assert ("date_unsourced", True) not in _frame(claim, _PLAIN)
+
+
+def test_a_weekday_the_source_gives_passes():
+    source = _PLAIN + ["The company announced it on Wednesday afternoon."]
+    assert ("date_unsourced", True) not in _frame("Mistral released it on Wednesday.", source)
+    assert ("date_unsourced", True) in _frame("Mistral released it on Thursday.", source)
+
+
+def test_a_weekday_inside_a_name_licenses_nothing():
+    """Variety's article says 'Saturday Night Live UK'; a space article says
+    'the Sun'. Neither gives a day."""
+    source = _PLAIN + ["His team helped launch Saturday Night Live UK.",
+                       "The probe measured the Sun and sat in orbit; Black Friday sales rose."]
+    assert ("date_unsourced", True) in _frame("Mistral released it on Saturday.", source)
+    assert ("date_unsourced", True) in _frame("Mistral released it on Sunday.", source)
+    assert ("date_unsourced", True) in _frame("Mistral released it on Friday.", source)
+
+
+def test_a_weekday_derived_from_a_full_date_passes():
+    source = _PLAIN + ["The model shipped on 16 December 2026."]   # a Wednesday
+    assert ("date_unsourced", True) not in _frame("Mistral shipped it on Wednesday.", source)
+    assert ("date_unsourced", True) in _frame("Mistral shipped it on Thursday.", source)
+    source = _PLAIN + ["The model shipped on Dec. 16, 2026."]
+    assert ("date_unsourced", True) not in _frame("Mistral shipped it on Wednesday.", source)
+    # A date with no year gives no weekday.
+    source = _PLAIN + ["The model shipped on December 16."]
+    assert ("date_unsourced", True) in _frame("Mistral shipped it on Wednesday.", source)
+
+
+def test_the_publication_date_gives_its_weekday():
+    assert ("date_unsourced", True) not in _frame("Mistral released it on Wednesday.", _PLAIN,
+                                                  published="2026-12-16T09:00:00Z")
+    assert ("date_unsourced", True) in _frame("Mistral released it on Monday.", _PLAIN,
+                                              published="2026-12-16")
+
+
+def test_an_invented_weekday_blocks_in_a_context_sentence_too():
+    assert ("date_unsourced", True) in _frame("That changed on Monday.", _PLAIN,
+                                              type_="context")
+
+
+@pytest.mark.parametrize("claim", [
+    "Mistral released the model, according to three people familiar with the matter.",
+    "Mistral released the model, according to a person familiar with the matter.",
+    "A source close to the company said Mistral released the model.",
+    "Mistral released the model, said two officials who spoke on condition of anonymity.",
+    "Mistral released the model, according to employees with direct knowledge of the plan.",
+    "Mistral released the model, according to unnamed sources.",
+    "Mistral released the model, an executive who asked not to be named said.",
+])
+def test_invented_anonymous_sourcing_blocks(claim):
+    assert ("anonymous_sourcing_unsourced", True) in _frame(claim, _PLAIN)
+
+
+@pytest.mark.parametrize("claim", [
+    "Employees familiar with Excel can now build agents with Mistral's model.",
+    "Employees who spoke out against the contract were fired, Mistral said.",
+    "People who asked Mistral's model about the election were redirected.",
+    "Employees who declined to relocate lost their jobs, Mistral said.",
+    "Mistral released a model that halts when a human is too close to the robot.",
+    "Mistral listed the model only as an unnamed internal model.",
+])
+def test_ordinary_prose_is_not_anonymous_sourcing(claim):
+    source = _PLAIN + ["Mistral listed it only as an unnamed internal model, "
+                       "familiar file-system operations aside."]
+    assert ("anonymous_sourcing_unsourced", True) not in _frame(claim, source)
+
+
+def test_single_words_do_not_license_anonymous_sourcing():
+    source = _PLAIN + ["OpenAI listed it as an unnamed internal model.",
+                       "It handles familiar file-system operations."]
+    assert ("anonymous_sourcing_unsourced", True) in _frame(
+        "Mistral released it, according to people familiar with the matter.", source)
+
+
+@pytest.mark.parametrize("evidence", [
+    "The plan was described by two people with knowledge of the talks.",
+    "Sources said the launch was rushed.",
+    "Officials, who spoke on condition of anonymity, confirmed it.",
+])
+def test_anonymous_sourcing_the_source_uses_passes(evidence):
+    assert ("anonymous_sourcing_unsourced", True) not in _frame(
+        "Mistral released it, according to sources familiar with the plan.", _PLAIN + [evidence])
+
+
+def test_an_invented_statement_blocks():
+    """'Financial statements' is a document, not something said (agentic-search)."""
+    assert ("statement_unsourced", True) in _frame(
+        "Mistral released the model, the company said in a statement.", _PLAIN)
+
+
+@pytest.mark.parametrize("evidence", [
+    "A spokesperson said in a statement to The Verge that it shipped.",
+    "Mistral issued a statement on the release.",
+])
+def test_a_statement_the_source_reports_passes(evidence):
+    assert ("statement_unsourced", True) not in _frame(
+        "Mistral released the model, the company said in a statement.", _PLAIN + [evidence])
+
+
+def test_a_document_called_a_statement_is_not_a_channel():
+    assert ("statement_unsourced", True) not in _frame(
+        "The model reads contracts and the figures in its financial statements.", _PLAIN)
+
+
+# ---------------------------------------------------------------- speakers
+# Baseline 5's misattributed paraphrase: Ajit Varma's remark credited to
+# Steve Truong, who speaks in the next span, with no quote marks to bind.
+
+_TALK = {i: Span(i, t) for i, t in enumerate([
+    "Mozilla is adding an AI window to Firefox.",
+    "Ajit Varma leads the Firefox product team.",
+    "“We are looking at making sure there is a possibility for digital sovereignty, "
+    "so users can choose local AIs,” Varma said.",
+    "Steve Truong said the models all run under zero-data-retention contracts.",
+    "He added that Mozilla never sells user data.",
+], 1)}
+
+
+def _talk_facts():
+    raw = [
+        Fact("fq", "Ajit Varma said Mozilla is looking at making sure there is a possibility "
+             "for digital sovereignty, so users can choose local AIs.", "quote", [3],
+             quote="We are looking at making sure there is a possibility for digital "
+                   "sovereignty, so users can choose local AIs",
+             speaker="Ajit Varma", attribution="Ajit Varma", names=["Ajit Varma", "Mozilla"]),
+        Fact("fz", "The models all run under zero-data-retention contracts.", "claim", [4],
+             speaker="Steve Truong", attribution="Steve Truong", names=["Steve Truong"]),
+        Fact("fn", "Mozilla is adding an AI window to Firefox.", "event", [1],
+             names=["Mozilla", "Firefox"]),
+    ]
+    return {f.id: check_fact(f, _TALK) for f in raw}
+
+
+def _talk(text, fact_ids):
+    facts = _talk_facts()
+    return {(d.check, d.blocking) for d in check_sentence(s(text, fact_ids), facts, _TALK)}
+
+
+@pytest.mark.parametrize("claim", [
+    "Steve Truong said Mozilla is looking at making sure there is a possibility for digital "
+    "sovereignty.",
+    "Truong said Mozilla wants a possibility for digital sovereignty so users can choose "
+    "local AIs.",
+    "According to Steve Truong, Mozilla is looking at a possibility for digital sovereignty.",
+    "Steve Truong, who works on Firefox, argued that users should choose local AIs for "
+    "digital sovereignty.",
+])
+def test_a_paraphrase_credited_to_the_wrong_speaker_blocks(claim):
+    assert ("speaker_swap", True) in _talk(claim, ["fq"])
+
+
+@pytest.mark.parametrize("claim, fact_ids", [
+    ("Ajit Varma said Mozilla is looking at a possibility for digital sovereignty.", ["fq"]),
+    ("Varma said users should be able to choose local AIs.", ["fq"]),
+    # The neighbour's claim cited one span off is drift, not a swap: advisory.
+    ("Steve Truong said the models all run under zero-data-retention contracts.", ["fq"]),
+    # The cited facts credit no one: nothing to swap.
+    ("Steve Truong said Mozilla is adding an AI window to Firefox.", ["fn"]),
+    # An actor, not a speaker.
+    ("Steve Truong gave Mozilla a possibility for digital sovereignty.", ["fq"]),
+    # "Mozilla said Truong ...": Truong is the news, not the speaker.
+    ("Mozilla said Steve Truong wants digital sovereignty for local AIs.", ["fq"]),
+])
+def test_a_speaker_the_cited_facts_allow_passes(claim, fact_ids):
+    assert ("speaker_swap", True) not in _talk(claim, fact_ids)
+
+
+# ------------------------------------------------------------ subject swap
+# name_from_elsewhere is advisory when a cited fact carries the name, and
+# "carries" ignored role: "OpenAI should not use romantic language" passed
+# because the fact says "OpenAI's updated spec".
+
+_SPEC = {i: Span(i, t) for i, t in enumerate([
+    "Will Daney built the workflows.",
+    "OpenAI updated its model spec for users under 18.",
+    "Parents will get new controls.",
+    "Under the spec, ChatGPT should not use romantic language or imply that it has feelings.",
+    "Colleagues have received his ChatGPT workflows and customized them for local needs.",
+    "The changes follow months of criticism.",
+], 1)}
+
+
+def _spec(text, fact_id):
+    facts = {f.id: check_fact(f, _SPEC) for f in [
+        Fact("f9", "Under OpenAI's updated spec, ChatGPT should not use romantic language "
+             "or imply that it has feelings.", "claim", [4], names=["OpenAI", "ChatGPT"]),
+        Fact("f6", "Colleagues have received Will Daney's ChatGPT workflows and customized "
+             "them for local needs.", "event", [5], names=["Will Daney", "ChatGPT"]),
+    ]}
+    return {(d.check, d.blocking) for d in check_sentence(s(text, [fact_id]), facts, _SPEC)}
+
+
+def test_a_name_put_in_another_names_role_blocks():
+    d = _spec("Under that spec, OpenAI should not use romantic language.", "f9")
+    assert ("subject_swap", True) in d, d
+    assert ("name_from_elsewhere", False) in d, d
+
+
+@pytest.mark.parametrize("claim, fact_id", [
+    ("Under that spec, ChatGPT should not use romantic language.", "f9"),
+    ("OpenAI's spec says ChatGPT should not use romantic language.", "f9"),
+    # A possessor is not a subject: "his ChatGPT workflows" names no owner.
+    ("Colleagues have received Daney's workflows and customized them for local needs.", "f6"),
+])
+def test_a_name_in_its_own_role_passes(claim, fact_id):
+    assert ("subject_swap", True) not in _spec(claim, fact_id)
+
+
+_VERGE = {i: Span(i, t) for i, t in enumerate([
+    "This article was published by The Verge.",
+    "LinkedIn added a button that flags AI slop.",
+    "Chief product officer Hari Srinivasan said over a million people have clicked it.",
+    "Those views fell 40 percent in a few weeks.",
+    "It sounds as if the platform's changes may be making a difference.",
+])}
+
+
+def _verge(text, span_text=None):
+    spans = dict(_VERGE)
+    if span_text:
+        spans[4] = Span(4, span_text)
+    fact = check_fact(Fact("f11", "It sounds as if LinkedIn's changes may be making a "
+                           "difference.", "claim", [4], names=["LinkedIn"],
+                           attribution="The Verge"), spans)
+    return {(d.check, d.blocking) for d in check_sentence(s(text, ["f11"]), {"f11": fact},
+                                                          spans)}
+
+
+def test_the_publishers_own_voice_credited_to_someone_else_blocks():
+    """Baseline 5: 'The Verge says' became 'LinkedIn says' over the
+    reporter's own hedge, and FactCG scored it 0.51."""
+    assert ("speaker_swap", True) in _verge(
+        "LinkedIn says it sounds as if the changes may be making a difference.")
+    assert ("speaker_swap", True) in _verge(
+        "Srinivasan says the changes may be making a difference.")
+    assert ("speaker_swap", True) not in _verge(
+        "The Verge says it sounds as if the changes may be making a difference.")
+    assert ("speaker_swap", True) not in _verge(
+        "It sounds as if LinkedIn's changes may be making a difference.")
+    # The cited span shows the named person speaking, or speech by a
+    # pronoun: the outlet attribution may be the extractor's misreading.
+    assert ("speaker_swap", True) not in _verge(
+        "Srinivasan says the changes may be making a difference.",
+        "Srinivasan said the changes may be making a difference.")
+    assert ("speaker_swap", True) not in _verge(
+        "Srinivasan says the changes may be making a difference.",
+        "The changes may be making a difference, he said.")
+    # The real span: speech by Srinivasan, then the reporter's own hedge.
+    assert ("speaker_swap", True) in _verge(
+        "LinkedIn says it sounds as if the changes may be making a difference.",
+        "Srinivasan said at the time, and it sounds as if the platform's changes may be "
+        "making a difference.")
