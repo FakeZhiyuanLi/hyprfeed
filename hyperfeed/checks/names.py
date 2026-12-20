@@ -21,15 +21,17 @@ identifiers ("ARC-AGI-3", "GPT-5.6", "Gemini Robotics ER 2"). A version
 number is part of a name. Titles split a run ("OpenAI Chief Executive Sam
 Altman" is two names, or a true claim naming only "OpenAI" matches nothing),
 hyphenated titles included ("Google Vice-president Jane Doe", "Vogue
-Editor-in-chief Anna Wintour", "Ex-employee").
+Editor-in-chief Anna Wintour", "UN Secretary-General", "Ex-employee"). A
+capitalised compound ending in a title word is a product, not a title
+("Kimi-Researcher", "AI Co-Scientist"), unless it is a known title.
 Sentence-initial "The/This/It" and other common openers are not names.
 
 A capitalised compound with a lowercase part ("Next-gen", "Self-driving")
 is not a name on its own and never starts or ends one, but it may sit
-INSIDE one, between two capitalised words: baseline 5 dropped "AI" from the
-quoted tagline "Unleash Next-gen AI Magic" three times, and every check
-missed it, because the run split at "Next-gen" and each fragment ("Unleash",
-"Magic") was found somewhere in the source.
+INSIDE one, between two capitalised words on one line: baseline 5 dropped
+"AI" from the quoted tagline "Unleash Next-gen AI Magic" three times, and
+every check missed it, because the run split at "Next-gen" and each
+fragment ("Unleash", "Magic") was found somewhere in the source.
 """
 
 from __future__ import annotations
@@ -98,6 +100,18 @@ chairwoman analyst reporter editor general manager
 # parts. Never a name on its own (_is_cap refuses it); see name_spans.
 _LOWER_COMPOUND_RE = re.compile(r"[A-Z][a-z]+(?:[-\u2010\u2011][a-z]+)+")
 _HYPHENS_RE = re.compile(r"[-\u2010\u2011]")
+# Hyphenated titles written with capitals throughout. Listed, because a
+# capitalised compound ending in a title word is more often a product
+# ("Kimi-Researcher", "GPT-Researcher", "AI Co-Scientist").
+_TITLE_COMPOUNDS = frozenset("""
+secretary-general attorney-general director-general solicitor-general
+inspector-general surgeon-general governor-general editor-in-chief
+commander-in-chief co-ceo co-chair co-chairman co-chairwoman co-president
+co-head co-director
+""".split())
+# "Vice-President", "Deputy-Director", "Ex-CEO", "Ex-employee". An "Ex-"
+# before a name stays part of the name ("Ex-Im Bank").
+_TITLE_PREFIXES = frozenset("vice deputy ex".split())
 
 _MONTHS_DAYS = frozenset("""
 january february march april may june july august september october november
@@ -186,26 +200,24 @@ def _clean_segment(seg: list[_Tok]) -> list[_Tok]:
     return seg
 
 
-def _joiner(tok: _Tok) -> tuple[bool, _Tok | None]:
-    """(is it a title or calendar word that splits a run, what of it is
-    still a name). A hyphenated title splits when its LAST part is a title
-    word ("Vice-president", "Editor-in-chief", "Secretary-General",
-    "Attorney-General") or it opens with "Vice-" or "Deputy-"; a compound
-    that only starts with one is not a title ("General-Purpose AI Code").
-    "Ex-" is a title prefix: "Ex-employee" names nothing, "Ex-OpenAI" still
-    names OpenAI."""
+def _joiner(tok: _Tok) -> bool:
+    """Is `tok` a title or calendar word that splits a run? A hyphenated
+    compound is a title when it is a listed one ("Secretary-General",
+    "Editor-in-chief"); when its parts after the first are lowercase and it
+    ends in a title word or opens with Vice-, Deputy- or Ex-
+    ("Vice-president", "Ex-employee"); or when Vice-, Deputy- or Ex- opens a
+    title ("Vice-President", "Ex-CEO"). Nothing else: "Kimi-Researcher" and
+    "Ex-Im" are names, "General-Purpose" is not a title."""
     low = tok.text.lower().rstrip(".")
-    if low in _JOINERS or low in _MONTHS_DAYS:
-        return True, None
+    if low in _JOINERS or low in _MONTHS_DAYS or low in _TITLE_COMPOUNDS:
+        return True
     parts = _HYPHENS_RE.split(low)
     if len(parts) < 2:
-        return False, None
-    if parts[0] == "ex":
-        rest = tok.text[3:]
-        if _is_cap(rest):
-            return True, _Tok(rest, tok.start + 3, tok.end, False, tok.possessive)
-        return True, None
-    return parts[-1] in _JOINERS or parts[0] in ("vice", "deputy"), None
+        return False
+    if _LOWER_COMPOUND_RE.fullmatch(tok.text.rstrip(".")):
+        return parts[-1] in _JOINERS or parts[0] in _TITLE_PREFIXES
+    rest = "-".join(parts[1:])
+    return parts[0] in _TITLE_PREFIXES and (rest in _JOINERS or rest in _TITLE_COMPOUNDS)
 
 
 def name_spans(text: str) -> list[Name]:
@@ -237,9 +249,11 @@ def name_spans(text: str) -> list[Name]:
                 j += 2
                 continue
             # "Unleash Next-gen AI Magic": a lowercase compound joins a run
-            # already open, only between two capitalised words on one line.
+            # already open, only between two capitalised words on one line
+            # (a heading or list item breaks a line on either side of it).
             if _LOWER_COMPOUND_RE.fullmatch(nxt.text) and not nxt.initial \
                     and j + 2 < len(toks) and _gap_ok(text, nxt, toks[j + 2]) \
+                    and "\n" not in text[nxt.end:toks[j + 2].start] \
                     and _is_cap(toks[j + 2].text):
                 run.extend([nxt, toks[j + 2]])
                 j += 2
@@ -248,9 +262,8 @@ def name_spans(text: str) -> list[Name]:
         # Split the run at titles and calendar words.
         segments: list[list[_Tok]] = [[]]
         for tok in run:
-            joins, rest = _joiner(tok)
-            if joins:
-                segments.append([rest] if rest else [])
+            if _joiner(tok):
+                segments.append([])
             else:
                 segments[-1].append(tok)
         for seg in segments:
@@ -370,13 +383,22 @@ def _norm_tokens(name: str) -> list[str]:
 
 def mentions(text: str, name: str) -> bool:
     """Is `name` written in `text`? Case-insensitive, whole tokens, with a
-    hyphen and a space treated alike ("ARC-AGI-3" and "ARC AGI 3"), and
-    typography folded (see _readings)."""
-    toks = _norm_tokens(name)
-    if not toks:
+    hyphen and a space treated alike ("ARC-AGI-3" and "ARC AGI 3"), a hyphen
+    the text leaves out ("Co-pilot" in "Copilot"), a possessive between
+    words read as the attributive ("Apple's self-driving project" writes
+    "Apple Self-driving Project"), and typography folded (see _readings).
+    The hyphen and the possessive matter once a lowercase compound joins a
+    name: name_spans splits a source's name at a possessive and never joins
+    "Copilot", so without them a true sentence's joined name is nowhere in
+    the source."""
+    if not _norm_tokens(name):
         return False
-    pattern = re.compile(r"(?<![A-Za-z0-9])" + r"[\s\-]+".join(re.escape(t) for t in toks)
-                         + r"(?![A-Za-z0-9])", re.I)
+    body = re.sub(r"'s\b", "", fold(name)).lower().strip(" .,;:\"'")
+    parts = re.split(r"([\s\-]+)", body)
+    pattern = re.compile(r"(?<![A-Za-z0-9])" + "".join(
+        re.escape(p) if k % 2 == 0 else
+        r"(?:'s)?[\s\-]+" if re.search(r"\s", p) else r"[\s\-]*"
+        for k, p in enumerate(parts)) + r"(?![A-Za-z0-9])", re.I)
     return any(pattern.search(t) for t in _readings(text or ""))
 
 

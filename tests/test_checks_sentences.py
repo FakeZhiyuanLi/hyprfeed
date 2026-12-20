@@ -524,3 +524,34 @@ def test_a_word_dropped_from_a_tagline_is_a_near_miss_name():
 def test_a_hyphenated_title_does_not_join_two_names(cited, claim):
     d = _one(cited, claim)
     assert not _name_blocks(d), d
+
+
+@pytest.mark.parametrize("cited, claim", [
+    # Review of the fix: a lowercase compound joined into a name the source
+    # writes with a possessive must still be found.
+    ("The EU's Anti-Money Laundering Authority opened in Frankfurt in July.",
+     "The EU Anti-money Laundering Authority opened in Frankfurt in July."),
+    ("Doug Field, who led Apple's self-driving project and also worked on "
+     "Apple Vision Pro, left.",
+     "Doug Field, who led the Apple Self-driving Project, left."),
+])
+def test_a_joined_compound_name_written_with_a_possessive_is_found(cited, claim):
+    d = _one(cited, claim)
+    assert not _name_blocks(d), d
+
+
+@pytest.mark.parametrize("cited, claim, check", [
+    # Review of the fix: a capitalised compound ending in a title word is a
+    # product, and splitting it as a title lost these catches.
+    ("Moonshot AI said Kimi K2 scored 26.9% on Humanity's Last Exam.",
+     "Moonshot AI said Kimi-Researcher scored 26.9% on Humanity's Last Exam.",
+     "near_miss_name"),
+    ("Google said its AI Co-Scientist proposed new drug targets.",
+     "Google said its AI Co-Researcher proposed new drug targets.",
+     "near_miss_name"),
+    ("Moonshot AI said Kimi-Researcher scored 26.9% on Humanity's Last Exam.",
+     "Moonshot AI said Gemini-Researcher scored 26.9% on Humanity's Last Exam.",
+     "name_unsourced"),
+])
+def test_a_product_ending_in_a_title_word_is_still_a_name(cited, claim, check):
+    assert (check, True) in _one(cited, claim)

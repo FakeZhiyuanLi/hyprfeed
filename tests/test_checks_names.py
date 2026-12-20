@@ -240,10 +240,21 @@ def test_near_miss_is_unchanged_for_brands_that_start_with_a_place():
     ("Then New York Attorney-General Letitia James sued.", ["New York", "Letitia James"]),
     ("Twitter Ex-employee John Smith sued.", ["Twitter", "John Smith"]),
     ("OpenAI Co-founder Ilya Sutskever left.", ["OpenAI", "Ilya Sutskever"]),
-    ("An Ex-OpenAI researcher left.", ["OpenAI"]),
-    # Only a compound ENDING in a title word is a title.
+    ("Google Vice-President Jane Doe said so.", ["Google", "Jane Doe"]),
+    ("Twitter Ex-CEO Jack Dorsey left.", ["Twitter", "Jack Dorsey"]),
+    # A compound opening with a title word is not a title.
     ("The EU General-Purpose AI Code of Practice applies.",
      ["EU General-Purpose AI Code of Practice"]),
+    # Review: a capitalised compound ending in a title word is a product,
+    # and "Ex-" before a name is part of it (both were names before the fix).
+    ("Moonshot AI said Kimi-Researcher scored 26.9% on Humanity's Last Exam.",
+     ["Moonshot AI", "Kimi-Researcher", "Humanity", "Last Exam"]),
+    ("The GPT-Researcher project hit 20,000 stars.", ["GPT-Researcher"]),
+    ("Google's AI Co-Scientist proposed new drug targets.", ["Google", "AI Co-Scientist"]),
+    ("The Ex-Im Bank approved a loan.", ["Ex-Im Bank"]),
+    # Review: nor does the compound join across a line break after it.
+    ("Nvidia Next-gen\nBlackwell chips ship.", ["Nvidia", "Blackwell"]),
+    ("The tagline was Unleash Next-gen\nAI Magic.", ["Unleash", "AI Magic"]),
 ])
 def test_hyphen_compounds_inside_names(text, expected):
     assert names_in(text) == expected
@@ -253,3 +264,20 @@ def test_a_dropped_word_inside_a_tagline_is_a_near_miss():
     source = names_in("Meta's ad library shows the tagline 'Unleash Next-gen AI Magic'.")
     assert near_miss("Unleash Next-gen Magic", source) == "Unleash Next-gen AI Magic"
     assert near_miss("Unleash Next-gen AI Magic", source) is None
+
+
+@pytest.mark.parametrize("text, name", [
+    ("Doug Field led Apple's self-driving project.", "Apple Self-driving Project"),
+    ("The EU\u2019s Anti-Money Laundering Authority opened.", "EU Anti-money Laundering Authority"),
+    ("Moonshot's Kimi-Researcher scored 26.9%.", "Moonshot Kimi-Researcher"),
+    # And a hyphen the text leaves out.
+    ("Microsoft Copilot Studio adds agents.", "Microsoft Co-pilot Studio"),
+])
+def test_a_possessive_between_tokens_writes_the_attributive_name(text, name):
+    assert mentions(text, name)
+
+
+def test_a_possessive_is_only_read_between_tokens():
+    assert not mentions("Apple's project on self-driving cars.", "Apple Self-driving Project")
+    assert not mentions("Applesauce self-driving project.", "Apple Self-driving Project")
+    assert not mentions("Apple self-drivingproject.", "Apple Self-driving Project")
