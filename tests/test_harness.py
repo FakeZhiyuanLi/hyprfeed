@@ -464,3 +464,27 @@ def test_granite_cap_sets_the_run_budget(evaldir):
 def test_default_granite_cap_is_the_nightly_cap(evaldir):
     run_dir, _ = _run(Stubs())
     assert files.read_json(run_dir / "summary.json")["granite_budget"]["cap"] == 40
+
+
+def test_mutation_floor_reports_and_fails_a_class_that_went_silent():
+    from hyperfeed.eval import mutations as mutation_lib
+    every = [{"cls": c, "expected_catcher": "model", "caught": True, "confounded": False,
+              "caught_by": ["model"]} for c in mutation_lib.MUTATORS]
+    recs = [{"packet_id": f"p{i}", "mutation_control": {"sentences": 2, "flagged": {}},
+             "mutations": [m for m in every if not (i and m["cls"] == "status_flip")]}
+            for i in range(20)]
+    recs.append({"packet_id": "none", "mutation_control": {"skipped": "no mutation applied"},
+                 "mutations": []})
+    recs.append({"packet_id": "dropped", "mutation_control": {"skipped": "full variant dropped (x)"},
+                 "mutations": []})
+    m = harness.mutation_metrics(recs)
+    assert m["floor"]["offered"] == 21                       # the dropped variant was never offered
+    assert m["floor"]["planted"]["status_flip"] == 1
+    assert m["floor"]["silent"] == ["status_flip"]
+    golden = {"metrics": {"mutations": harness.mutation_metrics(recs[:1] * 20)}}
+    candidate = {"metrics": {"mutations": m}}
+    d = harness.diff_summaries(candidate, golden)
+    assert any(r.startswith("mutations.floor.status_flip: silent") for r in d["regressions"]), d
+    assert not harness.diff_summaries(golden, golden)["regressions"]
+    text = harness.format_report({"metrics": {"mutations": m}})
+    assert "SILENT classes" in text and "status_flip" in text

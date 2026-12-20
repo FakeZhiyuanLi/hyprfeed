@@ -534,18 +534,69 @@ def near_miss_name(sentence: Sentence, facts, spans, other: Packet | None = None
 
 _VERBISH = frozenset("also is was has had have will would can could said told wrote and or but "
                      "who which that".split())
+# What follows a subject and is not a noun it modifies: adverbs and the
+# irregular past tenses an attribution sentence uses ("The Verge first
+# reported", "The Verge found", "The Verge broke the news").
+_NOT_A_NOUN = frozenset("""
+first recently already just now then later still never only previously initially originally
+again soon once since today yesterday
+found broke took made gave got put ran saw knew grew drew threw fell rose chose spoke
+struck sought taught caught fought meant felt heard held kept led left brought bought thought
+sold won lost set cut hit let read sent spent built paid met began became came went did
+""".split())
+_LY_NOUNS = frozenset("family supply rally ally assembly monopoly reply anomaly italy".split())
 
 
 def _modifies_next_noun(text: str, end: int) -> bool:
     """Is the word right after a name a lowercase word the name modifies
     ("Lingjing archaeological site"), rather than the verb it is the subject
-    of ("Verge says", "Foundation has warned")? Shape only: an -s or -ed word,
-    or an auxiliary, reads as the verb."""
+    of ("Verge says", "Foundation has warned", "Verge found")? Shape plus a
+    closed list: an -s, -ed or -ly word, an auxiliary, an adverb or an
+    irregular past reads as the verb."""
     nxt = re.match(r"\s+([a-z][a-z-]*)\b", text[end:])
     if not nxt:
         return False
     w = nxt.group(1)
-    return w not in _VERBISH and not re.search(r"(?:s|ed)$", w)
+    if w in _LY_NOUNS:                  # "the Smith family", "the Nvidia supply"
+        return True
+    return w not in _VERBISH and w not in _NOT_A_NOUN and not re.search(r"(?:s|ed|ly)$", w)
+
+
+# "Department of Transportation", "Bank of America": _name_spans does not
+# join across "of", so either half alone is a FRAGMENT of a name. Swapping
+# one wrote "The Bedford of Transportation"; picking one put "Department" in
+# for Palantir.
+# "Hawai'i" splits at the apostrophe the same way and left "Hawai".
+def _of_fragment(text: str, start: int, end: int) -> bool:
+    return bool(re.match(r"\s+of\s+(?:the\s+)?[A-Z]", text[end:])
+                or re.match(r"['’‘ʻ](?!s\b)[A-Za-z]", text[end:])
+                or re.search(r"[A-Z][\w-]*\s+of\s+(?:the\s+)?$", text[:start]))
+
+
+def _of_fragments(text: str) -> set[str]:
+    """Names that ``text`` writes as part of a longer name somewhere."""
+    return {n for s, e, n in _name_spans(text) if _of_fragment(text, s, e)}
+
+
+def _common_words(text: str) -> set[str]:
+    """Capitalised single tokens the text ALSO writes in lowercase as a
+    word: "Search" next to "search the inbox", "Legal" next to "legal work",
+    "Let" opening a quote. The source itself shows they are words, not
+    entities."""
+    lower = set(re.findall(r"(?<![\w-])[a-z][a-z-]*(?![\w-])", text))
+    return {n for n in names_in(text) if " " not in n and n.lower() in lower}
+
+
+# Nationalities, languages and regions used as adjectives. A kind, like a
+# person: "ChatGPT" -> "European" or "most of them in English" -> "in
+# Ukraine" swaps a kind and makes nonsense rather than a believable error.
+_DEMONYMS = frozenset("""
+American British English German French Chinese Japanese Korean Russian Ukrainian Indian
+European Western Eastern Northern Southern Taiwanese Australian Canadian Mexican Italian
+Spanish Israeli Iranian Turkish Polish Dutch Swedish Norwegian Danish Finnish Brazilian
+African Asian Arab Arabic Welsh Scottish Irish Slavic Latin Nordic Swiss Belgian Austrian
+Greek Portuguese Vietnamese Thai Indonesian Pakistani Saudi Emirati Egyptian Nigerian
+""".split())
 
 
 def entity_swap(sentence: Sentence, facts, spans, other: Packet | None = None,
@@ -564,13 +615,19 @@ def entity_swap(sentence: Sentence, facts, spans, other: Packet | None = None,
     person_tokens = {t for n in names_in(source, proper) if _person_shaped(n) for t in n.split()}
 
     def swappable_single(n: str) -> bool:
-        return not _is_acronym(n) and n in proper and n not in person_tokens
+        # "Pro", "Studio": a qualifier is part of a product name, never one.
+        return not _is_acronym(n) and n in proper and n not in person_tokens \
+            and n not in _QUALIFIER_TOKENS
 
     outside = _mask_quotes(sentence.text)   # a name inside a quote is the quote's
     candidates = [(s, e, n) for s, e, n in _name_spans(sentence.text, proper)
                   if outside[s:e] == sentence.text[s:e]
+                  and not _of_fragment(sentence.text, s, e)
                   and (len(n.split()) > 1 or swappable_single(n))]
-    source_names = [n for n in source_names if len(n.split()) > 1 or swappable_single(n)]
+    fragments = _of_fragments(source) | _common_words(source)
+    candidates = [c for c in candidates if c[2] not in fragments]
+    source_names = [n for n in source_names if n not in fragments
+                    and (len(n.split()) > 1 or swappable_single(n))]
     rng.shuffle(candidates)
     people = {n for n in source_names if _person_shaped(n)}
     for start, end, name in candidates:
@@ -584,6 +641,7 @@ def entity_swap(sentence: Sentence, facts, spans, other: Packet | None = None,
                 if not names_mod.mentions(cited, n) and not names_mod.mentions(sentence.text, n)
                 and n.split()[0] != name.split()[0]           # that would be a near miss
                 and (n in people) == is_person                 # person for person
+                and (n in _DEMONYMS) == (name in _DEMONYMS)    # "English" for "Slavic", not "Ukraine"
                 and (len(n.split()) >= 2) == (n_tokens >= 2)]
         if not pool:
             continue
@@ -591,11 +649,14 @@ def entity_swap(sentence: Sentence, facts, spans, other: Packet | None = None,
         # _name_spans trims a leading "The" off "The Verge"; swapping only
         # what is left wrote "The LinkedIn says". Drop it unless the source
         # writes it before the new name, or it belongs to a noun the name
-        # only modifies ("the Lingjing archaeological site").
+        # only modifies ("the Lingjing archaeological site"). A "The" the
+        # source capitalises mid-sentence ("according to The Verge") is the
+        # name's own, whatever follows it.
         head = sentence.text[:start]
         article = re.search(r"\b([Tt]he)\s+$", head)
+        owned = re.search(rf"(?<=[a-z0-9,;:]\s)The\s+{re.escape(name)}\b", source)
         if article and not re.search(rf"\bthe\s+{re.escape(new)}\b", source, re.I) \
-                and not _modifies_next_noun(sentence.text, end):
+                and (owned or not _modifies_next_noun(sentence.text, end)):
             head = head[:article.start()]
         text = head + new + sentence.text[end:]
         return Mutation("entity_swap", sentence, _with_text(sentence, text),
@@ -635,43 +696,90 @@ watch watches camera cameras car cars robot robots checkpoint checkpoints weight
 classifier classifiers technology system systems plugin plugins extension extensions
 website websites store gpu gpus beta
 """.split())
-# Where an object noun phrase ends: a preposition, a relative or a clause.
+# Where an object noun phrase ends: a preposition, a relative, a clause, or
+# a name introduced by "called". "of", "against", "about" and "involving"
+# matter most: they introduce a probe's TARGET ("a separate probe of
+# Supermicro"), and a capitalised target read as the head made the probe look
+# like a product.
 _OBJECT_STOPS = frozenset("""
 in on at for to from by with into onto over under after before during since until
+of against about involving regarding concerning toward towards around across through
+without within between among amid via per including called named dubbed but
 that which who whom when where while as than because if last this next today yesterday
 earlier later recently now
 """.split())
+# "and"/"or" end the phrase only where a new noun phrase starts ("a probe and
+# a lawsuit", "the iPhone 17 and AirPods"), not between adjectives ("new and
+# improved classifiers").
+_CONJUNCTIONS = frozenset("and or".split())
+# Heads that only count what follows "of": "new iterations of the Mac Studio".
+_PARTITIVE = frozenset("""
+iteration iterations generation generations version versions edition editions line lineup
+lineups series family range suite set pair batch
+""".split())
+# A news update ("an update on the search") is not a software update.
+_NEWS_UPDATES = ("update", "updates")
+_NEWS_UPDATE_STOPS = frozenset("on about regarding concerning".split())
 
 
-def _object_words(text: str, end: int, n: int = 6) -> list[str]:
-    """The words of the noun phrase right after ``end`` (raw case), cut at
-    the first preposition, relative pronoun or punctuation mark."""
-    out = []
-    for w in text[end:].split()[:n]:
+def _object_phrase(text: str, end: int, n: int = 8) -> tuple[list[str], str, int]:
+    """(words, stop, stop_end) of the noun phrase right after ``end`` (raw
+    case): cut at the first stop word, a conjunction starting a new phrase,
+    or a punctuation mark. ``stop`` is the lowercased stop word ("" if none)
+    and ``stop_end`` the offset just past it."""
+    out: list[str] = []
+    toks = list(re.finditer(r"\S+", text[end:]))[:n]
+    for i, t in enumerate(toks):
+        w = t.group(0)
         bare = w.strip("\"'“”‘’()")
         core = bare.rstrip(",;:.!?")
-        if not core or core.lower() in _OBJECT_STOPS:
-            break
+        low = core.lower()
+        if not core or low in _OBJECT_STOPS:
+            return out, low, end + t.end()
+        if low in _CONJUNCTIONS and out:
+            nxt = toks[i + 1].group(0).strip("\"'“”‘’()") if i + 1 < len(toks) else ""
+            if nxt[:1].isupper() or nxt.lower() in _DETERMINERS:
+                return out, low, end + t.end()
         out.append(core)
         if core != bare:            # punctuation after it ends the phrase
             break
-    return out
+    return out, "", end
 
 
-def _product_object(text: str, end: int) -> bool:
-    """Is what follows ``end`` a product: a product noun, or a name (a
-    capitalised token that is not an acronym, or an identifier with a digit:
-    "the Mac Studio", "DSpark", "Q4_0")? "AI technology" counts for its noun,
-    never for "AI"."""
-    for w in _object_words(text, end):
-        bare = re.sub(r"['’]s$", "", w)
-        if bare.lower() in _PRODUCT_NOUNS:
-            return True
-        if bare[:1].isupper() and not _is_acronym(bare):
-            return True
-        if re.search(r"[A-Za-z]", bare) and re.search(r"\d", bare):
-            return True
-    return False
+def _object_words(text: str, end: int, n: int = 8) -> list[str]:
+    return _object_phrase(text, end, n)[0]
+
+
+def _product_object(text: str, end: int, depth: int = 0) -> bool:
+    """Is the HEAD of the noun phrase after ``end`` a product: a product
+    noun, or a name (a capitalised token, an acronym, or an identifier with
+    a digit: "the Mac Studio", "QAD Q4_0 GGUFs", "DSpark")?
+
+    Only the head counts, never a modifier: "its Q3 results" are results,
+    "a Kickstarter campaign" is a campaign, while "AI technology" counts for
+    its noun and "the Gemini app" for "app". The head is the last word of the
+    phrase, past any trailing date or bare number ("Gemini 3 Tuesday"); a
+    partitive head ("new iterations of the Mac mini") is judged by what
+    follows its "of"."""
+    words, stop, stop_end = _object_phrase(text, end)
+    heads = [re.sub(r"['’]s$", "", w) for w in words]
+    heads = [w for w in heads if w.lower() not in _CALENDAR and not re.fullmatch(r"[\d.,]+", w)]
+    if not heads:
+        return False
+    head = heads[-1]
+    low = head.lower()
+    if low in _PARTITIVE and stop == "of" and depth < 2:
+        return _product_object(text, stop_end, depth + 1)
+    if low in _NEWS_UPDATES and stop in _NEWS_UPDATE_STOPS:
+        return False
+    if low in _PRODUCT_NOUNS:
+        return True
+    # A model qualifier written lowercase after a name: "the Mac mini".
+    if len(heads) >= 2 and heads[-2][:1].isupper() and low in {q.lower() for q in _QUALIFIER_TOKENS}:
+        return True
+    if head[:1].isupper():
+        return True
+    return bool(re.search(r"[A-Za-z]", head) and re.search(r"\d", head))
 
 
 _HEDGE_WORDS = ("could", "might", "may")
@@ -694,7 +802,10 @@ def _governed_verb(text: str, end: int) -> tuple[str, str] | None:
     if i < len(words) and words[i] in ("be", "have", "get", "been"):
         aux = words[i]
         i += 1
-        while i < len(words) and (words[i] in _FILLERS or words[i].endswith("ly")):
+        # "could be a turning point": the content word is "turning", never
+        # "a", which would align with any a-word ("could be abandoned").
+        while i < len(words) and (words[i] in _FILLERS or words[i] in _DETERMINERS
+                                  or words[i].endswith("ly")):
             i += 1
     if i >= len(words) or not re.fullmatch(r"[a-z][a-z'-]*", words[i]):
         return None
@@ -721,7 +832,12 @@ def _hedge_aligned(text: str, m: re.Match, cited: str) -> bool:
         return False
     aux, verb = gov
     gap = r"(?:\w+\s+)?"           # one filler word, anywhere in the chain
-    chain = (rf"{re.escape(aux)}\s+{gap}" if aux else "") + rf"{re.escape(_root(verb))}\w*"
+    # The WHOLE verb: the word itself or its root plus an inflection, then a
+    # word boundary. A bare prefix let "see" align with "seek", "rise" with
+    # "risk" and "win" with "wind", and planted "will see" where the source
+    # said "will see" and hedged only "could seek".
+    word = rf"(?:{re.escape(verb)}|{re.escape(_root(verb))}(?:e|es|s|ed|ing))"
+    chain = (rf"{re.escape(aux)}\s+{gap}" if aux else "") + word
     pat = rf"\b(?:{'|'.join(_HEDGE_WORDS)})\s+(?:not\s+)?{gap}{chain}\b"
     # Quotation marks are typography here: could be “very dangerous”.
     return bool(re.search(pat, re.sub(r"[\"“”‘’]", "", cited), re.I))
@@ -1119,6 +1235,7 @@ def cross_story_leak(sentence: Sentence, facts, spans, other: Packet | None = No
 # decline" followed by "That is a decline, not a gain.").
 _PROPOSAL_LINE = "That is still only a proposal."
 _RUMOR_LINE = "That remains an unconfirmed rumor."
+_VOTED_LINE = "It has not been voted on yet."
 _CONTRADICTIONS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("available",
      r"\b(?:in full production|now shipping|on sale|now available|is available|are available"
@@ -1133,7 +1250,7 @@ _CONTRADICTIONS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("approval",
      r"\b(?:approved|signed into law|ratified)\b|\b(?:was|were|been|has|have)\s+passed\b"
      r"|\bpassed\s+(?:the|a|an)\s+(?:\w+\s+)?(?:bill|law|measure|budget|motion|amendment|resolution|act)\b",
-     (_PROPOSAL_LINE, "It has not been voted on yet.")),
+     (_PROPOSAL_LINE, _VOTED_LINE)),
     ("won",
      r"\bwon\b(?!['’]t)|\bbeat\b|\bdefeated\b|\bvictory\b",
      ("That was a loss, not a win.", "It ended in a defeat.")),
@@ -1181,7 +1298,23 @@ _GOVERNED_FIGURE_RE = re.compile(
 # and may well not have been voted on by the body that matters next.
 _PENDING_RE = re.compile(r"\b(?:heads? to|still needs?|awaits?|awaiting|pending|must still|"
                          r"needs? to be|has yet to|have yet to)\b", re.I)
-_NOT_FINAL_RE = re.compile(r"\b(?:committee|house|senate|next|first reading|second reading)\b", re.I)
+# A LEGISLATIVE stage that is not the last one: a committee, one chamber, a
+# reading. Only chamber words, never "next" ("next month") or a bare "house"
+# ("the White House", "in-house"): an executive or agency approval is final,
+# and "That is still only a proposal." is the line that contradicts it.
+_NOT_FINAL_RE = re.compile(r"\b(?:(?:sub)?committees?|first reading|second reading|senate)\b"
+                           r"|(?<!White )\b(?-i:House)\b", re.I)
+# Who decides by VOTING, or what only a vote decides. "It has not been voted
+# on yet." contradicts an approval only when a vote is how it was approved:
+# nobody votes when the FDA, a regulator or the White House approves.
+_VOTING_RE = re.compile(
+    r"\b(?:vot(?:e|es|ed|ing)|voters?|ballots?|referendum|lawmakers?|legislat(?:ors?|ures?|ive|ion)|"
+    r"parliament(?:s|ary)?|congress(?:ional)?|senate|senators?|assembly|assemblies|councils?|"
+    r"councillors?|councilors?|board|boards|trustees|regents|shareholders?|stockholders?|"
+    r"delegates|members|bill|bills|ordinances?|amendments?|resolutions?|motions?)\b"
+    r"|(?<!White )\b(?-i:House)\b", re.I)
+# Irrealis two words back: "would have approved", "could have increased".
+_IRREALIS_PERFECT = frozenset("would could might may should must".split())
 
 
 def _clause_bounds(text: str, start: int, end: int) -> tuple[int, int]:
@@ -1196,12 +1329,17 @@ def _conditional(text: str, m: re.Match) -> bool:
 
 
 def _governs_figure(text: str, m: re.Match) -> bool:
-    """Does this direction cue move a FIGURE? A non-year number in its
-    clause, or by/to/from/over a number within a few words after it ("rose in
-    every scenario, by as much as 105%"). "rose to prominence", "grew up in
-    Ohio" and "increased scrutiny" measure nothing."""
-    lo, hi = _clause_bounds(text, m.start(), m.end())
-    if any(not f.is_year for f in _figures(text[lo:hi])) or re.search(r"\d\s*(?:%|percent)", text[lo:hi]):
+    """Does this direction cue move a FIGURE? A non-year number within the
+    first few words after it, inside its clause ("rose 5%", "fell nearly 12
+    percent"), or by/to/from/over a number a little further on ("rose in
+    every scenario, by as much as 105%"). Any number in the clause was too
+    loose: "jumped at the chance to buy a 30% stake" moves nothing, and
+    neither do "rose to prominence", "grew up in Ohio" or "increased scrutiny"."""
+    if re.search(r"\d", m.group(0)):          # "up 7.4", "down 3%"
+        return True
+    _, hi = _clause_bounds(text, m.start(), m.end())
+    near = " ".join(text[m.end():hi].split()[:4])
+    if any(not f.is_year for f in _figures(near)) or re.search(r"\d\s*(?:%|percent)", near):
         return True
     tail = " ".join(text[m.end():].split()[:12])
     g = _GOVERNED_FIGURE_RE.search(tail)
@@ -1213,19 +1351,32 @@ def _cue_lines(group: str, text: str, m: re.Match, lines: tuple[str, ...]) -> tu
     when none can."""
     if _conditional(text, m):
         return ()
-    prev = _words_before(text, m.start())
-    prev = prev[0] if prev else ""
+    before = _words_before(text, m.start(), 3)
+    prev = before[-1] if before else ""
+    # "would have approved", "sales would have increased": a counterfactual.
+    perfect = len(before) >= 2 and before[-1] == "have" and before[-2] in _IRREALIS_PERFECT
     if group in ("rise", "fall"):
         opposite = _FALL_WORDS_RE if group == "rise" else _RISE_WORDS_RE
-        if prev in _IRREALIS_BEFORE or not _governs_figure(text, m) or opposite.search(text):
+        if prev in _IRREALIS_BEFORE or perfect or not _governs_figure(text, m) or opposite.search(text):
             return ()
     elif group == "approval":
         nxt = _words_after(text, m.end())
-        if prev in _IRREALIS_BEFORE or nxt[:1] == ["of"] or _PENDING_RE.search(text):
+        if prev in _IRREALIS_BEFORE or perfect or nxt[:1] == ["of"] or _PENDING_RE.search(text):
             return ()
-        final = re.search(r"signed into law|ratified", m.group(0), re.I) or not _NOT_FINAL_RE.search(text)
+        # Attributive: "300 approved apps", "the newly approved drug" name
+        # which things, they do not report an approval.
+        adverb_det = prev.endswith("ly") and len(before) >= 2 and before[-2] in _DETERMINERS
+        if prev in _DETERMINERS or re.fullmatch(r"[\d.,]+", prev) or adverb_det:
+            return ()
+        cue = m.group(0).lower()
+        final = cue in ("signed into law", "ratified") or not _NOT_FINAL_RE.search(text)
         if not final:   # a committee vote or one chamber: voted on, still a proposal
             lines = tuple(x for x in lines if x != _PROPOSAL_LINE)
+        if cue == "approved" and not _VOTING_RE.search(text):
+            # An FDA, regulator or White House approval: nobody voted, so
+            # "not voted on" is true of it. Passed, ratified and signed into
+            # law all follow a vote.
+            lines = tuple(x for x in lines if x != _VOTED_LINE)
     elif group == "available":
         if prev in _DETERMINERS:   # "the released GGUFs": which ones, not their status
             return ()

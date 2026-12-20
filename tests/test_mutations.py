@@ -683,3 +683,102 @@ def test_every_class_clears_the_floor_on_the_fixture_story():
     # A guard that silences a class fails here, not quietly in a run report.
     muts = mutate_all(_variant(), FACTS, SPANS, None, OTHER)
     assert M.silent_classes({m.cls: 1 for m in muts}, 1) == []
+
+
+# ------------------------------------------------ adversarial review, round 2
+
+_PROPOSAL, _VOTED = "That is still only a proposal.", "It has not been voted on yet."
+
+
+def test_pronoun_approval_by_a_non_voting_body_is_still_only_a_proposal():
+    # "White House", "next month" and "next quarter" are not legislative
+    # stages, and nobody voted, so "not voted on" would be TRUE.
+    for text in ("The White House approved the sale of the chips to China on Monday.",
+                 "The FDA approved the drug for adults, and it will reach pharmacies next month.",
+                 "Regulators approved the merger, which will close next quarter."):
+        assert _pronoun_lines(text) == {_PROPOSAL}, text
+    # A voting body, or a bill, keeps both lines; a chamber or committee only "voted on".
+    assert _pronoun_lines("Shareholders approved the merger on Friday.") == {_PROPOSAL, _VOTED}
+    assert _pronoun_lines("The Senate approved the bill on Tuesday.") == {_VOTED}
+    assert _pronoun_lines("The House committee approved the bill.") == {_VOTED}
+
+
+def test_pronoun_approval_declines_counterfactuals_and_attributive_uses():
+    for text in ("The board said it would have approved the deal had the price been higher.",
+                 "The store now lists 300 approved apps for the headset.",
+                 "Users can only install the newly approved apps."):
+        assert _pronoun_lines(text) == set(), text
+
+
+def test_pronoun_direction_needs_the_figure_next_to_the_cue():
+    for text in ("Analysts had expected that sales would have increased by 4% this quarter.",
+                 "Investors jumped at the chance to buy a 30% stake in the startup.",
+                 "She rose to become chief executive in 2019 and now oversees 5,000 staff."):
+        assert _pronoun_lines(text) == set(), text
+    assert _pronoun_lines("Shares jumped 12% on Monday.")
+    # The cue carries the figure itself.
+    assert _pronoun_lines("The largest gains land on long-context reasoning, up 7.4 on AA-LCR.")
+
+
+def test_launch_objects_are_judged_by_their_head_noun():
+    for text in ("Taiwan launched a separate probe of Supermicro in March.",
+                 "The EU launched an antitrust investigation against Google last week.",
+                 "The regulator launched a campaign against Meta over the ads.",
+                 "Police released an update on the search for the missing hikers.",
+                 "The company released its Q3 results on Tuesday."):
+        assert _pronoun_lines(text) == set(), text
+        if "launched" in text:      # released -> previewed is a different flip, not product-bound
+            s, f, sp = _one(text)
+            assert M.status_flip(s, f, sp) is None, text
+    for text in ("Apple released the update to all users today.",
+                 "Hugging Face has released QAD Q4_0 GGUFs for LFM2.5-230M and LFM2.5-350M.",
+                 "LinkedIn announced new and improved classifiers to identify posts as AI.",
+                 "Apple announced new iterations of the Mac mini and Mac Studio."):
+        cue = re.search(r"\b(?:released|announced)\b", text)
+        assert M._product_object(text, cue.end()), text
+
+
+def test_status_flip_modal_alignment_needs_the_whole_verb():
+    # The source says "will" on the writer's verb and hedges only a look-alike.
+    for writer, source in (
+            ("Apple could see sales fall 5% this quarter.",
+             "Analysts say Apple will see sales fall 5% this quarter, and the company could seek new suppliers."),
+            ("Prices could rise next year.", "Prices will rise next year, and the bank could risk a recession."),
+            ("The update could win back users.",
+             "The update will win back users, and the rollout could wind down by May."),
+            ("The project could be a turning point for the agency.",
+             "The project will be a turning point for the agency, though parts could be abandoned.")):
+        s, f, sp = _one(source, [source])
+        s.text = writer
+        assert M.status_flip(s, f, sp) is None, writer
+    src = ["The project could be a turning point for the agency, its chief said."]
+    s, f, sp = _one(src[0], src)
+    s.text = "The project could be a turning point for the agency."
+    assert "will be a turning point" in M.status_flip(s, f, sp).mutated.text
+
+
+def test_entity_swap_drops_the_article_before_a_verb_and_skips_name_fragments():
+    src = ["The Verge first reported the change to the feed.", "x.", "y.", "z.",
+           "Views of AI slop fell, according to LinkedIn.", "Users like the button LinkedIn added."]
+    for first in ("The Verge first reported the change to the feed.",
+                  "The Verge found the change in the code.",
+                  "The Verge recently reported the change.",
+                  "The Verge broke the news on Monday."):
+        src[0] = first
+        s, f, sp = _one(first, list(src))
+        for seed in range(6):
+            m = M.entity_swap(s, f, sp, seed=seed)
+            assert m is not None and not m.mutated.text.startswith("The "), m.mutated.text
+    # "Department" alone is half of "Department of Transportation".
+    src = ["The Department of Transportation fined the airline.", "Delta said Bedford had approved it.",
+           "Bedford said so again.", "Delta repeated it."]
+    s, f, sp = _one(src[0], src)
+    assert all(M.entity_swap(s, f, sp, seed=seed) is None for seed in range(6))
+
+
+def test_entity_swap_keeps_demonyms_and_qualifiers_out_of_the_pool():
+    src = ["OpenAI says ads are labeled.", "European users will see them.", "European rules apply.",
+           "ChatGPT Pro has no ads.", "ChatGPT Pro costs more.", "x."]
+    s, f, sp = _one(src[0], src)
+    picks = {m.note for seed in range(8) if (m := M.entity_swap(s, f, sp, seed=seed))}
+    assert not any("'European'" in p or "'Pro'" in p for p in picks), picks
