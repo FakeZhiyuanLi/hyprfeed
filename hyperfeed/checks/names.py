@@ -19,8 +19,17 @@ Names: multi-word runs of capitalised tokens, single-token org and product
 names ("Grok", "Meta", "OpenAI", "iPhone"), hyphenated or versioned
 identifiers ("ARC-AGI-3", "GPT-5.6", "Gemini Robotics ER 2"). A version
 number is part of a name. Titles split a run ("OpenAI Chief Executive Sam
-Altman" is two names, or a true claim naming only "OpenAI" matches nothing).
+Altman" is two names, or a true claim naming only "OpenAI" matches nothing),
+hyphenated titles included ("Google Vice-president Jane Doe", "Vogue
+Editor-in-chief Anna Wintour", "Ex-employee").
 Sentence-initial "The/This/It" and other common openers are not names.
+
+A capitalised compound with a lowercase part ("Next-gen", "Self-driving")
+is not a name on its own and never starts or ends one, but it may sit
+INSIDE one, between two capitalised words: baseline 5 dropped "AI" from the
+quoted tagline "Unleash Next-gen AI Magic" three times, and every check
+missed it, because the run split at "Next-gen" and each fragment ("Unleash",
+"Magic") was found somewhere in the source.
 """
 
 from __future__ import annotations
@@ -84,6 +93,11 @@ professor doctor dr mr mrs ms senator representative rep sen secretary
 minister vice deputy senior junior former ceo cto cfo coo vp chair chairman
 chairwoman analyst reporter editor general manager
 """.split())
+
+# "Next-gen", "Self-driving", "Editor-in-chief": a capital, then lowercase
+# parts. Never a name on its own (_is_cap refuses it); see name_spans.
+_LOWER_COMPOUND_RE = re.compile(r"[A-Z][a-z]+(?:[-\u2010\u2011][a-z]+)+")
+_HYPHENS_RE = re.compile(r"[-\u2010\u2011]")
 
 _MONTHS_DAYS = frozenset("""
 january february march april may june july august september october november
@@ -163,11 +177,35 @@ def _clean_segment(seg: list[_Tok]) -> list[_Tok]:
     while seg and (seg[0].text.lower() in _DETERMINERS
                    or (seg[0].initial and seg[0].text.lower() in _STARTERS)
                    or _is_num(seg[0].text)
-                   or seg[0].text.lower() in _CONNECTORS):
+                   or seg[0].text.lower() in _CONNECTORS
+                   or _LOWER_COMPOUND_RE.fullmatch(seg[0].text)):
         seg = seg[1:]
-    while seg and seg[-1].text.lower() in _CONNECTORS:
+    while seg and (seg[-1].text.lower() in _CONNECTORS
+                   or _LOWER_COMPOUND_RE.fullmatch(seg[-1].text)):
         seg = seg[:-1]
     return seg
+
+
+def _joiner(tok: _Tok) -> tuple[bool, _Tok | None]:
+    """(is it a title or calendar word that splits a run, what of it is
+    still a name). A hyphenated title splits when its LAST part is a title
+    word ("Vice-president", "Editor-in-chief", "Secretary-General",
+    "Attorney-General") or it opens with "Vice-" or "Deputy-"; a compound
+    that only starts with one is not a title ("General-Purpose AI Code").
+    "Ex-" is a title prefix: "Ex-employee" names nothing, "Ex-OpenAI" still
+    names OpenAI."""
+    low = tok.text.lower().rstrip(".")
+    if low in _JOINERS or low in _MONTHS_DAYS:
+        return True, None
+    parts = _HYPHENS_RE.split(low)
+    if len(parts) < 2:
+        return False, None
+    if parts[0] == "ex":
+        rest = tok.text[3:]
+        if _is_cap(rest):
+            return True, _Tok(rest, tok.start + 3, tok.end, False, tok.possessive)
+        return True, None
+    return parts[-1] in _JOINERS or parts[0] in ("vice", "deputy"), None
 
 
 def name_spans(text: str) -> list[Name]:
@@ -198,13 +236,21 @@ def name_spans(text: str) -> list[Name]:
                 run.extend([nxt, toks[j + 2]])
                 j += 2
                 continue
+            # "Unleash Next-gen AI Magic": a lowercase compound joins a run
+            # already open, only between two capitalised words on one line.
+            if _LOWER_COMPOUND_RE.fullmatch(nxt.text) and not nxt.initial \
+                    and j + 2 < len(toks) and _gap_ok(text, nxt, toks[j + 2]) \
+                    and _is_cap(toks[j + 2].text):
+                run.extend([nxt, toks[j + 2]])
+                j += 2
+                continue
             break
         # Split the run at titles and calendar words.
         segments: list[list[_Tok]] = [[]]
         for tok in run:
-            low = tok.text.lower().rstrip(".")
-            if low in _JOINERS or low in _MONTHS_DAYS:
-                segments.append([])
+            joins, rest = _joiner(tok)
+            if joins:
+                segments.append([rest] if rest else [])
             else:
                 segments[-1].append(tok)
         for seg in segments:
@@ -549,6 +595,9 @@ if __name__ == "__main__":
     assert names_in("Gemini Robotics ER 2 hits 90 percent.") == ["Gemini Robotics ER 2"]
     assert names_in("This is big. It ships. Meta and Grok disagree.") == ["Meta", "Grok"]
     assert names_in("AI-focused labs use torch.compile.") == []
+    assert names_in("The tagline was Unleash Next-gen AI Magic.") == ["Unleash Next-gen AI Magic"]
+    assert names_in("Meta's next-gen AI chips ship.") == ["Meta"]
+    assert names_in("Google Vice-president Jane Doe said so.") == ["Google", "Jane Doe"]
     assert near_miss("Gemini Robotics 2", ["Gemini Robotics ER 2"]) == "Gemini Robotics ER 2"
     assert near_miss("ER 2", ["Gemini Robotics ER 2"]) is None
     assert near_miss("Google", ["Google DeepMind"]) is None

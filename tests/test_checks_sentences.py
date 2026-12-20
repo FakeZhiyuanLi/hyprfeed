@@ -490,3 +490,37 @@ def test_a_borrowed_name_says_which_fact_gives_it():
         FACTS, SPANS, window=0, offered=["f1", "f2"]) if x.check == "name_from_elsewhere"]
     assert d and "f3" not in d[0].detail and "leave it out" in d[0].detail, d[0].detail
 
+
+
+# ----------------------------- a hyphen compound inside a name (baseline 5)
+
+_TAGLINE = ("The ads were exclusively targeted to male users with the tagline "
+            "'Unleash Next-gen AI Magic', according to Meta's ad library.")
+
+
+def test_a_word_dropped_from_a_tagline_is_a_near_miss_name():
+    """Baseline 5 missed this in all three samples: the run split at
+    "Next-gen", and "Unleash" and "Magic" were each found in the source."""
+    d = _one(_TAGLINE, "The ads targeted male users with the tagline Unleash Next-gen Magic.")
+    assert ("near_miss_name", True) in d, d
+    assert not _name_blocks(_one(
+        _TAGLINE, "The ads targeted male users with the tagline Unleash Next-gen AI Magic."))
+
+
+@pytest.mark.parametrize("cited, claim", [
+    # Review of the fix: a hyphenated title joined into the run would make one
+    # name the source never writes, and delete a true sentence.
+    ("Jane Doe, a vice president at Google, said the rollout was paused.",
+     "Google Vice-president Jane Doe said the rollout was paused."),
+    ("Anna Wintour, the editor in chief of Vogue, said the issue sold out.",
+     "Vogue Editor-in-chief Anna Wintour said the issue sold out."),
+    ("Antonio Guterres, the UN secretary general, said the talks had stalled.",
+     "UN Secretary-general Antonio Guterres said the talks had stalled."),
+    ("Antonio Guterres, the UN secretary general, said the talks had stalled.",
+     "UN Secretary-General Antonio Guterres said the talks had stalled."),
+    ("Meta's next-gen AI chips ship next year, the company said.",
+     "Meta's next-gen AI chips ship next year."),
+])
+def test_a_hyphenated_title_does_not_join_two_names(cited, claim):
+    d = _one(cited, claim)
+    assert not _name_blocks(d), d
