@@ -16,6 +16,11 @@ v1 lessons applied here:
 - a status word on every fact, reflecting what the source says HAPPENED;
 - no worked example sentences in the prompt: v1's examples came back
   verbatim in 24 of 24 drafts.
+- attribution follows the article, never the subject: baseline 5 shipped
+  "Asana says" for OpenAI's own narration of its Asana customer story and
+  "The Guardian argues" for a signed column. The publisher owns its own
+  voice (a news outlet's own voice is no attribution at all), a customer
+  gets only what the article gives it, and a column belongs to its author.
 
 prior_facts (an earlier edition of the same story) is used only to number the
 new facts after the old ones, so a recap fact and a new fact never share an
@@ -79,13 +84,28 @@ Rules:
 - attribution is the person or organisation the article credits with the
   claim (a forecast, judgment, accusation, estimate, or a company's claim
   about its own product), written as the article names them; the fact's text
-  then says who says it. Leave attribution empty when the article states the
-  fact itself.
-- An organisation reporting its own results, figures or plans is making a
-  claim: attribute it to that organisation.
+  then says who says it, with the verb the article uses.
+- Credit a claim only to the one the article credits it to: someone it
+  quotes, or reports as saying, claiming, estimating or believing it. Never
+  add a speaker, a source, a report, a statement or a channel the article
+  does not give, and never credit the article's own narration to a company
+  or person it writes about.
+- The Outlet line names the article's publisher, which is not always the
+  site the article sits on. Where the article speaks in its own voice, its
+  we, us and our are that publisher.
+- What the article says in its own voice belongs to its publisher. When the
+  publisher is a news outlet, leave attribution empty: the article states
+  the fact itself. When the publisher is an organisation writing about
+  itself, its products, its research, its customers or its partners,
+  attribute the fact to the publisher, a customer's results as the
+  publisher tells them included.
+- A fact's text never names the article or the post as a speaker.
+- Never fold the article's own judgment into a fact credited to someone
+  else: make the judgment a fact of its own.
 - When the article argues a view rather than reporting news (a column, an
   analysis, a review, a commentary), every fact that states its argument is
-  attributed to the outlet that published it, named as given with the title.
+  attributed to the author the article names, written with the outlet that
+  published it; to the outlet alone only when the article names no author.
 - role says why a listener needs the fact: {", ".join(FACT_ROLES)}.
   event: what happened, the news itself. point: the article's own statement
   of why it matters, what it changes, or what it concludes; only when the

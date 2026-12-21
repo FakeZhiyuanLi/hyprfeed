@@ -13,8 +13,10 @@ For a "fact" sentence:
     only within +/- `window` spans: a NON-blocking right_claim_wrong_citation.
     Found only further away: blocking for figures and quotes (the citation
     no longer supports the claim); for names, advisory only when a cited
-    fact carries the name (resolved from an earlier paragraph), blocking
-    otherwise (a name borrowed from elsewhere in the article). Found
+    fact carries the name (resolved from an earlier paragraph), or the
+    sentence credits a cited fact to the publisher the byline names, as the
+    fact's checked attribution does; blocking otherwise (a name borrowed
+    from elsewhere in the article). Found
     nowhere: blocking. A year found nowhere in the source is blocking too;
   * a quote is attributed to its fact's speaker when the sentence names
     anyone at all (a pronoun is left to the model-based step);
@@ -175,7 +177,8 @@ def _fact_defects(sentence: Sentence, facts: dict[str, Fact],
             # check_fact recorded it). Otherwise the sentence borrowed a name
             # from elsewhere in the article and hung this claim on it, which
             # neither the near-miss test nor the binding can see.
-            carried = _mentioned(name.text, fact_names, known)
+            carried = _mentioned(name.text, fact_names, known) \
+                or _credited_publisher(name.text, text, cited_facts, spans, known)
             if carried:
                 # Carried is about presence, not role: the cited span may
                 # put another name before what this sentence says it did.
@@ -865,6 +868,46 @@ def subject_swap(name: str, end: int, text: str, cited_texts: Sequence[str],
     return None
 
 
+# The verbs a sentence credits a claim with ("Liquid AI says", "according to
+# OpenAI"). Only a name in that position is crediting anyone.
+_CREDIT_VERBS = ("says|said|say|reports|reported|notes|noted|writes|wrote|estimates|"
+                 "estimated|claims|claimed|argues|argued|states|stated|adds|added|"
+                 "explains|explained|describes|described|believes|expects|hopes|"
+                 "announced|announces|told|tells|calls|called|warns|warned")
+
+
+def _credits(name: str, text: str) -> bool:
+    """Does `text` credit a claim to `name`: name + a credit verb, or
+    "according to" + name?"""
+    n = re.escape(name)
+    return bool(re.search(rf"(?<![\w-]){n}\s+(?:also\s+)?(?:{_CREDIT_VERBS})\b"
+                          rf"|\baccording\s+to\s+{n}(?![\w-])", text or "", re.I))
+
+
+def _credited_publisher(name: str, text: str, cited_facts: list[Fact],
+                        spans: dict[int, Span], known: list[str]) -> bool:
+    """Does the sentence credit a cited fact to the article's PUBLISHER, by
+    the name the fact's attribution gives and the byline names? An
+    organisation's post rarely names itself ("we"), so only the byline (span
+    0, which no fact can cite) names it, and "Liquid AI says the checkpoints
+    are on Hugging Face" of Liquid AI's own post was a blocking name from
+    elsewhere whenever the fact's text left the name out. Narrow on purpose:
+    the publisher only (an attribution named in the article's own text can be
+    checked against that text, and a stored "Google notes" for Ars's own
+    voice was one such misattribution), only once check_fact verified the
+    attribution, and only in the crediting position, so the name never
+    becomes a subject ("In OpenAI, developers can ...")."""
+    byline = spans.get(BYLINE_SPAN_ID)
+    if byline is None or not _mentioned(name, byline.text, known) or not _credits(name, text):
+        return False
+    for f in cited_facts:
+        check = f.checks.get("attribution")
+        if f.attribution and isinstance(check, dict) and check.get("ok") \
+                and _mentioned(name, f.attribution, known):
+            return True
+    return False
+
+
 def anchor_span_ids(claims: Sequence[str], fact_ids: Sequence[str], facts: dict[str, Fact],
                     spans: dict[int, Span], window: int = config.CITATION_WINDOW) -> set[int]:
     """The span that first names each name a claim uses, when the cited spans
@@ -888,7 +931,9 @@ def anchor_span_ids(claims: Sequence[str], fact_ids: Sequence[str], facts: dict[
         for name in names_mod.name_spans(claim or ""):
             found = {s.id for s in all_spans if _mentioned(name.text, s.text, known)}
             if _where(found, cited, window_ids) == "elsewhere" \
-                    and _mentioned(name.text, carried, known):
+                    and (_mentioned(name.text, carried, known)
+                         or _credited_publisher(name.text, claim or "", cited_facts,
+                                                spans, known)):
                 out.add(min(found))
     return out
 

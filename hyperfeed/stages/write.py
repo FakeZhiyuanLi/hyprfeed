@@ -20,6 +20,11 @@ What the prompt deliberately does NOT contain, each a v1 failure:
   source sentences, so a borrowed name is a name from elsewhere. The rule is
   to cite the fact that gives the name, not to drop the name.
 
+- an attribution the facts do not give. The fact tag reads "credited to X",
+  not "says X": a "says" tag came back as "X says" for what the article had
+  X believe or hope, and writers added "according to reports" and "Google
+  notes" where the article spoke in its own voice.
+
 Bad output (schema violation, invalid JSON, truncation) earns ONE redraft that
 names the fault; then the variant is dropped as "undraftable". Transport
 faults are not bad writing and propagate to the caller unchanged.
@@ -79,8 +84,13 @@ Rules for the telling:
   end on background or on how to get a product.
 - Link two facts with because, so, which means, after, despite or as a
   result only when a fact you cite states that link.
-- When a fact names who says it, the sentence says who says it. Keep every
+- When a fact is credited to someone, the sentence credits it to them,
+  named as the fact names them and with the verb the fact uses. Keep every
   hedge and limit the fact has.
+- A fact credited to no one is stated plainly, crediting no one. Never add a
+  speaker, a source, a report, a statement or a channel the cited facts do
+  not give, and never move a claim from the one it is credited to onto a
+  company or person the fact only mentions.
 - At first mention give a person's full name and the role the facts give,
   and an organisation's full name; after that a short name is enough.
 - For the ear: each sentence short enough to say in one breath, so a fact
@@ -160,7 +170,7 @@ def fact_lines(facts: list[Fact], recap: set[str]) -> str:
     for f in facts:
         tags = [f"role {f.role}", f.kind, f"status {f.status}"]
         if f.attribution:
-            tags.append(f"says {f.attribution}")
+            tags.append(f"credited to {f.attribution}")
         if f.id in recap:
             tags.append("recap")
         if f.quote:

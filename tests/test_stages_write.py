@@ -196,3 +196,13 @@ def test_the_writer_is_told_to_cite_the_fact_that_gives_a_name():
     assert "cite that fact as well" in low
     assert "never spell out an acronym" in low
 
+
+
+def test_writer_may_not_add_or_move_an_attribution():
+    rules = " ".join(wr.RULES.lower().split())
+    assert "never add a" in rules and "speaker, a source" in rules
+    assert "never move a claim" in rules
+    # The tag names who the claim is credited to, not a verb: "says X" came
+    # back as "X says" for what the article had X believe or hope.
+    f = Fact("f1", "Asana believes it can.", "claim", [1], attribution="Asana")
+    assert "credited to Asana" in wr.fact_lines([f], set()) and "says" not in wr.fact_lines([f], set())
