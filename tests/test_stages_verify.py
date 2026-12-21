@@ -396,9 +396,15 @@ def test_a_rewrite_that_corrects_the_spoken_claim_cannot_launder_it():
                   repair=[gateway.BadJSON("x", "{")])
     factcg = FactCG({"The Tern 3 arm costs $4,200.": 0.95, "It costs $4,000.": 0.05})
     granite = Granite({"It costs $4,000.": False})
-    out, _, factcg, granite, _ = run(v, model=model, factcg=factcg, granite=granite)
+    out, model, factcg, granite, _ = run(v, model=model, factcg=factcg, granite=granite)
     s = out.sentences[1]
-    assert s.verdicts["decontext_drift"] == ["4,000"]
+    # The rewrite changed more than the subject: rejected, retried (the stub
+    # repeats itself), then the faithful fallback. The corrected figure is
+    # never scored.
+    assert s.verdicts["decontext_rejected"][0]["problem"] == "changed_predicate"
+    assert s.verdicts["decontext_rejected"][0]["changed"] == ["4,000"]
+    assert s.verdicts["decontext_fallback"] == "previous_prepended"
+    assert "The Tern 3 arm costs $4,200." not in {c for _, c in factcg.pairs}
     assert s.verdicts["factcg"] == 0.05 and s.verdicts["factcg_claim"] == "It costs $4,000."
     assert granite.calls[-1][1] == "It costs $4,000."
     assert s.deleted and s.delete_reason == "entailment"
@@ -1006,9 +1012,17 @@ def test_failing_headline_is_removed(clean_checks):
     clean_checks["bad"]["Harbor ships the Tern 3 in March"] = "names_subset"
     out, *_ = run(model=Model(repair=[gateway.BadJSON("x", "{")]))
     # Removed, and replaced by the first bullet that passed: a page needs one.
-    assert out.headline == out.bullets[0].text and not out.bullets[0].deleted
-    assert json.loads(out.detail)["headline_deleted"] == "Harbor ships the Tern 3 in March"
-    assert json.loads(out.detail)["headline_fallback"] == "first verified bullet"
+    # It is the only verified bullet, so it stays on the list (a page keeps
+    # one); the duplicate is recorded with its citations and verdicts.
+    assert out.headline == "The Tern 3 ships in March."
+    assert [b.text for b in out.bullets] == ["The Tern 3 ships in March."]
+    d = json.loads(out.detail)
+    assert d["headline_deleted"] == "Harbor ships the Tern 3 in March"
+    assert d["headline_fallback"] == "first verified bullet"
+    [moved] = d["bullet_is_headline"]
+    assert moved["text"] == "The Tern 3 ships in March." and moved["fact_ids"] == ["f1"]
+    assert moved["verdicts"]["final"] == "pass"
+    assert d["bullet_is_headline_kept"] == "the only verified bullet"
 
 
 def test_failing_headline_with_no_passing_bullet_stays_empty(clean_checks):
@@ -1281,8 +1295,11 @@ def test_an_uncited_claim_whose_rewrite_drifted_is_scored_as_spoken_too():
     out, model, factcg, *_ = run(v, model=model, factcg=factcg)
     s = out.sentences[2]
     assert s.deleted and s.delete_reason == "context_claim", s.verdicts
-    assert s.verdicts["decontext_drift"] == ["leaving"] and s.verdicts["factcg"] == 0.05
-    assert {c for _, c in factcg.pairs} >= {rewrite, spoken}
+    # Now rejected before scoring (changed_predicate), and the fallback
+    # scores what is spoken: the "entering" rewrite is never scored.
+    assert s.verdicts["decontext_rejected"][0]["problem"] == "changed_predicate"
+    assert s.verdicts["factcg"] == 0.05
+    assert spoken in {c for _, c in factcg.pairs} and rewrite not in {c for _, c in factcg.pairs}
 
 
 def test_a_status_error_filed_as_context_needs_the_source_to_support_it():
@@ -1415,3 +1432,256 @@ def test_the_publication_date_reaches_the_sentence_checks(monkeypatch):
     vf.verify_variant(variant(), FACTS, SPANS, call=Model(), factcg=FactCG(), granite=Granite(),
                       granite_budget=vf.GraniteBudget(), published="2026-12-14")
     assert seen and set(seen) == {"2026-12-14"}
+
+
+# ------------------------------- baseline 6: a rewrite substitutes the subject
+
+
+@pytest.mark.parametrize("spoken, standalone, changed", [
+    ("It costs $4,200.", "The Tern 3 arm costs $4,200.", []),
+    ("Its price is $4,200.", "The Tern 3 arm's price is $4,200.", []),
+    ("That's a decline.", "The drop from 87% to 53.6% is a decline.", []),
+    ("But it ships in March.", "The Tern 3 arm ships in March.", []),
+    ("It said its revenue rose.", "Harbor said Harbor's revenue rose.", []),
+    ("That work has then been moved into existing teams.",
+     "Responsibility for the preparedness team's work has then been moved into existing teams.", []),
+    ("It costs $4,200.", "It costs $4,200.", []),
+    # A demonstrative phrase whose head the rewrite keeps, the predicate untouched.
+    ("That gap was 13 percent.", "The gap in employment for workers aged 22 to 25 was 13 percent.", []),
+    ("That suggests the tools are old.", "The similarities suggest the tools are old.", []),
+    ("Those evaluations show how its models perform.",
+     "The new evaluations show how OpenAI's models perform.", []),
+    # A head the rewrite drops cannot be told from a verb: "That rose" may
+    # be a flipped predicate. Retried (a faithful resolution, at worst the fallback).
+    ("That rose 5 percent.", "Revenue fell 5 percent.", ["that", "rose"]),
+    # A fronted phrase moved whole, the rest a substitution.
+    ("In interviews with the FBI in 2024, he asserted he funded that campaign.",
+     "Martin Kao, in interviews with the FBI in 2024, asserted he funded Brian Schatz's campaign.", []),
+    ("Each week, her workflow distills 25 updates.",
+     "Rachita Jain's workflow distills 25 updates each week.", []),
+    ("In 2024, it rose 5 percent.", "Revenue, in 2024, fell 5 percent.", None),
+    ("That data is later added to a URL.", "The user's name, location and chat history is later "
+     "added to a URL.", ["that", "data"]),
+    # Baseline 6's pronoun_contradiction miss: every word kept, predicate flipped.
+    ("That is a decline, not a gain.", "A 105% increase is a gain, not a decline.",
+     ["decline", "gain"]),
+    # The CNBC control: a determiner phrase that is not a pronoun, resolved
+    # to a wrong named technology.
+    ("Since the FAA started using the technology in September, it said 784 flights were rerouted.",
+     "Since the FAA started using Automatic Dependent Surveillance-Broadcast technology in "
+     "September, the FAA said 784 flights were rerouted.",
+     ["+automatic", "+dependent", "+surveillance", "+broadcast"]),
+    ("It costs $4,000.", "The Tern 3 arm costs $4,200.", ["4,000"]),
+    ("It costs $4,200.", "It costs $4,200 in Europe.", ["+in", "+europe"]),
+    # A reorder: rejected (a retry, then at worst the faithful fallback).
+    ("Those models are Sol, Terra and Luna.", "Sol, Terra and Luna are the DSpark models.", None),
+    # A demonstrative subject whose predicate the rewrite reverses: every
+    # word kept, the order not (the review's probes).
+    ("That beat Google's Pixel in every test.", "Google's Pixel beat the iPhone 17 in every test.",
+     None),
+    ("In March, that outsold the iPhone by 2 million units.",
+     "In March, the iPhone outsold the Pixel 10 by 2 million units.", None),
+    ("This trails Google's Pixel on battery life.",
+     "Google's Pixel trails the iPhone 17 on battery life.", None),
+    ("That cost Apple $2 billion.", "Apple cost the Pixel 10 $2 billion.", None),
+    ("Those costs outpaced sales.", "Sales outpaced those costs.", None),
+    # The same noun phrase kept in order stays accepted.
+    ("That gap widened in 2025.", "The gap in employment for workers aged 22 to 25 widened in 2025.",
+     []),
+])
+def test_changed_beyond_subject(spoken, standalone, changed):
+    got = vf.changed_beyond_subject(spoken, standalone)
+    assert (got == changed) if changed is not None else got
+
+
+def test_a_flipped_predicate_is_retried_then_scored_as_spoken():
+    """Baseline 6, v1-gpu-management-pt2 s3: the rewrite swapped the
+    predicate and kept every word, FactCG scored it 0.65 and it shipped."""
+    flipped = "A 10 percent employment growth is a gain, not a decline."
+    model = Model(decontext={DECLINE: (flipped, "claim")}, repair=[gateway.BadJSON("x", "{")])
+    combined = f"{GREW} {DECLINE}"
+    factcg = FactCG({flipped: 0.65, DECLINE: 0.77, combined: 0.04})
+    out = vf.verify_variant(stanford(), STANFORD_FACTS, STANFORD_SPANS, call=model, factcg=factcg,
+                            granite=Granite({combined: False}), granite_budget=vf.GraniteBudget())
+    [call] = model.named("decontext_retry")
+    [item] = items_of(call)
+    assert item["problem"] == "changed_predicate" and item["rejected"] == flipped
+    assert item["changed"] == ["decline", "gain"]
+    s = out.sentences[2]
+    assert s.verdicts["decontext_rejected"][0]["problem"] == "changed_predicate"
+    assert s.verdicts["decontext_fallback"] == "previous_prepended"
+    assert flipped not in {c for _, c in factcg.pairs}
+    assert s.verdicts["factcg"] == 0.04 and s.deleted and s.delete_reason == "entailment"
+
+
+def test_a_retry_that_only_substitutes_the_subject_is_used():
+    flipped = "A 10 percent employment growth is a gain, not a decline."
+    faithful = "The 10 percent employment growth is a decline, not a gain."
+    model = Model(decontext={DECLINE: (flipped, "claim")}, retry={DECLINE: (faithful, "claim")},
+                  repair=[gateway.BadJSON("x", "{")])
+    factcg = FactCG({faithful: 0.03})
+    out = vf.verify_variant(stanford(), STANFORD_FACTS, STANFORD_SPANS, call=model, factcg=factcg,
+                            granite=Granite({faithful: False}), granite_budget=vf.GraniteBudget())
+    s = out.sentences[2]
+    assert s.verdicts["decontext"] == faithful and "decontext_fallback" not in s.verdicts
+    assert s.deleted and s.delete_reason == "entailment"
+
+
+def test_the_retry_prompt_names_changed_predicate():
+    assert "changed_predicate" in vf.DECONTEXT_RETRY_SYSTEM
+
+
+# ------------------------ baseline 6: Granite may not rescue a swapped credit
+
+
+SWAPPED = "Ada Moss says the arm costs $4,200."
+
+
+def credit_variant(text=SWAPPED):
+    return variant(sentences=[("Harbor Robotics will ship its Tern 3 arm in March.", "fact", ["f1"]),
+                              (text, "fact", ["f2"])])
+
+
+def test_granite_cannot_overrule_factcg_on_a_swapped_credit():
+    """Baseline 6: "Mark Rubinstein reckons..." (Blackstone's estimate) and
+    the Oakland Roots entity swap failed FactCG and Granite passed them.
+    Span 2 credits nobody with the price; the sentence credits Ada Moss."""
+    factcg = FactCG({SWAPPED: 0.2})
+    granite = Granite(default=True)
+    out, _, _, granite, budget = run(credit_variant(), factcg=factcg, granite=granite,
+                                     model=Model(repair=[gateway.BadJSON("x", "{")]))
+    s = out.sentences[1]
+    assert s.verdicts["credit_swap"] and "Ada Moss" in s.verdicts["credit_swap"][0]
+    assert s.verdicts["granite"] is None and s.verdicts["entailment"] == "unsupported"
+    assert all(c != SWAPPED for _, c in granite.calls)
+    assert s.deleted and s.delete_reason == "entailment"
+    problems = json.loads(out.detail)["repair"]["problems"]
+    assert any("Ada Moss" in p["detail"] for p in problems if p["where"] == "sentence 1")
+
+
+def test_a_swapped_credit_that_factcg_passes_is_untouched():
+    factcg = FactCG({SWAPPED: 0.9})
+    out, _, _, granite, _ = run(credit_variant(), factcg=factcg)
+    s = out.sentences[1]
+    assert "credit_swap" not in s.verdicts and not s.deleted
+
+
+def test_a_swapped_credit_in_the_borderline_band_still_goes_to_granite():
+    lo, hi = config.FACTCG_BORDERLINE
+    score = round((max(lo, config.FACTCG_SUPPORTED) + hi) / 2, 3)
+    factcg = FactCG({SWAPPED: score})
+    out, _, _, granite, _ = run(credit_variant(), factcg=factcg, granite=Granite(default=True))
+    s = out.sentences[1]
+    assert "credit_swap" not in s.verdicts and s.verdicts["granite"]["supported"] is True
+    assert not s.deleted
+
+
+def test_a_true_credit_keeps_its_granite_rescue():
+    text = "The arm costs $4,200."   # credits nobody: nothing to swap
+    factcg = FactCG({text: 0.2})
+    out, *_ = run(credit_variant(text), factcg=factcg, granite=Granite(default=True))
+    s = out.sentences[1]
+    assert "credit_swap" not in s.verdicts and s.verdicts["entailment"] == "supported"
+
+
+# ------------------------------------------- baseline 6: the headline
+
+
+def test_the_repair_schema_sets_no_headline_length():
+    """A schema maxLength makes the model stop at it: baseline 6 shipped
+    "...on $500 billion in compute-as-"."""
+    assert "maxLength" not in vf._variant_schema(["f1"])["properties"]["headline"]
+
+
+def test_an_over_long_repaired_headline_keeps_the_previous_one(clean_checks):
+    clean_checks["bad"]["The arm costs $4,200."] = "figure_provenance"
+    long_head = "Harbor Robotics " + "will ship its Tern 3 arm in March " * 5
+    fixed = repaired_reply([("Harbor Robotics will ship its Tern 3 arm in March.", "fact", ["f1"]),
+                            ("The arm sells for $4,200.", "fact", ["f2"])], headline=long_head)
+    out, *_ = run(model=Model(repair=[fixed]))
+    assert out.headline == "Harbor ships the Tern 3 in March"
+    rec = json.loads(out.detail)["repair"]
+    assert rec["accepted"] is True and rec["headline_rejected"]["problem"] == "over_length"
+    assert [s.text for s in out.sentences][1] == "The arm sells for $4,200."
+
+
+def test_an_over_long_repaired_headline_falls_back_when_the_old_one_fails(clean_checks):
+    clean_checks["bad"]["Harbor ships the Tern 3 in March"] = "names_subset"
+    long_head = "Harbor Robotics " + "will ship its Tern 3 arm in March " * 5
+    fixed = repaired_reply([("Harbor Robotics will ship its Tern 3 arm in March.", "fact", ["f1"]),
+                            ("The arm costs $4,200.", "fact", ["f2"])], headline=long_head,
+                           bullets=[{"text": "The Tern 3 ships in March.", "fact_ids": ["f1"]},
+                                    {"text": "The arm costs $4,200.", "fact_ids": ["f2"]}])
+    out, *_ = run(model=Model(repair=[fixed]))
+    assert out.headline == "The Tern 3 ships in March." and len(out.headline) <= vf.HEADLINE_MAX_CHARS
+    assert [b.text for b in out.bullets] == ["The arm costs $4,200."]
+
+
+def test_a_headline_the_writer_repeated_as_a_bullet_leaves_the_bullet_list():
+    v = variant(headline="The Tern 3 ships in March",
+                bullets=[("The Tern 3 ships in March.", ["f1"]), ("The arm costs $4,200.", ["f2"])])
+    out, *_ = run(v)
+    assert out.headline == "The Tern 3 ships in March"
+    assert [b.text for b in out.bullets] == ["The arm costs $4,200."]
+    assert not any(b.deleted for b in out.bullets)
+    [moved] = json.loads(out.detail)["bullet_is_headline"]
+    # The line the page shows as the headline keeps the record it passed with.
+    assert moved["text"] == "The Tern 3 ships in March." and moved["fact_ids"] == ["f1"]
+    assert moved["verdicts"]["final"] == "pass"
+    assert "bullet_is_headline_kept" not in json.loads(out.detail)
+
+
+# Every headline stored that ended mid-phrase (all cut at the limit), and
+# whole ones that end on a word a cut one could.
+CUT_HEADLINES = [
+    "Apollo, BlackRock, Blackstone, Brookfield, Goldman Sachs and KKR are working with Nvidia on "
+    "$500 billion in compute-as-\u00ad",
+    "Apollo, BlackRock, Blackstone, Brookfield, Goldman Sachs and KKR are working with Nvidia on "
+    "$500 billion in financing to",
+    "Multiverse Computing's Quantization-Aware Healing produces a 4-bit model that beats its "
+    "full-precision original on 7 of",
+    "Firefox's Smart Window AI browsing mode can now pull current web info and show source links "
+    "through a partnership with a",
+    "Mistral Agentic Search introduces a multi-step retrieval loop for finding, inspecting, and "
+    "verifying information across",
+    "OpenAI banned accounts that very likely originated in Russia and promoted a self-described "
+    "expert community based in the",
+]
+WHOLE_HEADLINES = [
+    "Multiverse Computing's Quantization-Aware Healing beats the full-precision model it was "
+    "quantized from",
+    "More than 343,000 people in Indiana lost Medicaid coverage, as federal cuts threaten millions more",
+    "The Verge reports DOGE's FAA overhaul ended up paving the way for Palantir to take over",
+    "A new arm from Harbor Robotics ships in March at $4,200, and the company says small shops are "
+    "the market it is built for",
+]
+
+
+@pytest.mark.parametrize("head", CUT_HEADLINES)
+def test_a_headline_cut_at_the_limit_is_found(head):
+    assert vf.headline_cut(head)
+
+
+@pytest.mark.parametrize("head", WHOLE_HEADLINES)
+def test_a_whole_headline_is_not_cut(head):
+    assert vf.headline_cut(head) is None
+
+
+def test_a_writer_headline_cut_at_the_limit_is_repaired(clean_checks):
+    """Baseline 6's writer path: the writer schema still has a maxLength,
+    and 20261218T101508Z shipped "...on 7 of" with no repair at all."""
+    cut = CUT_HEADLINES[2]
+    whole = "Multiverse Computing's Quantization-Aware Healing beats its full-precision original"
+    fixed = repaired_reply([("Harbor Robotics will ship its Tern 3 arm in March.", "fact", ["f1"]),
+                            ("The arm costs $4,200.", "fact", ["f2"])], headline=whole)
+    out, *_ = run(variant(headline=cut), model=Model(repair=[fixed]))
+    problems = json.loads(out.detail)["repair"]["problems"]
+    assert ("headline", "headline_cut") in {(p["where"], p["check"]) for p in problems}
+    assert out.headline == whole
+
+
+def test_a_cut_headline_whose_repair_fails_falls_back_to_a_bullet(clean_checks):
+    out, *_ = run(variant(headline=CUT_HEADLINES[0]), model=Model(repair=[gateway.BadJSON("x", "{")]))
+    d = json.loads(out.detail)
+    assert d["headline_deleted"] == CUT_HEADLINES[0] and "headline_cut" in d["headline"]["blocking"]
+    assert out.headline == "The Tern 3 ships in March."

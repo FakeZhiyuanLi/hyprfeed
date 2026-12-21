@@ -32,6 +32,12 @@ Steps, per round (verify_variant runs at most two rounds):
      leaves a pronoun subject in place when there is a line before it (the
      Stanford "That is a decline, not a gain." came back unchanged as
      judgment and passed against the half of its fact that said "fallen").
+     So is one that changes anything but the pronoun or demonstrative
+     subject (changed_predicate, changed_beyond_subject): baseline 6
+     rewrote that same line as "A 105% increase is a gain, not a
+     decline.", every word still present, and it passed; and a rewrite of
+     "the technology" to a wrong named technology passed the name check
+     because the story named it earlier.
      A rejected item is sent back ONCE in a batched retry with the problem
      as data. If the retry fails too, the sentence is scored with the
      nearest earlier FACT line prepended (a judgment line would be scored
@@ -45,12 +51,29 @@ Steps, per round (verify_variant runs at most two rounds):
      NEVER the fact sheet (v1's report laundered a wrong name into "verified"
      notes). The claim is the decontextualised text; if the rewrite changed
      more than the subject (decontext_drift), the spoken text is scored too
-     and the lower score stands.
+     and the lower score stands. (Step 2 now rejects such a rewrite, so this
+     is a second line of defence.)
   4. Granite Guardian on FactCG fails and on scores inside
      config.FACTCG_BORDERLINE, while the nightly budget lasts. When Granite
      runs its verdict is final: unsupported if FactCG failed and Granite
      agrees, or if Granite fails a borderline pass. With the budget spent,
      FactCG's verdict stands and the verdict says "granite_skipped_budget".
+     One exception: Granite may not overrule a FactCG FAIL on a sentence
+     that credits its claim to a party its cited spans do not credit
+     (checks.credit, advisory, verdicts["credit_swap"]). Granite reads a
+     credit frame as decoration: all eight wrong rescues in baseline 6's 146
+     put a claim on the wrong party or changed its scope.
+
+The headline. The repair schema sets no length limit: a schema maxLength
+makes the model stop AT the limit, mid-word (baseline 6 shipped "...on $500
+billion in compute-as-"). An over-long repaired headline is a failed repair
+of that field and the previous headline is kept (and re-checked). A headline
+that stops mid-phrase at the length limit (headline_cut, from any path: the
+writer's schema still sets one) is a blocking defect, repaired or replaced
+like any other. A headline the page would show twice, because a bullet says
+the same, takes that bullet off the list (its record kept in detail, and
+never the last verified bullet): nothing is deleted, the line is still on
+the page once.
 
 Then ONE informed repair: every blocking defect is sent to the model as DATA
 next to the draft (never phrased as text to copy), the reply must survive a
@@ -75,6 +98,7 @@ stages never import each other (tests/test_architecture.py rule 5).
 from __future__ import annotations
 
 import copy
+import difflib
 import json
 import re
 from dataclasses import dataclass, field
@@ -189,6 +213,121 @@ def decontext_drift(spoken: str, standalone: str) -> list[str]:
     return sorted(_content_tokens(spoken) - _content_tokens(standalone))
 
 
+# What a faithful rewrite may replace: the pronoun or demonstrative itself
+# (and its contracted forms), a determiner or discourse connective beside it,
+# and nothing else.
+_SUBJECT_WORDS = _PRONOUN_WORDS | frozenset("it's that's they're he's she's".split())
+# Words that open a noun phrase whose head a rewrite may replace whole
+# ("That data" -> "The user's name, location and chat history").
+_DEMONSTRATIVES = frozenset("this that these those its their his her such both neither".split())
+_FILLER_WORDS = frozenset("a an the".split())
+_CONNECTIVES = frozenset("and but so yet also then however meanwhile too".split())
+# Never part of a subject phrase: an auxiliary, a modal or a negation.
+_PREDICATE_WORDS = frozenset("""is are was were be been being has have had will would can
+could may might must should shall do does did not no never nor without only isn't aren't
+wasn't weren't hasn't haven't hadn't won't wouldn't can't couldn't don't doesn't didn't""".split())
+_AGREEMENT = frozenset({("is", "are"), ("was", "were"), ("has", "have"), ("does", "do")})
+_SUB_TOKEN_RE = re.compile(r"[a-z0-9]+(?:['.,][a-z0-9]+)*")
+
+
+def _sub_tokens(text: str) -> list[str]:
+    return _SUB_TOKEN_RE.findall((text or "").lower().replace("\u2019", "'").replace("\u2018", "'"))
+
+
+def _pronouns_only(a: list[str], b: list[str]) -> list[str]:
+    """Aligned token by token: every change replaces pronouns (with a
+    determiner or connective beside them), or only drops or adds a
+    determiner or connective. Takes several substitutions in one line
+    ("It said its revenue rose." -> "Harbor said Harbor's revenue rose.")."""
+    loose = _FILLER_WORDS | _CONNECTIVES
+    out: list[str] = []
+    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        if op == "equal":
+            continue
+        old, new = a[i1:i2], b[j1:j2]
+        if old and any(t in _SUBJECT_WORDS for t in old) and all(t in _SUBJECT_WORDS | loose
+                                                                  for t in old):
+            continue
+        if all(t in loose for t in old) and all(t in loose for t in new):
+            continue
+        out += [t for t in old if t not in loose] or ["+" + t for t in new if t not in loose]
+    return out
+
+
+def _one_subject_phrase(a: list[str], b: list[str]) -> bool:
+    """With the longest common prefix and suffix stripped (the verb right
+    after the subject may change its agreement: "That suggests" -> "The
+    similarities suggest"), what is left of the spoken sentence is one
+    pronoun, or a demonstrative and up to three words of its noun phrase
+    that the rewrite keeps, in order ("That gap" -> "The gap in employment
+    for workers aged 22 to 25"), after any determiner or connective."""
+    n = min(len(a), len(b))
+    p = 0
+    while p < n and a[p] == b[p]:
+        p += 1
+    s = 0
+    while s < n - p and a[-1 - s] == b[-1 - s]:
+        s += 1
+    if s < n - p and len(a) - 1 - s > p:
+        x, y = a[-1 - s], b[-1 - s]
+        if (x, y) in _AGREEMENT or (y, x) in _AGREEMENT or x == y + "s" or y == x + "s":
+            s += 1
+            while s < n - p and a[-1 - s] == b[-1 - s]:
+                s += 1
+    ra, rb = a[p:len(a) - s], b[p:len(b) - s]
+    k = 0
+    while k < len(ra) and ra[k] in _FILLER_WORDS | _CONNECTIVES:
+        k += 1
+    if k == len(ra) or ra[k] not in _SUBJECT_WORDS:
+        return False
+    rest = ra[k + 1:]
+    # The kept noun phrase must also keep its ORDER in the rewrite: "That beat
+    # Google's Pixel" -> "Google's Pixel beat the iPhone 17" has every word
+    # and reverses who beat whom.
+    kept = [t for t in rest if t not in _FILLER_WORDS | _CONNECTIVES]
+    it = iter(rb)
+    return not rest or (ra[k] in _DEMONSTRATIVES and len(rest) <= 3 and all(
+        t not in _PREDICATE_WORDS and (t in rb or t in _FILLER_WORDS | _CONNECTIVES)
+        for t in rest) and all(t in it for t in kept))
+
+
+def changed_beyond_subject(spoken: str, standalone: str) -> list[str]:
+    """What the rewrite changed besides its pronoun or demonstrative subject:
+    spoken tokens it replaced or dropped, and "+token" for one it inserted.
+    [] when it only substituted the subject.
+
+    Accepted when either reading holds (case and punctuation ignored):
+    every change replaces pronouns (_pronouns_only), or the only change is
+    one subject phrase in front of an unchanged predicate
+    (_one_subject_phrase). Baseline 6 rewrote "That is a decline, not a
+    gain." as "A 105% increase is a gain, not a decline.": decontext_drift
+    compares token SETS and every word was still there, so the flipped
+    predicate passed. Rejected too: a definite description resolved to a
+    name ("the technology" -> a wrong named technology, the CNBC control),
+    a modifier added to the subject, a reordered sentence. Each costs a
+    retry and, at worst, the faithful fallback."""
+    a, b = _sub_tokens(spoken), _sub_tokens(standalone)
+    if a == b:
+        return []
+    out = _pronouns_only(a, b)
+    if not out or _one_subject_phrase(a, b):
+        return []
+    # A fronted phrase the rewrite moved whole ("In interviews with the
+    # FBI, he asserted..." -> "Martin Kao, in interviews with the FBI,
+    # asserted..."): compare the two without it.
+    head = (spoken or "").split(",", 1)[0]
+    fronted = _sub_tokens(head)
+    if "," in (spoken or "") and 0 < len(fronted) <= 15 and has_pronoun_subject(spoken) \
+            and not _SUBJECT_WORDS & set(fronted):
+        k = len(fronted)
+        at = next((i for i in range(len(b) - k + 1) if b[i:i + k] == fronted), None)
+        if at is not None:
+            a2, b2 = a[k:], b[:at] + b[at + k:]
+            if not _pronouns_only(a2, b2) or _one_subject_phrase(a2, b2):
+                return []
+    return out
+
+
 _NAME_TOKEN_SPLIT = re.compile(r"[\s\-\u2010\u2011]+")
 
 
@@ -294,7 +433,8 @@ def rewrite_problem(spoken: str, standalone: str, earlier: Sequence[str]) -> dic
     (_opens_on_pronoun: "Harvey introduced Harvey Tenet, its first..." names
     its subject and is not unresolved) or keeps the spoken sentence's own
     opening pronoun (_kept_opening_pronoun). unsourced_names and
-    carried_line: see unsourced_names and carried_lines."""
+    carried_line: see unsourced_names and carried_lines. changed_predicate:
+    see changed_beyond_subject."""
     if carried_lines(spoken, standalone, earlier):
         return {"problem": "carried_line"}
     if earlier and has_pronoun_subject(spoken) and (
@@ -303,6 +443,9 @@ def rewrite_problem(spoken: str, standalone: str, earlier: Sequence[str]) -> dic
     bad = unsourced_names(spoken, standalone, earlier)
     if bad:
         return {"problem": "unsourced_names", "unsourced_names": bad}
+    changed = changed_beyond_subject(spoken, standalone)
+    if changed:
+        return {"problem": "changed_predicate", "changed": changed}
     return None
 
 
@@ -364,6 +507,13 @@ def _anchor_span_ids(claims, fact_ids, facts: dict[str, Fact], spans: dict[int, 
                      window: int) -> set[int]:
     from hyperfeed.checks import sentences as sentence_checks
     return sentence_checks.anchor_span_ids(claims, fact_ids, facts, spans, window)
+
+
+def _credit_swap(sentence: Sentence, facts: dict[str, Fact], spans: dict[int, Span]) -> list[str]:
+    """checks.credit.credit_swap on a fact sentence's cited facts (advisory)."""
+    from hyperfeed.checks import credit
+    cited = [facts[f] for f in sentence.fact_ids if f in facts]
+    return credit.credit_swap(sentence.text, cited, spans)
 
 
 def _story_problems(sentences: list[Sentence]) -> list:
@@ -534,6 +684,10 @@ rejected rewrite and the problem found in it, all as data:
   from anywhere else.
 - carried_line: your rewrite carries a whole earlier sentence. Return this
   sentence alone, with only its subject replaced.
+- changed_predicate: your rewrite changed the sentence beyond its pronoun
+  or demonstrative subject; changed lists what it altered. Replace only
+  that subject and keep the rest of the sentence exactly as it is, in the
+  same order.
 When nothing in the earlier sentences can be what the subject refers to,
 return the sentence unchanged.
 """
@@ -715,6 +869,11 @@ def _check_round(units: list[_Unit], facts: dict[str, Fact], spans: dict[int, Sp
         # when known, so a hook patched without it still works.
         pub = {"published": published} if published else {}
         det = [defect_dict(d) for d in _check_sentence(u.sentence, facts, spans, offered, **pub)]
+        cut = headline_cut(u.sentence.text) if u.part == "headline" else None
+        if cut:
+            det.append({"check": "headline_cut", "blocking": True,
+                        "detail": f"the headline stops mid-phrase at the length limit, ending on "
+                                  f"{cut}: it needs to be a whole headline within the limit"})
         u.sentence.verdicts = {"round": round_no, "deterministic": det}
         u.defects += [d for d in det if d["blocking"]]
 
@@ -843,6 +1002,12 @@ def _check_round(units: list[_Unit], facts: dict[str, Fact], spans: dict[int, Sp
         v["granite"] = None
         verdict = SUPPORTED if factcg_ok else UNSUPPORTED
         wants_granite = (not factcg_ok or borderline) and not u.defects
+        swap = _credit_swap(u.sentence, facts, spans) if not factcg_ok else []
+        if swap:
+            # Granite reads a credit frame as decoration and cannot be
+            # trusted to overrule FactCG on a claim put on the wrong party.
+            v["credit_swap"] = swap
+            wants_granite = False
         primary = primary_of.get(id(u))
         if primary is not None and not _rescuable(primary):
             # The headline's other citation already settled it (passed, or
@@ -872,6 +1037,8 @@ def _check_round(units: list[_Unit], facts: dict[str, Fact], spans: dict[int, Sp
             detail = f"not supported by its cited source sentences (FactCG {v['factcg']}"
             if isinstance(v["granite"], dict):
                 detail += ", Granite agrees"
+            if swap:
+                detail += "; the sentence " + "; ".join(swap)
             u.defects.append({"check": "entailment", "blocking": True, "detail": detail + ")"})
 
     for u in units:
@@ -928,12 +1095,13 @@ Rules:
 
 def _variant_schema(fact_ids: list[str]) -> dict:
     """Same shape as the writer's (write.py), rebuilt here: stages never
-    import each other."""
+    import each other. No maxLength on the headline: a schema limit makes
+    the model stop AT it, mid-word; _repair checks the length instead."""
     cite = {"type": "string", "enum": list(fact_ids)}
     return {
         "type": "object",
         "properties": {
-            "headline": {"type": "string", "minLength": 1, "maxLength": HEADLINE_MAX_CHARS},
+            "headline": {"type": "string", "minLength": 1},
             "bullets": {"type": "array", "maxItems": MAX_BULLETS, "items": {
                 "type": "object",
                 "properties": {"text": {"type": "string", "minLength": 1},
@@ -1032,6 +1200,13 @@ def _repair(variant: Variant, facts: dict[str, Fact], spans: dict[int, Span],
                  for i, s in enumerate(reply["sentences"])]
     repaired = copy.copy(variant)
     repaired.headline = reply["headline"].strip()
+    if len(repaired.headline) > HEADLINE_MAX_CHARS:
+        # A failed repair of this field: keep the previous headline, which
+        # the next round re-checks (and deletes, with the bullet fallback,
+        # if it still fails). Never cut it: that ships half a word.
+        record["headline_rejected"] = {"problem": "over_length", "chars": len(repaired.headline),
+                                       "text": repaired.headline}
+        repaired.headline = variant.headline
     repaired.bullets, repaired.sentences = bullets, sentences
     record["accepted"] = True
     return repaired, record
@@ -1076,6 +1251,38 @@ def _snapshot(units: list[_Unit]) -> list[dict]:
     return [{"where": u.label, "text": u.sentence.text, "type": u.sentence.type,
              "fact_ids": list(u.sentence.fact_ids), "verdicts": copy.deepcopy(u.sentence.verdicts)}
             for u in units]
+
+
+# Words a whole headline never ends on: an article, a possessive determiner,
+# a conjunction, or a preposition that cannot close a phrase ("with", "on",
+# "over" can: "signed on", "taken over"). Measured over all 797 stored
+# headlines: at HEADLINE_MAX_CHARS - 10 or longer this and a trailing hyphen
+# fire on 6, every one cut at the limit, and on no whole headline.
+_DANGLING_END = frozenset("""a an the its their his her our your of to and or but nor across
+between among via per including than whose into onto toward towards amid against within""".split())
+_CUT_HYPHEN_RE = re.compile(r"[-\u00ad\u2010\u2011\u2013\u2014]\s*$")
+
+
+def headline_cut(text: str) -> str | None:
+    """The headline stops mid-phrase at the length limit: what it ends on,
+    or None. A schema maxLength makes a model stop AT the limit (baseline 6
+    shipped "...on $500 billion in compute-as-" from the repair and "...beats
+    its full-precision original on 7 of" from the writer). Blocking: it is
+    measured to be right every time on stored data, and the repair writes a
+    whole headline (or the first verified bullet replaces it)."""
+    t = (text or "").rstrip()
+    if len(t) < HEADLINE_MAX_CHARS - 10:
+        return None
+    if _CUT_HYPHEN_RE.search(t):
+        return "a hyphen"
+    last = re.findall(r"[A-Za-z]+$", t)
+    return last[0] if last and last[0].lower() in _DANGLING_END else None
+
+
+def _same_line(text: str) -> str:
+    """A line as the page reads it: case, punctuation and a final stop
+    ignored."""
+    return " ".join(_sub_tokens(text))
 
 
 def verify_variant(variant: Variant, facts: dict[str, Fact], spans: dict[int, Span], *,
@@ -1123,11 +1330,27 @@ def verify_variant(variant: Variant, facts: dict[str, Fact], spans: dict[int, Sp
     # that passed: it was verified as a sentence in its own right, and it
     # states one of the story's facts. Baseline 4 shipped six empty ones.
     if not current.headline:
-        fallback = next((b.text for b in current.bullets
-                         if not b.deleted and len(b.text) <= HEADLINE_MAX_CHARS), "")
-        if fallback:
-            current.headline = fallback
+        fallback = next((b for b in current.bullets
+                         if not b.deleted and len(b.text) <= HEADLINE_MAX_CHARS), None)
+        if fallback is not None:
+            current.headline = fallback.text
             detail["headline_fallback"] = "first verified bullet"
+    # The page shows the headline above the bullets: a bullet saying the same
+    # wastes a line (16 of the 17 stored cases were the fallback above). It
+    # leaves the list, NOT deleted: it was verified, and it is on the page as
+    # the headline. Its verification record (citations and verdicts) moves to
+    # detail, since the line the page shows as the headline passed as this
+    # bullet. Never the last verified bullet: a page keeps one.
+    same = _same_line(current.headline)
+    moved = [b for b in current.bullets if same and not b.deleted and _same_line(b.text) == same]
+    if moved:
+        detail["bullet_is_headline"] = [{"text": b.text, "fact_ids": list(b.fact_ids),
+                                         "verdicts": copy.deepcopy(b.verdicts)} for b in moved]
+        rest = [b for b in current.bullets if not b.deleted and all(b is not m for m in moved)]
+        if rest:
+            current.bullets = [b for b in current.bullets if all(b is not m for m in moved)]
+        else:
+            detail["bullet_is_headline_kept"] = "the only verified bullet"
     # A pronoun subject whose antecedent was deleted now points at something
     # else when spoken: delete it too (cascades in order).
     previous: Sentence | None = None
