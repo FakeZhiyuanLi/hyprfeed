@@ -171,13 +171,167 @@ def test_run55_repeated_transition_is_caught_at_any_length():
     assert len(dups) == 4 and all(d.blocking for d in dups)
 
 
-def test_near_duplicates_and_repeated_openings():
-    story = _story("The M5 chip runs local models twice as fast as the M4.",
-                   "The M5 chip runs local models twice as fast as the M4 did.",
-                   "The M5 chip runs local apps on every new MacBook Pro this year.")
-    found = {(d.check, d.idx) for d in story_problems(story)}
-    assert ("near_duplicate", 1) in found
-    assert ("repeated_opening", 2) in found
+def test_near_duplicates_and_shared_openings():
+    texts = ("The M5 chip runs local models twice as fast as the M4.",
+             "The M5 chip runs local models twice as fast as the M4 did.",
+             "The M5 chip runs local apps on every new MacBook Pro this year.")
+    story = [Sentence(i, t, "fact", ["f1"]) for i, t in enumerate(texts)]
+    found = {(d.check, d.idx, d.blocking) for d in story_problems(story)}
+    assert ("near_duplicate", 1, True) in found
+    # A shared subject and verb is how two facts about one chip read.
+    assert ("shared_opening", 2, False) in found
+    assert not [d for d in story_problems(story) if d.check == "repeated_opening"]
+    # Two TRANSITIONS opening alike are a stuck writer, names or not
+    # (run55 said "Staying with Quantization-Aware Healing" four times).
+    found = {(d.check, d.idx, d.blocking) for d in story_problems(_story(*texts))}
+    assert ("repeated_opening", 2, True) in found
+
+
+def _typed(*pairs):
+    return [Sentence(i, t, ty, ["f1"] if ty == "fact" else []) for i, (ty, t) in enumerate(pairs)]
+
+
+def _openings(story):
+    return [(d.check, d.idx, d.blocking) for d in story_problems(story)
+            if d.check in ("repeated_opening", "shared_opening")]
+
+
+# Baseline 5: every one of these second sentences is true and was deleted
+# for repeated_opening after repair kept the opening.
+BASELINE5_SHARED = [
+    ("The M6 has a 12-core CPU that includes two of what Apple calls super cores.",
+     "The M6 has a 12-core GPU, which is two cores more than its immediate predecessors."),
+    ("The Welsh Rugby Union is attempting to cut its number of professional sides "
+     "from four to three.",
+     "The Welsh Rugby Union is contractually committed to providing four teams to the "
+     "United Rugby Championship until the end of 2027-28."),
+    ("The Guardian argues that the demise of the Oakland Roots is instructive for the "
+     "larger forces in modern American sports.",
+     "The Guardian argues that the Roots folding, along with four other USL teams going "
+     "under this winter, isn't so much an issue of upward mobility in professional soccer."),
+    ("404 Media reported that the Airtag was tracked to an Amazon AI training facility "
+     "in Las Vegas.",
+     "404 Media reported that the ISBN-scanning practice gives further credence to "
+     "booksellers' theory."),
+    ("Hugging Face reports that for LFM2.5-2.6B, speedup on the MacBook pushes the "
+     "interactivity level far beyond most proprietary cloud models.",
+     "Hugging Face reports that for LFM2.5-8B-A1B the acceptance rate increases compared "
+     "to two dense models."),
+    ("OpenAI says ads in ChatGPT will be shown only to users on the Free and Go plans.",
+     "OpenAI says ads in ChatGPT are always clearly labeled and separate from "
+     "ChatGPT's answers."),
+    ("According to the Financial Times, OpenAI disbanded its preparedness team at the "
+     "end of last month.",
+     "According to the Financial Times, responsibility for the preparedness team's work "
+     "has been divided up for specific areas."),
+]
+
+
+@pytest.mark.parametrize("first,second", BASELINE5_SHARED)
+def test_baseline5_shared_subject_or_attribution_is_advisory(first, second):
+    story = _typed(("fact", "Apple shipped the M5 in October."), ("fact", first),
+                   ("fact", "Nvidia cut prices on the RTX 5090."), ("fact", second))
+    assert _openings(story) == [("shared_opening", 3, False)]
+    assert not [d for d in story_problems(story) if d.blocking]
+
+
+def test_parallel_list_items_about_one_subject_are_advisory():
+    story = _typed(("fact", "The M6 has a 12-core CPU."), ("fact", "The M6 has a 12-core GPU."),
+                   ("fact", "Google notes that Gemini Robotics ER 2 can classify video "
+                            "frames with almost 60 percent accuracy."),
+                   ("fact", "Google notes that Gemini Robotics ER 2 identifies key "
+                            "moments with almost 90 percent accuracy."),
+                   ("fact", "The new model is available to all paid users today."),
+                   ("fact", "The new model is available to all free users today."))
+    assert _openings(story) == [("shared_opening", 1, False), ("shared_opening", 3, False),
+                                ("shared_opening", 5, False)]
+
+
+def test_run45_a_turn_said_twice_blocks():
+    story = _typed(("transition", "Unrelated, and worth a few minutes."),
+                   ("fact", "Apple shipped the M5 in October."),
+                   ("transition", "Unrelated, and worth a few minutes: a cheaper chip."))
+    assert _openings(story) == [("repeated_opening", 2, True)]
+
+
+def test_a_transition_reused_as_a_facts_lead_in_blocks_the_transition():
+    # The defect goes on the turn whatever the order: a fact is never
+    # deleted for repeating a turn, the turn is.
+    fact = "Then, to the other half of the deal, Apple sold 4 million units."
+    story = _typed(("transition", "Then, to the other half of the deal."),
+                   ("fact", "Apple shipped the M5 in October."), ("fact", fact))
+    assert _openings(story) == [("repeated_opening", 0, True)]
+    story = _typed(("fact", fact), ("fact", "Apple shipped the M5 in October."),
+                   ("transition", "Then, to the other half of the deal."))
+    assert _openings(story) == [("repeated_opening", 2, True)]
+
+
+@pytest.mark.parametrize("turn,fact", [
+    ("OpenAI says it will not stop there.",
+     "OpenAI says it will not show ads to Plus or Pro users."),
+    ("Google said it is not done yet.",
+     "Google said it is not raising Workspace prices this year."),
+    ("404 Media reported that the case is not closed.",
+     "404 Media reported that the Airtag was tracked to a facility in Las Vegas."),
+])
+def test_a_one_word_subject_opening_a_sentence_is_a_name(turn, fact):
+    # The first word is capitalised either way, but a subject there is still
+    # a name: a turn sharing only it and an attribution frame is advisory.
+    for story in (_typed(("transition", turn), ("fact", fact)),
+                  _typed(("fact", fact), ("transition", turn))):
+        assert _openings(story) == [("shared_opening", 1, False)]
+
+
+@pytest.mark.parametrize("first,second", [
+    ("Unrelated, and worth a few minutes: a cheaper chip.",
+     "Unrelated, and worth a few minutes: a new lawsuit."),
+    ("Here is a look at the new pricing.", "Here is a look at the new chip."),
+])
+def test_a_turn_typed_as_context_said_twice_blocks(first, second):
+    # The writer types the same frame as transition and as context.
+    story = _typed(("context", first), ("fact", "Apple shipped the M5 in October."),
+                   ("context", second))
+    assert _openings(story) == [("repeated_opening", 2, True)]
+    story = _typed(("transition", first), ("fact", "Apple shipped the M5 in October."),
+                   ("context", second))
+    assert _openings(story) == [("repeated_opening", 2, True)]
+
+
+def test_context_lines_sharing_a_named_subject_are_advisory():
+    # Context lines carry names; two about one subject are not a stuck turn.
+    story = _typed(("context", "American air travel has faced a series of accidents."),
+                   ("fact", "The FAA grounded 40 aircraft in March."),
+                   ("context", "American air travel has faced growing safety challenges."))
+    assert _openings(story) == [("shared_opening", 2, False)]
+
+
+def test_two_turns_repeating_each_other_block_after_a_fact_held_the_opening():
+    # run55's shape with varied tails. Each sentence is judged against every
+    # earlier one with its opening, not only the first.
+    story = _typed(("fact", "Staying with Nvidia for a moment, its revenue rose 10 percent."),
+                   ("transition", "Staying with Nvidia for a moment, the chips."),
+                   ("fact", "The H300 ships in March."),
+                   ("transition", "Staying with Nvidia for a moment, the pricing."))
+    assert _openings(story) == [("shared_opening", 1, False), ("repeated_opening", 3, True)]
+
+
+def test_a_transition_sharing_only_a_named_subject_is_advisory():
+    # The writer broke its own rule and named the subject in a transition;
+    # what the two share is the Welsh Rugby Union, not a turn.
+    story = _typed(("transition", "The Welsh Rugby Union is the other side of this."),
+                   ("fact", "The Welsh Rugby Union is attempting to cut its sides to three."))
+    assert _openings(story) == [("shared_opening", 1, False)]
+
+
+def test_a_restarted_sentence_blocks():
+    story = _typed(("fact", "The M6 has a 12-core CPU and a 12-core GPU."),
+                   ("fact", "The M6 has a 12-core GPU."))
+    assert _openings(story) == [("repeated_opening", 1, True)]
+
+
+def test_a_short_opening_is_not_judged():
+    story = _typed(("fact", "Apple says the M6 is fast."), ("fact", "Apple says the chip ships soon."))
+    assert _openings(story) == []
 
 
 def test_distinct_sentences_pass():
