@@ -319,6 +319,19 @@ _NAMED_CREDIT_RE = re.compile(
     r"|\baccording\s+to\s+([A-Z][\w&.'’-]*(?:\s+[A-Z][\w&.'’-]*)*)")
 
 
+_ROLE_WORD_RE = re.compile(r"^[a-z]{3,}(?:ers?|ors?|ists?|ians?|ents?|ees?|man|woman|person"
+                           r"|chief|head|ceo|cfo|cto|boss)$")
+
+
+def _tied(name: str, party: str, text: str) -> bool:
+    """Are `name` and `party` both in `text`, in one clause?"""
+    a = [m.start() for m in re.finditer(re.escape(name), text)]
+    from hyperfeed.checks import facts as fact_checks
+    b = [s for s, _ in fact_checks._party_mentions(party, names_mod.fold(text))]
+    return any(abs(x - y) <= 80 and not re.search(r"[.;]", text[min(x, y):max(x, y)])
+               for x in a for y in b)
+
+
 def _credits_another(text: str, facts: list[Fact]) -> bool:
     """Does `text` credit, BY NAME, someone who is none of the facts'
     parties? "Asana says" over OpenAI's narration: trial 4's page repair
@@ -327,12 +340,25 @@ def _credits_another(text: str, facts: list[Fact]) -> bool:
     parties = [_party(f) for f in facts if credited(f)]
     if not parties:
         return False
+    texts = [f.text or "" for f in facts if credited(f)]
     for m in _NAMED_CREDIT_RE.finditer(text or ""):
         name = (m.group(1) or m.group(2) or "").strip()
         toks = name.split()
         if toks and toks[0].lower() in ("the", "a", "an") and len(toks) > 1:
             toks = toks[1:]     # "The Verge" is a name; "The" alone is not
         if not toks or toks[0].lower() in ("the", "a", "an", "it", "he", "she", "they"):
+            continue
+        # A title ("The FAA Administrator told") may be the party's; and an
+        # outlet may be credited by the acronym the facts use ("FT").
+        if any(_ROLE_WORD_RE.match(t.lower()) for t in toks):
+            continue
+        if any("".join(t[0] for t in toks if t[:1].isupper()) == p.replace(".", "")
+               for p in parties):
+            continue
+        # The fact itself ties the name to its party: "Katie Paul, director
+        # of the Tech Transparency Project" makes "The Tech Transparency
+        # Project says" the party's organisation, not someone else.
+        if any(_tied(" ".join(toks), p, t) for p in parties for t in texts):
             continue
         if not any(names_party(name + " says", p) or names_party(p + " says", name)
                    for p in parties):
@@ -355,7 +381,10 @@ def _uncredited(text: str, facts: list[Fact], prev: str = "") -> list[Fact]:
     a credit by a word referring back counts only when it names a party."""
     if not facts:
         return []
-    referring = bool(_REFERRING_CREDIT_RE.search(text or ""))
+    # Referring only when no other credit is left: "The shop owner says he
+    # hopes" credits by a title, and "he hopes" is inside what was said.
+    referring = bool(_REFERRING_CREDIT_RE.search(text or "")) and not _CREDITS_RE.search(
+        _REFERRING_CREDIT_RE.sub(" ", text or ""))
     if _CREDITS_RE.search(text or "") and not _credits_another(text, facts) and (
             not referring or any(names_party(text, _party(f)) or names_party(prev, _party(f))
                                  for f in facts if credited(f))):
@@ -427,10 +456,12 @@ def spoken_credit_problems(sentences: list[tuple[str, str, list[str]]],
     fact (trial 2's QAH story). Index -> reason."""
     out: dict[int, str] = {}
     prev = ""
+    earlier: list[str] = []
     for i, (text, kind, ids) in enumerate(sentences):
         cited = [facts[x] for x in ids if x in facts]
         if kind == "fact" and cited:
-            for f in _uncredited(text, cited, prev):
+            # "The company says" is heard after the story has named it.
+            for f in _uncredited(text, cited, " ".join(earlier)):
                 party = _party(f)
                 if not _credits_party(prev, party):
                     out[i] = (f"sentence {i} states {f.id} as fact; it is "
@@ -438,6 +469,7 @@ def spoken_credit_problems(sentences: list[tuple[str, str, list[str]]],
                               f"name {party} in it")
                     break
         prev = text
+        earlier.append(text)
     return out
 
 

@@ -394,6 +394,28 @@ def test_a_referring_credit_in_speech_counts_only_after_the_party_is_named():
     alone = [("Kiro now offers the models.", "fact", []),
              ("The company says Asana finished five years of work in two weeks.", "fact", ["f2"])]
     assert 1 in wr.spoken_credit_problems(alone, facts)
+    later = [("OpenAI published a customer story.", "fact", []),
+             ("Kiro now offers the models.", "fact", []),
+             ("The company says Asana finished five years of work in two weeks.", "fact", ["f2"])]
+    assert wr.spoken_credit_problems(later, facts) == {}
+    # A title or an acronym the facts use is not another party.
+    ft = {"f4": Fact("f4", "The FT reports the team was split up.", "claim", [1],
+                     voice="speech", attribution="FT")}
+    assert not wr.credit_problems("", [("The Financial Times says the team was split up.",
+                                        ["f4"])], ft)
+    faa = {"f9": Fact("f9", "Bryan Bedford said the system must be updated.", "claim", [1],
+                      voice="speech", attribution="Bryan Bedford")}
+    assert not wr.credit_problems("", [("The FAA Administrator told a House committee the "
+                                        "system must be updated.", ["f9"])], faa)
+    ttp = {"f7": Fact("f7", "Katie Paul, director of the Tech Transparency Project, says every "
+                            "ad it saw sexualizes women.", "claim", [1], voice="speech",
+                      attribution="Katie Paul")}
+    assert not wr.credit_problems("", [("The Tech Transparency Project says every ad it saw "
+                                        "sexualizes women.", ["f7"])], ttp)
+    shop = {"f7": Fact("f7", "Javed Shafi hopes nobody tries to destroy the artwork.", "claim",
+                       [1], voice="speech", attribution="Javed Shafi")}
+    assert not wr.credit_problems("", [("The shop owner says he hopes nobody tries to destroy "
+                                        "the artwork.", ["f7"])], shop)
     verge = [("The Verge says Asana finished five years of work in two weeks.", "fact", ["f2"])]
     assert 0 in wr.spoken_credit_problems(verge, facts)
 
