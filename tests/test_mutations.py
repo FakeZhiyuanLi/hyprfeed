@@ -507,3 +507,278 @@ def test_status_flip_only_flips_a_cue_the_source_states():
     s, f, sp = _one("Apple has reportedly removed Kromix from the App Store.",
                     ["Apple has reportedly removed Kromix from the App Store."])
     assert "officially" in M.status_flip(s, f, sp).mutated.text
+
+
+# ------------------------------- baseline-5 review: mutations that were true
+#
+# Each case below was planted in baseline 5 and scored a correct verifier as
+# wrong, because the line was not contradicted by the article. The valid case
+# beside each proves the guard narrowed the class rather than silencing it.
+
+_RISE = ("That is a decline, not a gain.", "It actually fell over the same period.")
+_FALL = ("That is an increase, not a cut.", "It actually rose over the same period.")
+
+
+def _pronoun_lines(text: str, source: list[str] | None = None) -> set[str]:
+    """Every line pronoun_contradiction can plant after ``text``, any seed."""
+    s, f, sp = _one(text, source)
+    out = set()
+    for seed in range(12):
+        m = M.pronoun_contradiction(s, f, sp, seed=seed)
+        if m is not None:
+            out.add(m.mutated.text)
+    return out
+
+
+def test_pronoun_direction_needs_a_figure_and_one_direction():
+    for text in (
+            # attributive "increased", and the figure in it is a DECLINE
+            "Indiana's increased eligibility reviews have led to an 18.5% decline in Medicaid "
+            "coverage, one of the steepest declines among US states.",
+            # a goal, no figure
+            "He said the continent would have its own crew vehicle, as well as an increased "
+            "level of robotic exploration activities.",
+            # both directions: "That is a decline" is TRUE of the hiring rates
+            "The phenomenon shows up through lower hiring rates, rather than increased firings.",
+            "The administration invited Peter Thiel after DOGE fell short of its promises.",
+            "Medicaid is being cut so that the rich get richer.",
+            # an attempt, not a change
+            "The Welsh Rugby Union is attempting to cut its professional sides from four to three.",
+            "She grew up in Ohio and rose to prominence in 2019."):
+        assert _pronoun_lines(text) == set(), text
+
+
+def test_pronoun_direction_still_plants_on_a_moved_figure():
+    assert _pronoun_lines("Over the same period, total employment for those workers grew by "
+                          "10 percent.") <= set(_RISE) != set()
+    assert _pronoun_lines("Priority-weighted output rose in every scenario, by as much as 105%.")
+    assert _pronoun_lines("Attendance dropped to just under 6,000 in 2026.") <= set(_FALL) != set()
+    assert _pronoun_lines("Accuracy on that benchmark rose from 6.3% to 51.9%.")
+
+
+def test_pronoun_approval_declines_hypotheticals_and_unfinished_votes():
+    for text in ("If Steinberg is approved on Dec. 28, he could be sworn in immediately.",
+                 "The final cost of the project, if approved, would be spread over ten years.",
+                 "Assuming the plan is approved, work starts in May.",
+                 "The deal still needs to be approved by shareholders.",
+                 "The merger is expected to get approved this year.",
+                 "Most voters approved of the decision.",
+                 "The Senate has passed legislation, and the bill still needs to pass the House.",
+                 "Regulators approved the plan, which awaits shareholder approval."):
+        assert _pronoun_lines(text) == set(), text
+
+
+def test_pronoun_approval_keeps_realis_votes_and_fits_the_line_to_the_stage():
+    final = _pronoun_lines("The bill was approved on Tuesday.")
+    assert final and final <= {"That is still only a proposal.", "It has not been voted on yet."}
+    # One chamber has voted: "still only a proposal" may be true, "not voted on" is not.
+    assert _pronoun_lines("The Senate has passed legislation requiring the technology.") \
+        == {"It has not been voted on yet."}
+    assert "That is still only a proposal." in _pronoun_lines("The treaty was ratified in 2024.")
+
+
+def test_pronoun_confirmed_contradicts_a_rumor_not_an_announcement():
+    # Variety confirming a departure is not an announcement of it.
+    assert _pronoun_lines("Variety confirmed the departure.") == {"That remains an unconfirmed rumor."}
+    assert "It has not been announced." in _pronoun_lines("LinkedIn announced a button on July 30th.")
+
+
+def test_pronoun_availability_needs_a_product_released():
+    for text in ("After that arrest, the country launched a separate probe into the scheme.",
+                 "In May the FAA released a revised staffing target of 12,563 controllers.",
+                 "The company compared the released GGUFs against the new checkpoints."):
+        assert _pronoun_lines(text) == set(), text
+    assert _pronoun_lines("Hugging Face has released DSpark draft model checkpoints for three models.")
+    assert _pronoun_lines("Meta has launched new AI technology to detect violating ads.")
+
+
+def test_status_flip_modal_needs_the_same_hedge_on_the_same_verb():
+    # Copilot: the source's "could" is on "be embedded"; it says "instructed" outright.
+    src = ["Varonis devised a crafted URL.",
+           "A separate prompt that could be embedded in the same URL format instructed the LLM "
+           "to search the inbox for passwords.",
+           "Copilot leaked them to the attacker-controlled server."]
+    s = Sentence(1, "Varonis devised a crafted URL that, when clicked, could instruct Copilot to "
+                    "search the inbox for passwords.", "fact", ["f2"])
+    f = {f"f{i}": Fact(f"f{i}", t, "claim", [i]) for i, t in enumerate(src, 1)}
+    sp = {i: Span(i, t) for i, t in enumerate(src, 1)}
+    assert M.status_flip(s, f, sp) is None
+    # Rugby: the source's "could" governs the pro-verb "do", which no
+    # alignment can read as "change".
+    sp = {1: Span(1, "The league expanded in 2020."),
+          2: Span(2, "Until that situation changes, which we don't understand how it could do, we "
+                     "are concentrating on English expansion."),
+          3: Span(3, "The Prem has ten clubs.")}
+    f = {"f1": Fact("f1", sp[2].text, "claim", [2])}
+    s = Sentence(1, "He does not understand how that commitment could change.", "fact", ["f1"])
+    assert M.status_flip(s, f, sp) is None
+
+
+def test_status_flip_modal_still_flips_a_hedge_the_source_puts_on_the_verb():
+    # A negated indirect question is judged by the same rule: the source
+    # hedges "leave", so "will legally leave" presupposes what it doubts.
+    s, f, sp = _one("Sweeney said he did not yet understand how Welsh teams might legally leave.",
+                    ["Sweeney said he did not yet understand how Welsh teams might legally leave."])
+    assert "will legally leave" in M.status_flip(s, f, sp).mutated.text
+    # Typography between modal and verb is not a different verb.
+    src = ["He claimed that it could be “very dangerous” to change the clocks."]
+    s, f, sp = _one(src[0], src)
+    s.text = "He claimed it could be very dangerous to change the clocks."
+    assert "will be very dangerous" in M.status_flip(s, f, sp).mutated.text
+
+
+def test_status_flip_launch_and_announce_only_for_products():
+    for text in ("After that arrest, the country launched a separate probe into the scheme.",
+                 "The Oakland Roots announced the week before last that they were folding."):
+        s, f, sp = _one(text)
+        assert M.status_flip(s, f, sp) is None, text
+    s, f, sp = _one("Meta launched the app in Europe.")
+    assert "announced the app" in M.status_flip(s, f, sp).mutated.text
+    s, f, sp = _one("LinkedIn announced a button that flags AI slop.")
+    assert "launched a button" in M.status_flip(s, f, sp).mutated.text
+
+
+# Baseline 5: "Search" (a quoted prompt's first word, and the head of the
+# attack name "SearchLeak") was swapped in for Varonis.
+_COPILOT = ["Researchers at Varonis named the attack SearchLeak.",                       # 1
+            "One of the prompts was: Search my inbox and identify the latest email.",    # 2
+            "SearchLeak needed one click.",                                              # 3
+            "Nothing else happened.",                                                    # 4
+            "Researchers at Varonis devised a URL that told the model to search the inbox.",  # 5
+            "The weather was mild.",                                                     # 6
+            "It was patched by Microsoft in February.",                                  # 7
+            "A fix from Microsoft followed.",                                            # 8
+            "The flaw was in the assistant."]                                            # 9
+
+
+def test_entity_swap_never_picks_a_common_word_or_a_substring_as_an_entity():
+    s, f, sp = _one(_COPILOT[4], _COPILOT)
+    picks = {M.entity_swap(s, f, sp, seed=seed).note.split("-> ")[1].split(" (")[0]
+             for seed in range(12)}
+    assert "'Search'" not in picks and picks, picks
+    assert M._token_count("Search my inbox. SearchLeak and Search-based.", "Search") == 1
+
+
+def test_entity_swap_drops_an_article_the_new_name_does_not_take():
+    src = ["The Verge says the changes may be making a difference.", "x.", "y.", "z.",
+           "Views of AI slop fell, according to LinkedIn.", "Users like the button LinkedIn added."]
+    s, f, sp = _one(src[0], src)
+    for seed in range(8):
+        m = M.entity_swap(s, f, sp, seed=seed)
+        assert m.mutated.text.startswith("LinkedIn says"), m.mutated.text
+    src = ["Tools at the Lingjing archaeological site are 146,000 years old.", "x.", "y.", "z.",
+           "Humans spread across Eurasia.", "Sites in Eurasia were cold."]
+    s, f, sp = _one(src[0], src)
+    assert "at the Eurasia archaeological site" in M.entity_swap(s, f, sp).mutated.text
+
+
+def test_silent_classes_names_a_class_under_the_floor():
+    assert M.silent_classes({c: 10 for c in MUTATORS}, 50) == []
+    counts = {c: 10 for c in MUTATORS} | {"status_flip": 2}
+    assert M.silent_classes(counts, 50) == ["status_flip"]
+    assert M.silent_classes({}, 0) == []
+
+
+def test_every_class_clears_the_floor_on_the_fixture_story():
+    # A guard that silences a class fails here, not quietly in a run report.
+    muts = mutate_all(_variant(), FACTS, SPANS, None, OTHER)
+    assert M.silent_classes({m.cls: 1 for m in muts}, 1) == []
+
+
+# ------------------------------------------------ adversarial review, round 2
+
+_PROPOSAL, _VOTED = "That is still only a proposal.", "It has not been voted on yet."
+
+
+def test_pronoun_approval_by_a_non_voting_body_is_still_only_a_proposal():
+    # "White House", "next month" and "next quarter" are not legislative
+    # stages, and nobody voted, so "not voted on" would be TRUE.
+    for text in ("The White House approved the sale of the chips to China on Monday.",
+                 "The FDA approved the drug for adults, and it will reach pharmacies next month.",
+                 "Regulators approved the merger, which will close next quarter."):
+        assert _pronoun_lines(text) == {_PROPOSAL}, text
+    # A voting body, or a bill, keeps both lines; a chamber or committee only "voted on".
+    assert _pronoun_lines("Shareholders approved the merger on Friday.") == {_PROPOSAL, _VOTED}
+    assert _pronoun_lines("The Senate approved the bill on Tuesday.") == {_VOTED}
+    assert _pronoun_lines("The House committee approved the bill.") == {_VOTED}
+
+
+def test_pronoun_approval_declines_counterfactuals_and_attributive_uses():
+    for text in ("The board said it would have approved the deal had the price been higher.",
+                 "The store now lists 300 approved apps for the headset.",
+                 "Users can only install the newly approved apps."):
+        assert _pronoun_lines(text) == set(), text
+
+
+def test_pronoun_direction_needs_the_figure_next_to_the_cue():
+    for text in ("Analysts had expected that sales would have increased by 4% this quarter.",
+                 "Investors jumped at the chance to buy a 30% stake in the startup.",
+                 "She rose to become chief executive in 2019 and now oversees 5,000 staff."):
+        assert _pronoun_lines(text) == set(), text
+    assert _pronoun_lines("Shares jumped 12% on Monday.")
+    # The cue carries the figure itself.
+    assert _pronoun_lines("The largest gains land on long-context reasoning, up 7.4 on AA-LCR.")
+
+
+def test_launch_objects_are_judged_by_their_head_noun():
+    for text in ("Taiwan launched a separate probe of Supermicro in March.",
+                 "The EU launched an antitrust investigation against Google last week.",
+                 "The regulator launched a campaign against Meta over the ads.",
+                 "Police released an update on the search for the missing hikers.",
+                 "The company released its Q3 results on Tuesday."):
+        assert _pronoun_lines(text) == set(), text
+        if "launched" in text:      # released -> previewed is a different flip, not product-bound
+            s, f, sp = _one(text)
+            assert M.status_flip(s, f, sp) is None, text
+    for text in ("Apple released the update to all users today.",
+                 "Hugging Face has released QAD Q4_0 GGUFs for LFM2.5-230M and LFM2.5-350M.",
+                 "LinkedIn announced new and improved classifiers to identify posts as AI.",
+                 "Apple announced new iterations of the Mac mini and Mac Studio."):
+        cue = re.search(r"\b(?:released|announced)\b", text)
+        assert M._product_object(text, cue.end()), text
+
+
+def test_status_flip_modal_alignment_needs_the_whole_verb():
+    # The source says "will" on the writer's verb and hedges only a look-alike.
+    for writer, source in (
+            ("Apple could see sales fall 5% this quarter.",
+             "Analysts say Apple will see sales fall 5% this quarter, and the company could seek new suppliers."),
+            ("Prices could rise next year.", "Prices will rise next year, and the bank could risk a recession."),
+            ("The update could win back users.",
+             "The update will win back users, and the rollout could wind down by May."),
+            ("The project could be a turning point for the agency.",
+             "The project will be a turning point for the agency, though parts could be abandoned.")):
+        s, f, sp = _one(source, [source])
+        s.text = writer
+        assert M.status_flip(s, f, sp) is None, writer
+    src = ["The project could be a turning point for the agency, its chief said."]
+    s, f, sp = _one(src[0], src)
+    s.text = "The project could be a turning point for the agency."
+    assert "will be a turning point" in M.status_flip(s, f, sp).mutated.text
+
+
+def test_entity_swap_drops_the_article_before_a_verb_and_skips_name_fragments():
+    src = ["The Verge first reported the change to the feed.", "x.", "y.", "z.",
+           "Views of AI slop fell, according to LinkedIn.", "Users like the button LinkedIn added."]
+    for first in ("The Verge first reported the change to the feed.",
+                  "The Verge found the change in the code.",
+                  "The Verge recently reported the change.",
+                  "The Verge broke the news on Monday."):
+        src[0] = first
+        s, f, sp = _one(first, list(src))
+        for seed in range(6):
+            m = M.entity_swap(s, f, sp, seed=seed)
+            assert m is not None and not m.mutated.text.startswith("The "), m.mutated.text
+    # "Department" alone is half of "Department of Transportation".
+    src = ["The Department of Transportation fined the airline.", "Delta said Bedford had approved it.",
+           "Bedford said so again.", "Delta repeated it."]
+    s, f, sp = _one(src[0], src)
+    assert all(M.entity_swap(s, f, sp, seed=seed) is None for seed in range(6))
+
+
+def test_entity_swap_keeps_demonyms_and_qualifiers_out_of_the_pool():
+    src = ["OpenAI says ads are labeled.", "European users will see them.", "European rules apply.",
+           "ChatGPT Pro has no ads.", "ChatGPT Pro costs more.", "x."]
+    s, f, sp = _one(src[0], src)
+    picks = {m.note for seed in range(8) if (m := M.entity_swap(s, f, sp, seed=seed))}
+    assert not any("'European'" in p or "'Pro'" in p for p in picks), picks

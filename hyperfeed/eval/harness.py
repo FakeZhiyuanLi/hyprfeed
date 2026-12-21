@@ -700,13 +700,18 @@ def mutation_metrics(records: list[dict]) -> dict:
     by_class: dict[str, dict] = {}
     by_expected: dict[str, dict] = {}
     overall = _recall_cell()
-    control_sentences = control_flagged = applied = 0
+    control_sentences = control_flagged = applied = offered = 0
+    planted: Counter = Counter()
     for r in records:
         ctrl = r.get("mutation_control") or {}
         control_sentences += ctrl.get("sentences", 0) or 0
         control_flagged += len(ctrl.get("flagged", {}) or {})
+        # Offered: samples where mutate_all ran and its result was kept.
+        if r.get("mutations") or ctrl.get("skipped") == "no mutation applied":
+            offered += 1
         for m in r.get("mutations", []):
             applied += 1
+            planted[m["cls"]] += 1
             # expected_catcher can vary per instance (invented_specific): by_expected splits it.
             c = by_class.setdefault(m["cls"], {**_recall_cell(), "confounded": 0, "errors": 0,
                                                "expected_catcher": m["expected_catcher"],
@@ -732,7 +737,17 @@ def mutation_metrics(records: list[dict]) -> dict:
             "by_expected": dict(sorted(by_expected.items())),
             "by_class": dict(sorted(by_class.items())),
             "control": {"sentences": control_sentences, "flagged": control_flagged,
-                        "false_flag_rate": _rate(control_flagged, control_sentences)}}
+                        "false_flag_rate": _rate(control_flagged, control_sentences)},
+            "floor": _floor(planted, offered)}
+
+
+def _floor(planted: dict[str, int], offered: int) -> dict:
+    """How often each class planted, against the samples offered. A class
+    its guards have silenced measures nothing while overall recall still
+    looks healthy; "silent" names any class under the floor."""
+    planted = {c: int(planted.get(c, 0)) for c in sorted(mutation_lib.MUTATORS)}
+    return {"offered": offered, "floor": mutation_lib.CLASS_FLOOR, "planted": planted,
+            "silent": mutation_lib.silent_classes(planted, offered)}
 
 
 def median_tree(values: list[Any]) -> Any:
@@ -790,6 +805,14 @@ def _leaves(tree: Any, path: tuple = ()) -> dict[tuple, float]:
     return {}
 
 
+def _silent(metrics: dict) -> set[str]:
+    floor = _get(metrics, ("mutations", "floor"))
+    if not isinstance(floor, dict) or not floor.get("offered"):
+        return set()
+    return set(mutation_lib.silent_classes(floor.get("planted") or {}, floor["offered"],
+                                           classes=list(floor.get("planted") or {})))
+
+
 def diff_summaries(candidate: dict, golden: dict) -> dict:
     """The promotion rule: no safety metric worse; drop rate up by at most
     DROP_RATE_SLACK. A safety metric the golden has and the candidate did not
@@ -809,6 +832,12 @@ def diff_summaries(candidate: dict, golden: dict) -> dict:
     for path in safety_paths(cm):
         if _get(gm, path) is None and _get(cm, path) is not None:
             notes.append(f"{'.'.join(path)}: new, {_get(cm, path)}")
+    # A class that went silent is a regression even when every recall held:
+    # it is no longer measured at all. Judged from the planted counts, so a
+    # median summary (whose "silent" list is one sample's) is read the same.
+    for cls in sorted(_silent(cm) - _silent(gm)):
+        regressions.append(f"mutations.floor.{cls}: silent (planted on under "
+                           f"{round(100 * mutation_lib.CLASS_FLOOR)}% of offered samples)")
     g_dr = _get(gm, ("variants", "drop_rate"))
     c_dr = _get(cm, ("variants", "drop_rate"))
     if g_dr is not None:
@@ -972,6 +1001,12 @@ def format_report(summary: dict) -> str:
             lines.append(f"  {k:22} {c['caught']}/{c['n']} recall {c['recall']}  "
                          f"(expected {c['expected_catcher']}, caught by {c['caught_by']}, "
                          f"confounded {c['confounded']}, errors {c['errors']})")
+        floor = mut.get("floor") or {}
+        silent = sorted(_silent(summary.get("metrics") or {}))
+        if floor.get("offered"):
+            lines.append(f"  planted per class over {floor['offered']} offered samples: {floor.get('planted')}")
+            lines.append(f"  SILENT classes (under {round(100 * floor.get('floor', 0))}% of samples): {silent}"
+                         if silent else "  no class under the planting floor")
     lines.append(f"llm {use.get('llm')}; verifier {use.get('verifier')}")
     lines.append(f"timings {m.get('timings')}")
     return "\n".join(lines)
