@@ -487,7 +487,16 @@ def test_mutation_floor_reports_and_fails_a_class_that_went_silent():
     assert any(r.startswith("mutations.floor.status_flip: silent") for r in d["regressions"]), d
     assert not harness.diff_summaries(golden, golden)["regressions"]
     text = harness.format_report({"metrics": {"mutations": m}})
-    assert "SILENT classes" in text and "status_flip" in text
+    assert "SILENT classes" in text and "status_flip (under 10%)" in text
+
+
+def test_the_report_names_each_silent_class_with_its_own_floor():
+    from hyperfeed.eval import mutations as mutation_lib
+    planted = {c: 10 for c in mutation_lib.MUTATORS} | {"sourcing_moved": 0}
+    floor = harness._floor(planted, 50)
+    text = harness.format_report({"metrics": {"mutations": {"applied": 1, "overall": {},
+                                                            "floor": floor}}})
+    assert "sourcing_moved (under 5%)" in text and "under 10%" not in text
 
 
 def test_a_class_the_golden_never_planted_does_not_read_as_a_recall_regression():

@@ -1045,7 +1045,10 @@ def format_report(summary: dict) -> str:
         silent = sorted(_silent(summary.get("metrics") or {}))
         if floor.get("offered"):
             lines.append(f"  planted per class over {floor['offered']} offered samples: {floor.get('planted')}")
-            lines.append(f"  SILENT classes (under {round(100 * floor.get('floor', 0))}% of samples): {silent}"
+            # Each class against its own floor: sourcing_moved's is 5%, not 10%.
+            floors = floor.get("class_floors") or {}
+            named = [f"{c} (under {round(100 * floors.get(c, floor.get('floor', 0)))}%)" for c in silent]
+            lines.append(f"  SILENT classes: {', '.join(named)}"
                          if silent else "  no class under the planting floor")
     lines.append(f"llm {use.get('llm')}; verifier {use.get('verifier')}")
     lines.append(f"timings {m.get('timings')}")

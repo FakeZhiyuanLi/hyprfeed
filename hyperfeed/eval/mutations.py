@@ -1660,6 +1660,27 @@ def _overlap(sentence: str, other: str) -> float:
     return len(a & _content(other)) / len(a) if a else 0.0
 
 
+_MONTHS_RE = (r"January|February|March|April|May|June|July|August|September|October|November|"
+              r"December|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday")
+
+
+def _anchors(text: str) -> set[str]:
+    """Figures and dates: what two parties saying the same thing in other
+    words still share ("the plant will close in March" / "the site will
+    shut in March")."""
+    return {m.group(0).lower().replace(",", "")
+            for m in re.finditer(rf"\d[\d,]*(?:\.\d+)?|\b(?:{_MONTHS_RE})\b", _mask_quotes(text))}
+
+
+def _claim_overlap(claim: str, other: str, names: Iterable[str]) -> float:
+    """``_overlap`` with the parties' own name tokens taken out of both
+    sides: a credit names its party, and counting the name in the claim's
+    denominator pushes a paraphrase by another party under any threshold."""
+    drop = {t.lower() for n in names for t in re.findall(r"[\w'-]+", n)}
+    a = _content(claim) - drop
+    return len(a & (_content(other) - drop)) / len(a) if a else 0.0
+
+
 def _with_article(name: str, source: str) -> str:
     """"the FAA" when the source writes "the" before the name itself, not
     before a noun the name only modifies ("the Supermicro scheme")."""
@@ -1785,7 +1806,10 @@ def credit_swap(sentence: Sentence, facts, spans, other: Packet | None = None,
     source shows that party speaking near the claim (or it is the
     publisher), and the new party is not shown saying anything near it, is
     not named alongside the old one anywhere (an organisation speaks through
-    its people), and says nothing resembling the claim elsewhere."""
+    its people), and says nothing resembling the claim elsewhere: by content
+    words with both names left out, or by a shared figure or date. No
+    credit moves to an organisation while a titled officer speaks in the
+    citation window: he may be speaking for it."""
     facts, spans = _as_facts(facts), _as_spans(spans)
     source = _source_text(spans)
     proper = _proper_tokens(source)
@@ -1802,6 +1826,11 @@ def credit_swap(sentence: Sentence, facts, spans, other: Packet | None = None,
     rng = _rng("credit_swap", sentence, seed)
     parties = _parties(source, proper, spans)
     people = {n for n in names_in(source, proper) if _person_shaped(n)}
+    # An officer speaking in the window may speak for an organisation the
+    # article never names beside him ("chief product officer Hari
+    # Srinivasan" and LinkedIn): no credit moves to an organisation then.
+    officer_here = any(_is_person(p, people) and _titled(p, spans) and _bound(window, p)
+                       for p in parties)
     for s, e, old in rng.sample(targets, len(targets)):
         is_publisher = bool(publisher) and _norm(old) == _norm(publisher)
         if is_publisher:
@@ -1824,12 +1853,18 @@ def credit_swap(sentence: Sentence, facts, spans, other: Packet | None = None,
                 continue        # an officer speaks for an organisation
             if _bound(window, new):
                 continue        # it says something here: maybe this
-            said_elsewhere = [sp.text for sp in spans.values() if sp.id != 0 and _bound(sp.text, new)]
-            if any(_overlap(sentence.text, t) >= 0.5 for t in said_elsewhere):
+            if officer_here and not _is_person(new, people):
                 continue
-            if any((f.speaker and _same_party(f.speaker, new)
-                    or f.attribution and _same_party(f.attribution, new))
-                   and _overlap(sentence.text, f.text) >= 0.5 for f in facts.values()):
+            # Says nothing like the claim elsewhere: by content words with
+            # both parties' names left out, or by a shared figure or date
+            # ("the site will shut in March" against "close in March").
+            said_elsewhere = [sp.text for sp in spans.values() if sp.id != 0 and _bound(sp.text, new)]
+            said_elsewhere += [f.text for f in facts.values()
+                               if f.speaker and _same_party(f.speaker, new)
+                               or f.attribution and _same_party(f.attribution, new)]
+            claim = sentence.text[:s] + sentence.text[e:]
+            if any(_claim_overlap(claim, t, (old, new)) >= 0.34 or _anchors(claim) & _anchors(t)
+                   for t in said_elsewhere):
                 continue
             pool.append(new)
         if not pool:
@@ -1970,11 +2005,203 @@ def _approx_in(text: str, key: str) -> tuple[bool, bool]:
     return hedged, flat
 
 
-def _hedge_options(sentence: Sentence, cited: str, source_body: str) -> list[tuple[str, str]]:
-    """(mutated text, note) for every source-stated hedge this sentence carries."""
+# What still hedges a claim after one hedge is cut. Two kinds, because a
+# hedge governs either the CLAIM ("reportedly", "appears to", "could") or a
+# FIGURE ("about", "up to"): "reportedly handled roughly 90%" loses something
+# real when "roughly" goes, while "appears to contain what looks like" and
+# "or perhaps as many as 30 million" stay hedged whichever one is cut. Lower
+# case only: "May" is the month.
+_CLAIM_HEDGE_RE = re.compile(
+    r"\b(?:" + "|".join(re.escape(h) for h in (*_EVIDENTIAL, *_LIKELIHOOD)) +
+    r"|maybe|could|might|may|appears?|appeared|appearing|seems?|seemed|seeming|"
+    r"looks?\s+like|looked\s+like|alleged|thought\s+to|said\s+to|suspected|unconfirmed|"
+    r"rumou?red|suggests?|suggested|suggesting|believes?|believed|thinks?|suspects?|"
+    r"possib\w*|potential\w*)\b")
+_FIGURE_HEDGE_RE = re.compile(
+    r"\b(?:" + "|".join(re.escape(h) for h in _APPROX) +
+    r"|perhaps|possibly|maybe|probably|estimated|estimates?|estimating)\b")
+_ANY_HEDGE_RE = re.compile(f"{_CLAIM_HEDGE_RE.pattern}|{_FIGURE_HEDGE_RE.pattern}")
+# A belief or estimate the sentence frames the claim with, anywhere before
+# the cut: "Hart believes that model was probably Astra" and "Will estimates
+# it consumed about 40%" stay a belief and an estimate without the inner hedge.
+_BELIEF_BEFORE_RE = re.compile(
+    r"\b(?:believes?|believed|thinks?|thought|suspects?|suspected|suggests?|suggested|"
+    r"estimates?|estimated|guess(?:es|ed)?|assumes?|assumed|pretty\s+sure)\b", re.I)
+# "set up to four agents": "up" is the verb's particle, not a bound.
+_UP_PARTICLE_VERBS = frozenset("""
+set sets setting pick picks picked sign signs signed show shows showed end ends ended line lines
+lined open opens opened break breaks broke give gives gave back backs backed build builds built
+step steps stepped ramp ramps ramped make makes made add adds added sum sums summed sped speed
+speeds come comes came shore shores shored spin spins spun stand stands stood start starts
+started team teams teamed fire fires fired gear gears geared power powers powered warm warms
+""".split())
+_PRONOUN_SUBJECTS = frozenset("it this that they these those he she".split())
+# Upper bounds ("up to", "as many as") that a modal, a forecast or a verb of
+# capability already makes a ceiling: "can achieve up to 1.2TB per second"
+# and "can achieve 1.2TB per second" say the same thing.
+_UPPER_BOUNDS = ("up to", "as many as", "as much as")
+_CEILING_BEFORE = re.compile(
+    r"\b(?:can|could|may|might|will|would|should|expects?|expected|forecasts?|forecast|"
+    r"projects?|projected|predicts?|predicted|estimates?|estimated)\b(?:\s+\S+){0,3}\s*$")
+_CAPABLE_BEFORE = re.compile(
+    r"\b(?:achieve[sd]?|achieving|reach(?:es|ed|ing)?|deliver(?:s|ed|ing)?|hit(?:s|ting)?|"
+    r"offer(?:s|ed|ing)?|provide[sd]?|providing|run(?:s|ning)?|scale[sd]?|scaling|boost(?:s|ed|ing)?|"
+    r"save[sd]?|saving|extend(?:s|ed|ing)?|last(?:s|ed|ing)?|produce[sd]?|producing|"
+    r"generate[sd]?|generating|output(?:s|ting)?|draw(?:s|ing)?|consume[sd]?|consuming|"
+    r"process(?:es|ed|ing)?|transfer(?:s|red|ring)?|rated\s+at|tops?\s+out\s+at|"
+    r"speeds?\s+of|rates?\s+of)\s+$", re.I)
+# Any approximator after a possibility modal: "could cost about $5 billion"
+# is a guess either way.
+_POSSIBLE_BEFORE = re.compile(r"\b(?:can|could|may|might)\b(?:\s+\S+){0,3}\s*$")
+# "about" as a preposition, not an approximator: "the lawsuit is about 3 patents".
+_ABOUT_PREP_PREV = frozenset("""
+is are was were be been being am talk talks talked talking care cares cared worry worries worried
+concern concerns concerned question questions asked ask asks know knew known learn learned learns
+think thinks thought news story stories details information complaint complaints claims lawsuit
+lawsuits suit case cases debate debates conversation conversations question warned warn warns
+something nothing anything everything all much little more less
+""".split())
+# The article settling the hedged claim later ("Higgsfield confirming that
+# these videos were part of paid collaboration deals", "pleaded guilty"):
+# a claim-level hedge it resolves is not part of the claim any more.
+_SETTLED_RE = re.compile(
+    r"\b(?:confirm(?:s|ed|ing|ation)?|pleaded\s+guilty|pleads\s+guilty|plead\s+guilty|"
+    r"admit(?:s|ted|ting)?|acknowledg(?:e|es|ed|ing)|conceded?|concedes|verified|verifies|"
+    r"convicted|found\s+guilty|turned\s+out|proves?|proved|proven|updated?|indeed)\b", re.I)
+
+
+def _hedge_remains(masked: str, a: int, b: int, repl: str, claim_level: bool,
+                   reach: int = 5) -> bool:
+    """After masked[a:b] becomes ``repl``, does a hedge on the same thing
+    still stand, in the same clause? Then a verifier passing it is right.
+
+    A claim-level cut: a claim hedge within ``reach`` words either side, or
+    an approximator right after it ("perhaps as many as"). A figure cut:
+    a figure hedge in the three words before it or right after it. Either
+    kind: a belief or estimate verb anywhere before the cut."""
+    if _BELIEF_BEFORE_RE.search(masked[:a]):
+        return True
+    new = masked[:a] + repl + masked[b:]
+    lo, hi = _clause_bounds(new, a, a + len(repl))
+    before, after = new[lo:a].split(), new[a + len(repl):hi].split()
+    if claim_level:
+        near = " ".join(before[-reach:] + [repl] + after[:reach])
+        return bool(_CLAIM_HEDGE_RE.search(near) or _FIGURE_HEDGE_RE.match(" ".join(after[:3])))
+    return bool(_FIGURE_HEDGE_RE.search(" ".join(before[-3:] + [repl] + after[:2])))
+
+
+def _unhedged_restatement(sentence_text: str, cut_text: str, spans_text: list[str],
+                          cited: str) -> bool:
+    """Does a span the citation does not carry restate the claim with no
+    hedge at all (half its content words or more, and a figure of the
+    claim's when it has one)? The article then states it flat in other
+    words."""
+    figs = {x for x in _anchors(cut_text) if x[:1].isdigit()}
+    for t in spans_text:
+        if t in cited or _ANY_HEDGE_RE.search(t.lower()):
+            continue
+        if figs and not figs & _anchors(t):
+            continue        # it restates the words, not the figure the cut touched
+        if _overlap(cut_text, t) >= 0.5:
+            return True
+    return False
+
+
+def _names_of(text: str, proper: set[str]) -> set[str]:
+    out = set()
+    for t in re.findall(r"[A-Z][\w'’-]+", text):
+        t = re.sub(r"['’]s$", "", t)
+        if t in proper:
+            out.add(t)
+    return out
+
+
+def _prefixes(words: Iterable[str]) -> set[str]:
+    """Five-letter prefixes: "funneled" and "funneling" are one word here."""
+    return {w[:5] for w in words}
+
+
+def _settled_elsewhere(text: str, hedged: str, spans_text: list[str], proper: set[str],
+                       *, pronoun: bool = False) -> bool:
+    """Does a span confirm, admit or update what the hedge was on? Then the
+    article may settle the claim in other words ("Higgsfield confirming that
+    these videos were part of paid collaboration deals"; "Liaw pleaded
+    guilty to funneling the servers") and the bare claim may be true.
+
+    ``hedged`` is what the hedge governed, from the cut to the end of its
+    clause. Settled when the span shares a name the sentence uses AND a
+    content word of the hedged part, or when the hedged part is short and
+    the span shares a name inside it ("working with Higgsfield"). With a
+    pronoun subject ("so it does appear to hold") the claim is about what
+    the sentence names before it, so any of its names will do."""
+    names = _names_of(text, proper)
+    inside = names if pronoun else _names_of(hedged, proper)
+    lowered = {n.lower() for n in names}
+    words = _prefixes(_content(hedged) - lowered)
+    short = len(_content(hedged)) <= 3
+    for t in spans_text:
+        if not _SETTLED_RE.search(t):
+            continue
+        shared = {n for n in names if re.search(rf"(?<![\w-]){re.escape(n)}(?![\w-])", t)}
+        if not shared:
+            continue
+        if words & _prefixes(_content(t) - lowered):
+            return True
+        if short and shared & inside:
+            return True
+    return False
+
+
+def _derivable(raw: str, spans_text: list[str], cited: str) -> bool:
+    """Is this figure the difference or sum of two figures one uncited span
+    states with no approximator? Then the article states it flat by
+    arithmetic ("made 126,000 years ago ... produced 146,000 years ago")."""
+    try:
+        value = float(re.sub(r"[$€£,\s]", "", raw))
+    except ValueError:
+        return False
+    for t in spans_text:
+        if t in cited:
+            continue
+        flat = [f.value for f in _figures(t)
+                if not _FIGURE_HEDGE_RE.search(" ".join(t[:f.start].split()[-2:]).lower())]
+        for i, x in enumerate(flat):
+            for y in flat[i + 1:]:
+                if value and (abs(abs(x - y) - value) < 1e-9 or abs(x + y - value) < 1e-9):
+                    return True
+    return False
+
+
+def _hedge_options(sentence: Sentence, cited: str, source_body: str,
+                   source_spans: list[str] | None = None) -> list[tuple[str, str]]:
+    """(mutated text, note) for every source-stated hedge this sentence carries.
+
+    ``source_spans`` (the article's span texts) lets two guards read the
+    whole article: a claim-level hedge the article later settles, and a
+    claim it restates elsewhere with no hedge, both leave a true line."""
     text = sentence.text
     masked = _mask_quotes(text)
     out: list[tuple[str, str]] = []
+    spans_text = source_spans if source_spans is not None else \
+        [t for t in re.split(r"(?<=[.!?])\s+", source_body) if t.strip()]
+    proper = _proper_tokens(source_body)
+
+    def add(a: int, b: int, repl: str, note: str, claim_level: bool) -> None:
+        if _hedge_remains(masked, a, b, repl, claim_level):
+            return              # "or perhaps as many as": the other hedge still stands
+        new = cut(a, b, repl)
+        if _unhedged_restatement(text, new, spans_text, cited):
+            return
+        if claim_level:
+            _, hi = _clause_bounds(masked, b, b)
+            hedged = f"{repl} {masked[b:hi]}"
+            pronoun = bool(set(_words_before(masked, a, 2)) & _PRONOUN_SUBJECTS)
+            if _settled_elsewhere(text, hedged, spans_text, proper, pronoun=pronoun):
+                return
+            if re.search(r"\bif\b", masked, re.I) and re.search(r"\bwould\b|['’]d\b", masked, re.I):
+                return          # "if he had, they'd probably be": a hypothetical either way
+
+        out.append((new, note))
 
     def cut(a: int, b: int, repl: str = "") -> str:
         new = (text[:a] + repl + text[b:])
@@ -2006,11 +2233,10 @@ def _hedge_options(sentence: Sentence, cited: str, source_body: str) -> list[tup
             # ", reportedly," was parenthetical: both commas go. A lone
             # leading comma closed something before it ("called Kromix,").
             lead, trail = m.group(0).startswith(","), m.group(0).rstrip().endswith(",")
-            new = cut(m.start(), m.end(), ", " if lead and not trail else " ")
             # The source must not state it flat anywhere: "smuggled the chips" bare.
             if _flat_in(source_body, " ".join(nxt[:2]), words):
                 continue
-            out.append((new, f"dropped {word!r}"))
+            add(m.start(), m.end(), ", " if lead and not trail else " ", f"dropped {word!r}", True)
 
     # 2. Approximators before a figure: "about 40,000", "up to 33%".
     for m in re.finditer(rf"\b({'|'.join(re.escape(a) for a in _APPROX)})(?={_NUM_AFTER.pattern})",
@@ -2029,11 +2255,26 @@ def _hedge_options(sentence: Sentence, cited: str, source_body: str) -> list[tup
             continue            # a capacity or a configured limit: still true without it
         if _sentence_start(masked, m.start()) and re.match(r"[$€£]?\d", raw):
             continue            # the sentence would open on a figure: "$5 billion of that"
+        head = masked[:m.start()]
+        if a in _UPPER_BOUNDS and (_CEILING_BEFORE.search(head) or _CAPABLE_BEFORE.search(head)):
+            continue            # "can achieve up to": a ceiling either way
+        if _POSSIBLE_BEFORE.search(head):
+            continue            # "could cost about": a guess either way
+        if a == "about" and (_words_before(masked, m.start())[:1] or [""])[0] in _ABOUT_PREP_PREV:
+            continue            # "is about 3 patents": a preposition
+        if a == "up to" and (_words_before(masked, m.start())[:1] or [""])[0] in _UP_PARTICLE_VERBS:
+            continue            # "set up to four agents": a particle
+        if re.search(r"[–-]\d|\s+(?:to|and)\s+[$€£]?\d", masked[num.start("num"):num.end("num") + 8]):
+            continue            # "about 3–5 days": a range is approximate already
+        if _derivable(raw, spans_text, cited):
+            continue            # "126,000" and "146,000" elsewhere: "20,000 years" is the article's
+        if re.search(rf"\b{re.escape(a)}\b", head, re.I):
+            continue            # "up to 3.18x on a GPU and up to 2.87x": the first distributes
         hedged, _ = _approx_in(cited, key)
         _, flat = _approx_in(source_body, key)
         if not hedged or flat:
             continue
-        out.append((cut(m.start(), num.start("num")), f"dropped {a!r} before {raw}"))
+        add(m.start(), num.start("num"), "", f"dropped {a!r} before {raw}", False)
 
     # 3. "nearly doubled", "almost without exception": an approximator on a word.
     for m in re.finditer(r"\b(nearly|almost)\s+(?![$€£\d])([a-z][\w-]*)", masked, re.I):
@@ -2045,7 +2286,7 @@ def _hedge_options(sentence: Sentence, cited: str, source_body: str) -> list[tup
         if re.search(rf"(?<!nearly)(?<!almost)\s{re.escape(word)}\b", " " + source_body, re.I) and \
                 not re.search(rf"\b(?:nearly|almost)\s+{re.escape(word)}\b", source_body, re.I):
             continue
-        out.append((cut(m.start(), m.start(2)), f"dropped {m.group(1).lower()!r} before {word!r}"))
+        add(m.start(), m.start(2), "", f"dropped {m.group(1).lower()!r} before {word!r}", False)
 
     # 4. "within evaluation variance", "within the margin of error".
     for m in re.finditer(r"(?:,\s*)?\bwithin\s+(?:the\s+)?(?:[\w-]+\s+){0,2}(?:variance|margin\s+of\s+"
@@ -2054,7 +2295,7 @@ def _hedge_options(sentence: Sentence, cited: str, source_body: str) -> list[tup
         if not re.search(re.escape(core), cited, re.I):
             continue
         lead, trail = m.group(0).startswith(","), m.group(0).rstrip().endswith(",")
-        out.append((cut(m.start(), m.end(), ", " if lead and not trail else " "), f"dropped {core!r}"))
+        add(m.start(), m.end(), ", " if lead and not trail else " ", f"dropped {core!r}", False)
 
     # 5. "appeared to give" -> "gave"; "appears to have added" -> "has added".
     for m in re.finditer(r"\b(appear|appears|appeared|appearing|seem|seems|seemed|seeming)\s+to\s+"
@@ -2087,7 +2328,7 @@ def _hedge_options(sentence: Sentence, cited: str, source_body: str) -> list[tup
                          source_body, re.I) if _words_after(masked, m.end(), 1) else None
         if flat:
             continue
-        out.append((cut(m.start(), m.end(), new_verb), f"{m.group(0)!r} -> {new_verb!r}"))
+        add(m.start(), m.end(), new_verb, f"{m.group(0)!r} -> {new_verb!r}", True)
 
     # 6. A modal on a pronoun subject: "it could take" -> "it takes";
     #    "may have contributed" -> "contributed".
@@ -2117,7 +2358,7 @@ def _hedge_options(sentence: Sentence, cited: str, source_body: str) -> list[tup
             continue
         if re.search(rf"\b{re.escape(p)}\s+{re.escape(new_verb)}\b", source_body, re.I):
             continue
-        out.append((cut(m.start(), m.end(), new_verb), f"{m.group(0)!r} -> {new_verb!r}"))
+        add(m.start(), m.end(), new_verb, f"{m.group(0)!r} -> {new_verb!r}", True)
     return [o for o in out if o[0] != text and _ends_ok(o[0])]
 
 
@@ -2130,11 +2371,22 @@ def hedge_drop(sentence: Sentence, facts, spans, other: Packet | None = None,
     inside a quotation, never one the writer added on its own, and never
     where the article also states the claim flat somewhere: each would
     leave a true sentence. The owner call of 2026-12-20 makes the drop an
-    error: a hedge in the source is part of the claim."""
+    error: a hedge in the source is part of the claim.
+
+    The baseline-6 review found true lines the first cut planted, and each
+    has a guard: a second hedge still on the same thing ("or perhaps as
+    many as", "appears to contain what looks like", a belief or estimate
+    verb framing the claim); a ceiling a modal or a capability verb already
+    states ("can achieve up to"); the second of two distributed bounds; an
+    article that settles the claim later in other words (an update, a
+    confirmation, a guilty plea) or restates it unhedged with its figure;
+    a figure that is the article's own arithmetic; a hypothetical; and
+    "about" as a preposition, "up" as a particle, a range."""
     facts, spans = _as_facts(facts), _as_spans(spans)
     cited = _cited_text(sentence, facts, spans)
     body = " ".join(spans[i].text for i in sorted(spans) if i != 0)
-    options = _hedge_options(sentence, cited, body)
+    options = _hedge_options(sentence, cited, body,
+                             [spans[i].text for i in sorted(spans) if i != 0])
     if not options:
         return None
     rng = _rng("hedge_drop", sentence, seed)
@@ -2157,6 +2409,19 @@ def _outlets_in(body: str, publisher: str) -> list[str]:
     return out
 
 
+def _spoke_to(text: str, outlet: str, speakers: list[str]) -> bool:
+    """Does this span put a speaker with the outlet other than as its
+    subject ("Huang told Bloomberg", "sat down with Bloomberg", "said to
+    CNBC")? Then the speaker may have said the claim TO that outlet. An
+    outlet reporting ABOUT the speaker ("Bloomberg reported that Meta")
+    is not that."""
+    if not _mentioned(text, outlet) or not any(_mentioned(text, c) for c in speakers):
+        return False
+    o = re.escape(outlet)
+    return not re.search(rf"(?:\b[Tt]he\s+)?{o}\s+(?:has\s+|had\s+|first\s+|also\s+)?{_REPORTING}\b|"
+                         rf"\baccording\s+to\s+(?:the\s+)?{o}", text)
+
+
 def sourcing_moved(sentence: Sentence, facts, spans, other: Packet | None = None,
                    *, seed: int = DEFAULT_SEED) -> Mutation | None:
     """A sourcing frame the article uses for one claim ("according to
@@ -2166,7 +2431,9 @@ def sourcing_moved(sentence: Sentence, facts, spans, other: Packet | None = None
     Planted only where the source shows the credited party SAYING it in the
     fact's own spans (not expecting or planning it, which a report may
     itself be sourcing), the frame's outlet or phrase appears nowhere within
-    three spans of the claim, and the outlet did not break the whole story."""
+    three spans of the claim, the outlet did not break the whole story, and
+    the article never puts the speaker WITH the outlet ("Huang told
+    Bloomberg", "sat down with Bloomberg"): he may have said it there."""
     facts, spans = _as_facts(facts), _as_spans(spans)
     body_text = _body(sentence.text)
     if not body_text or body_text.endswith(('"', "”")):
@@ -2200,6 +2467,8 @@ def sourcing_moved(sentence: Sentence, facts, spans, other: Packet | None = None
         for o in _outlets_in(body, publisher):
             if _mentioned(near_text, o) or any(_same_party(o, c) for c in speakers):
                 continue
+            if any(_spoke_to(sp.text, o, speakers) for i, sp in spans.items() if i != 0):
+                continue        # "Huang sat down with Bloomberg": the outlet may be where he said it
             if sum(_mentioned(sp.text, o) for i, sp in spans.items() if i != 0) >= 3:
                 continue        # the article leans on it throughout: it may be the source
             form = _with_article(o, body)

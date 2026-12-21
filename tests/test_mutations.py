@@ -1055,6 +1055,99 @@ def test_sourcing_moved_keeps_the_article_on_a_singular_anonymous_source():
     assert m.mutated.text == "The AFA argued the laws do not cover workers, according to a source close to the sale."
 
 
+# ---- review of the first cut: each of these planted a TRUE line.
+
+def _options(text: str, lines: list[str]) -> list[str]:
+    facts, spans = _src(lines)
+    i = lines.index(text) + 1 if text in lines else 1
+    s = Sentence(i, text, "fact", [f"f{i}"])
+    body = " ".join(spans[k].text for k in sorted(spans) if k)
+    return [t for t, _ in M._hedge_options(s, M._cited_text(s, facts, spans), body,
+                                           [spans[k].text for k in sorted(spans) if k])]
+
+
+def test_hedge_drop_never_drops_a_hedge_another_still_carries():
+    for text in ("The firm expects to sell 20 million units, or perhaps as many as 30 million.",
+                 "The caption appears to contain what looks like an affiliate link.",
+                 "They could face up to 20 years in prison."):
+        assert _options(text, [text]) == [], text
+    # A belief or an estimate frames the claim whatever happens inside it.
+    for text in ("Hart believes that earlier model was probably Astra.",
+                 "Will estimates that analysis consumed about 40% of his time."):
+        assert _options(text, [text]) == [], text
+    # A hedge on the claim is not a hedge on the figure: either drop is an error.
+    text = "Codex reportedly handled roughly 90% of the animation work."
+    assert sorted(_options(text, [text])) == ["Codex handled roughly 90% of the animation work.",
+                                              "Codex reportedly handled 90% of the animation work."]
+
+
+def test_hedge_drop_leaves_a_ceiling_that_a_modal_or_a_capability_states():
+    for text in ("Nvidia says the new chip can deliver up to 40 petaflops of compute.",
+                 "Apple claims the M5 Ultra can achieve up to 1.2TB per second of bandwidth.",
+                 "Meta expects production could reach as many as 30 million units.",
+                 "Analysts said shipments could cost about $5 billion."):
+        assert _options(text, [text]) == [], text
+
+
+def test_hedge_drop_leaves_the_second_of_two_distributed_bounds():
+    text = "The company reports up to 3.18x on a GPU and up to 2.87x on a phone."
+    # Dropping the second still reads as "up to" both; dropping the first does not.
+    assert _options(text, [text]) == ["The company reports 3.18x on a GPU and up to 2.87x on a phone."]
+
+
+def test_hedge_drop_never_plants_a_claim_the_article_settles_in_other_words():
+    filler = ["The council met on Tuesday.", "Officials toured the site.", "Weather was mild."]
+    text = "Liaw allegedly funneled servers to China."
+    assert _options(text, [text, *filler, "Liaw pleaded guilty in May to funneling the servers to China."]) == []
+    text = "Fans criticised Haapoja for seemingly working with Higgsfield."
+    assert _options(text, [text, *filler, "Update: Higgsfield confirmed the videos were paid deals."]) == []
+    text = "The proofs were published in Lean, so it does appear to hold."
+    assert _options(text, [text, *filler, "Lean runs the proof and proves it."]) == []
+    # A confirmation about something else settles nothing.
+    text = "Liaw allegedly funneled servers to China."
+    assert _options(text, [text, *filler, "Prosecutors confirmed that Supermicro is cooperating."]) == \
+        ["Liaw funneled servers to China."]
+    # Restated flat elsewhere, with the same figure.
+    text = "The robot reportedly sold 40,000 units in Ohio."
+    assert _options(text, [text, *filler, "The robot sold 40,000 units in Ohio last year."]) == []
+    # The figure is the article's own arithmetic: 146,000 against 126,000.
+    text = "Some tools were made around 20,000 years earlier."
+    assert _options(text, [text, *filler, "We thought they were 126,000 years old, but they are 146,000."]) == []
+
+
+def test_hedge_drop_skips_a_hypothetical_a_preposition_a_particle_and_a_range():
+    for text in ("Researchers said that if a person had solved it, they would probably get tenure.",
+                 "The lawsuit is about 3 patents Apple holds.",
+                 "A short prompt set up to four agents working in parallel.",
+                 "She built the prototype in about 3–5 days."):
+        assert _options(text, [text]) == [], text
+
+
+def test_credit_swap_never_hands_the_credit_to_someone_who_said_it_in_other_words():
+    # Same month, other words: the new party may have said exactly this.
+    lines = ["Ann Lee said the plant will close in March.", "Filler one.", "Filler two.",
+             "Filler three.", "Filler four.", "Filler five.", "Bob Ray said the site will shut in March."]
+    facts, spans = _src(lines, {1: "Ann Lee"})
+    assert _say("credit_swap", 1, "Ann Lee said the plant will close in March.", facts, spans) is None
+
+
+def test_credit_swap_never_moves_a_credit_to_an_organisation_an_officer_speaks_for_here():
+    lines = ["Users clicked the button a million times, chief product officer Hari Srinivasan said.",
+             "It sounds as if the changes may be making a difference.", "Filler one.",
+             "Filler two.", "Filler three.", "LinkedIn said the button is popular."]
+    facts, spans = _src(lines, {2: "The Verge"}, byline="The Verge")
+    m = _say("credit_swap", 2, "The Verge says it sounds as if the changes may be making a difference.",
+             facts, spans)
+    assert m is None or "LinkedIn" not in m.mutated.text
+
+
+def test_sourcing_moved_never_names_an_outlet_the_speaker_talked_to():
+    lines = ["Nvidia chief Jensen Huang sat down with Bloomberg on Tuesday.", "F1.", "F2.",
+             "F3.", "F4.", "F5.", "Shares rose.", "Analysts were upbeat.", "Demand is insane, Huang said."]
+    facts, spans = _src(lines, {9: "Jensen Huang"})
+    assert _say("sourcing_moved", 9, "Huang said demand is insane.", facts, spans) is None
+
+
 def test_new_classes_never_change_what_the_old_classes_plant():
     old = [c for c in MUTATORS if c not in ("credit_swap", "hedge_drop", "sourcing_moved")]
     a = mutate_all(_variant(), FACTS, SPANS, None, OTHER, classes=old)
