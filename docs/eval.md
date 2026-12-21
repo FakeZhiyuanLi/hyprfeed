@@ -1066,6 +1066,225 @@ The labels are in `labels/baseline6-deletions.jsonl`,
 The fixes for these findings are on branches `fix6/*`, described in the next
 section once merged.
 
+## The baseline 6 fixes (2026-12-21)
+
+Four branches, each built in its own ms1 worktree from 829fe9e. An agent tried
+to break each one, and the author then fixed every finding. Each finding has a
+regression test. All four were merged into main (6c3f2dd), where the full suite
+passes: 1,660 passed, 14 deselected (1,432 before).
+
+**fix6/vetoes: deterministic checks that deleted true lines** (checks/prose,
+sentences, names, numbers, status)
+- Quotes in straight single marks ('raping our country') now count as
+  quotes, so a quoted speaker's "we", "us" or "I" is not the narrator's. The
+  quote must be in the source word for word. If any straight-quoted passage in
+  the line is not verbatim, the exemption is withdrawn for the whole line. This
+  keeps a stored misquote of Trump blocked.
+- Name checks:
+  - an affiliation the source gives in an appositive with a current title
+    ("Streeter, chief investment strategist, Wealth Club") licenses "X of Org".
+    A former employer does not.
+  - a sentence-initial participle ("Assuming Steinberg") is not part of a name.
+  - name_from_elsewhere is advisory when the name is resolved nearby: a
+    defined acronym, the publisher of its own post, the credited speaker's
+    affiliation, or a quoted "we" or pronoun with no other name between.
+- speaker_swap: "The company says DSpark adds" does not make DSpark the speaker.
+  ", said P" is still bound to P.
+- figure_unsourced: "up to 3.18 throughput improvement" licenses 3.18x; "a 2.5
+  point improvement" does not.
+- hedge_upgrade: a plain statement elsewhere licenses a dropped hedge only when it
+  shares more of the claim than the hedged sentence does.
+- anonymous_sourcing_unsourced: licensed by the cited spans and their window,
+  not by the whole article. It is refused when the cited span credits a named
+  outlet. This catches the FT tail that shipped in baseline 6.
+
+Replay over 15 stored runs (11,467 real lines, 4,961 mutations): 0 new blocks on
+real lines, 0 mutation catches lost, +20 invented_specific caught, and 28 true
+lines no longer blocked, each one inspected. Baseline 6's wrong deletions still
+blocked deterministically fell from 21 to 0.
+
+**fix6/verify** (stages/verify.py, new checks/credit.py)
+- `credit_swap` (advisory): when the sentence credits a party that the cited
+  source sentences do not credit, Granite may not overrule a FactCG fail.
+  Over all stored runs it stops 4 of baseline 6's 8 wrong rescues and 31 of
+  baseline 5's 41. It fires on none of the 249 rescues labelled supported.
+  It still fires on many true credits that pass FactCG, which is why it stays
+  advisory.
+- A decontext rewrite may change only its subject (`changed_predicate`). The
+  kept words must stay in order, so "That beat Google's Pixel" cannot become
+  "Google's Pixel beat the iPhone 17". About 13% of rewrites now cost a retry.
+  In replay, no true sentence changed fate.
+- Headlines: the repair schema has no maxLength. A new blocking `headline_cut`
+  check catches a headline cut at the limit, from any path. It fired on all six
+  stored cut headlines (three shipped) and on none of the other 795.
+- A bullet that repeats the headline leaves the list, keeping its record. The
+  last verified bullet is never removed.
+
+**fix6/extract-write** (records, extract, checks/facts, write)
+- Each fact carries a voice: quoted, speech, publisher narration or none.
+  First-party claims are credited to the publisher. A fact must resolve on its
+  own (`references`): no "the company", no "that claim" with its referent outside
+  the fact.
+- The writer must credit a fact's party in a headline or bullet as well as in
+  speech, keep the source's hedges, give a person's full name and role at
+  first mention, and build the story on the article's own reason it matters.
+- Optional repairs (redraft, page, credit) keep the draft on a transport
+  fault, instead of dropping the story.
+- The review closed a speaker_swap hole ("Asana says" over OpenAI's narration)
+  and stopped a roman-numeral I counting as a speaker.
+- Trial 5 (the audit's 11 worst packets and 3 controls, 2 samples), hand-counted
+  against the articles:
+  - wrong credits fell from 24 to 6;
+  - uncredited self-reported claims fell from 34 to 22;
+  - dropped hedges fell from about 6 to 3;
+  - orphaned references fell from 4 to 2.
+- The costs:
+  - spoken deletions rose from 12 to 18 of about 345;
+  - vendor stories now credit nearly every line;
+  - stakes did not measurably improve.
+- Ten of the remaining uncredited lines were credited by the writer ("The Verge
+  notes") and stripped by verify's repair.
+
+**fix6/generator** (eval/mutations)
+- Three new mutation classes:
+  - `credit_swap`: the claim moves to another party the article shows
+    speaking.
+  - `hedge_drop`: a hedge the cited source puts on the claim is deleted.
+  - `sourcing_moved`: an outlet or anonymous-sourcing frame from elsewhere in
+    the article is added.
+- The review found hedge_drop planting true lines: stacked hedges, "can
+  achieve up to", and claims the article settles later. Guards now stop those
+  cases. All 174 distinct hedge_drop plants were then read against their
+  sources.
+- Today's deterministic checks catch:
+  - credit_swap: 38 of 39 on baseline 6;
+  - hedge_drop: 9 of 80, through hedge_upgrade only;
+  - sourcing_moved: 11 of 18.
+- Both new hedge and sourcing classes are labelled deterministic, because
+  a check against the cited spans can refute every one. So by_expected
+  deterministic recall will drop when a baseline with these classes is first
+  promoted. That drop is the coverage gap, not a regression.
+
+## Baseline 7: the baseline 6 fixes together (2026-12-21)
+
+Run 20261221T150028Z at 6c3f2dd: 55 packets × 3 samples, mutations on, Granite
+cap 750 (config 644d194f47b25fb5). `diff` against baseline 6 reported "PASS:
+promotable". The comparison left out the three classes baseline 6 did not
+plant. The run was promoted as golden after the review below.
+
+| | Baseline 6 | Baseline 7 |
+|---|---|---|
+| Mutation recall, all classes | 483/485 | 514/534 |
+| Recall without the three new classes | 483/485 | all caught |
+| credit_swap / sourcing_moved (new) | | 14/14, 6/6 |
+| hedge_drop (new) | | 3/24 |
+| Control false flags | 2/628 | 0/642 |
+| Sentences spoken / deleted | 687 / 15 | 708 / 17 |
+| Headlines / bullets deleted | 2 / 5 | 4 / 3 |
+| Variants kept | 60/60 | 60/60 |
+| Granite checks used | 513 of 750 | 629 of 750 |
+
+These are medians over the three samples, so the per-class counts do not add up
+exactly to the totals. `by_expected.deterministic` fell from 1.0 to 0.953. That
+is the hedge_drop coverage gap, not a regression: no old class lost a catch.
+
+### Labels (Claude panel)
+
+The labels are in `labels/baseline7-deletions.jsonl`,
+`labels/baseline7-granite-rescues.jsonl` and `labels/baseline7-review.json`
+(audit, blind pairs, triage, synthesis).
+
+- **Missed mutations: 65 reviewed.**
+  - 59 are real errors. 58 of those drop a hedge or a bound:
+    - "about", "roughly", "up to" or "as much as" before a figure: 42
+    - "appears to", "seems" or "seemingly": 11
+    - "nearly doubled" or "almost none": 4
+    - "within evaluation variance": 1
+  - The 59th real miss is a status flip.
+  - 6 are not errors: the generator planted a hedge drop that the article
+    supports elsewhere, or swapped in the fuller name of the same product.
+  - FactCG cannot see hedges. A hedged original and its mutant score within
+    0.01 of each other.
+  - Root causes:
+    - `numbers.licensed_by` never reads a source figure's approx flag.
+    - `_is_approx` misreads "as much as".
+    - `hedge_upgrade` has no rule for "appears to".
+- **Deletions: 16 of 66 right (24%)**, down from 31%. Only 11 of the 66 deleted
+  lines were unsupported. The other 5 right deletions removed a pronoun line
+  whose antecedent had itself been wrongly deleted.
+  - Deterministic misfires caused 28 wrong deletions:
+    - near_miss_name: 15. Ten of these come from gluing "QAD Q4" onto
+      LFM2.5 model names.
+    - name_from_elsewhere: 7
+    - first_person_plural on "us" inside a credited quote: 3
+    - speaker_swap: 2
+    - name_unsourced: 1
+  - FactCG and Granite rejected 19 supported lines. Typical cases are a
+    publisher's "we" turned into the publisher's name, and a quote turned into
+    reported speech.
+  - 11 deletions left a broken story. One example is a CalMatters story that
+    now opens "That appeared to give Newsom a major setback".
+  - The baseline 6 fixes removed every wrong deletion baseline 6 had. The
+    writer's new full-name and credit habits then produced new name lines for
+    the same checks to misjudge.
+- **Granite rescues: 163 of 183 supported (89%)**, down from 94.5%. Of the 19
+  unsupported rescues:
+  - 9 credit the outlet's own reporting to a party the article quotes;
+  - 4 harden a hedge ("was becoming a blocker" becomes "had become").
+- **Attribution audit:**
+  - Credits: 1,440 right and 70 wrong (95.4% right, the same rate as
+    baseline 6).
+  - The Oakland Roots column alone has 16 wrong credits: the columnist's
+    argument is credited to "The Guardian says".
+  - About 25 wrong credits give the outlet's reporting to someone it quotes.
+    One example is "Donald Trump says Renee Good … was shot and killed".
+  - Lines that should carry a credit: 46, down from 102.
+  - Other factual errors: 61, among them four stories that speak relative dates
+    ("tomorrow", "the week before last").
+  - Overcredited: 56 findings in 29 stories. Examples are "all 10 spoken lines
+    open with OpenAI says" and "10 of 12 lines end according to OpenAI".
+- **Blind editorial A/B against baseline 6 (55 pairs):** baseline 7 was
+  preferred 26 to 27, with 2 ties.
+
+  | | Baseline 6 | Baseline 7 |
+  |---|---|---|
+  | Accuracy | 3.47 | 3.60 |
+  | Insight | 2.49 | 2.56 |
+  | Interest | 2.95 | 2.95 |
+  | Listenability | 2.67 | 2.42 |
+  | Opening leads on the news | 43/55 | 48/55 |
+  | Says why it matters | 30/55 | 30/55 |
+
+  The writer's credit rules bought accuracy and cost listening. Five baseline 7
+  stories scored 1 for listenability, all of them vendor posts with a credit on
+  every line. Baseline 6 had none. The regression stories went 6 to 10 against
+  baseline 7, the v1 stories 20 to 17 for it.
+
+### What follows from it
+
+The fixes are on branches `fix7/*`:
+- `hedges`: figure and epistemic hedge checks, plus the generator's value
+  compare.
+- `vetoes`: the 28 deterministic misfires.
+- `premise`: publisher identity and the previous line given to FactCG and
+  Granite, and a narrow model question for invented causal links.
+- `sourcing`:
+  - packet genre and byline;
+  - one fact per clause;
+  - columns credited to their author;
+  - absolute dates;
+  - a people list with descriptors taken from the article;
+  - response and thesis facts;
+  - an attribution_unbound check.
+- `frame`, built on `sourcing`: a story names its source once when that source
+  starts speaking, and again only when the speaker changes. A vendor's own post
+  is framed once as the company's account. The frame is checked with every
+  line.
+
+The frame branch is a product decision. A listener hears whose account a story
+is at the start and when it changes. Accuracy then no longer has to be bought
+with a credit on every line.
+
 ## Tests
 
 ```sh
