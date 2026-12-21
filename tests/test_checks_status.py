@@ -277,3 +277,174 @@ def test_hedge_upgrade_found(claim, source):
 ])
 def test_hedge_upgrade_not_found(claim, source):
     assert status.hedge_upgrade(claim, [source]) is None
+
+
+# ------------------------------------------------- rumour cues that are not
+# Baseline 5: "Copilot leaked them to the attacker-controlled server" read as
+# a rumoured leak, so rule C refused a true sentence beside it ("...will
+# instruct Copilot to search the victim's inbox"). Exfiltration, an agent
+# escaping its sandbox ("this AI lab leak") and speculative decoding
+# ("approaches of speculation") are the non-rumour senses in the stored runs.
+
+@pytest.mark.parametrize("text", [
+    "In the event any secrets were found, Copilot leaked them to the attacker-controlled server as well.",
+    "Those credentials would then leak to an attacker-controlled server.",
+    "The malware leaks it to a remote server every hour.",
+    "\u201cThis AI lab leak showed that Alabamians\u2019 worst fears are not just theoretical,\u201d said Marshall.",
+    "Over the years, multiple approaches of speculation have been proposed.",
+    "Raising the speculation length cuts latency.",
+])
+def test_rumour_look_alikes(text):
+    assert "rumored" not in status_of(text)
+
+
+@pytest.mark.parametrize("text", [
+    "Apple's camera-equipped AirPods appear in leaked video.",
+    "An Apple employee leaked it to Bloomberg.",
+    "Insiders leaked them to the press last week.",
+    "Staff leaked those to reporters.",
+    # review of the first fix: a pronoun object alone, a rival and a
+    # Discord server are where leaks go, not exfiltration
+    "Someone leaked them online, suggesting Samsung will launch the Galaxy S27 in January.",
+    "An engineer leaked it to a rival.",
+    "A leaked roadmap posted to a Discord server says Apple will launch the foldable in 2026.",
+    "Evan Blass leaked them on Monday.",
+    "The lab leak theory remains unproven.",
+    "Speculation about a foldable iPhone grew.",
+])
+def test_rumour_senses_still_read_as_rumours(text):
+    assert "rumored" in status_of(text)
+
+
+COPILOT = ["In the event any secrets were found, Copilot leaked them to the attacker-controlled server as well."]
+
+
+@pytest.mark.parametrize("claim", [
+    "Varonis devised a crafted URL that, when clicked by the recipient, will instruct "
+    "Copilot to search the victim's inbox for passwords or other credentials.",
+    "The researchers announced the flaw to Microsoft in November.",
+])
+def test_exfiltration_is_not_a_rumour_to_contradict(claim):
+    assert status_conflict("", COPILOT, claimed_text=claim) is None
+
+
+@pytest.mark.parametrize("source, claim", [
+    ("Apple's camera-equipped AirPods appear in leaked video.",
+     "Apple will launch camera-equipped AirPods."),
+    ("A leaked roadmap posted to a Discord server says Apple will launch the foldable iPhone in 2026.",
+     "Apple will launch the foldable iPhone in 2026."),
+    ("Someone leaked them online, suggesting Samsung will launch the Galaxy S27 in January.",
+     "Samsung will launch the Galaxy S27 in January."),
+])
+def test_a_real_leak_still_conflicts_with_a_certain_claim(source, claim):
+    assert status_conflict("", [source], claimed_text=claim)
+
+
+def test_a_claim_that_attributes_the_leak_is_hedged():
+    # the claim's own "leaked them" is its hedge; the exfiltration
+    # exclusion must not take it away
+    assert status_conflict(
+        "", ["Evan Blass leaked Pixel 11 renders on Monday and said the phone will launch in August."],
+        claimed_text="Evan Blass leaked them on Monday, saying the Pixel 11 will launch in August.") is None
+
+
+# ------------------------------------------------ rule D: previewed/released
+# Baseline 5 planted "In May the FAA previewed a revised full staffing target"
+# where the cited span says it was released; FactCG scored it 0.88.
+
+FAA = ["In May it released a revised \u201cfull staffing target\u201d that calls for only "
+       "12,563 active controllers , down from its original target of 14,633.",
+       "It cites AI and better scheduling practices for the change in headcount."]
+
+
+@pytest.mark.parametrize("spans, claim", [
+    (FAA, "In May the FAA previewed a revised full staffing target calling for only "
+          "12,563 active controllers, down from its original target of 14,633."),
+    (["Today, we release QAD Q4_0 GGUFs for the LFM2.5 model family."],
+     "QAD Q4_0 GGUFs have been previewed."),
+    # a draft MODEL is speculative decoding, not a pre-release draft
+    (["Today, we release DSpark draft model checkpoints for three LFM2.5 models."],
+     "DSpark draft model checkpoints have been previewed for three LFM2.5 models."),
+    # held out: no mutation template produces these
+    (["Acme launched the Model Z tablet on Tuesday."], "On Tuesday, Acme previewed the Model Z tablet."),
+    (["In May the FAA released a revised staffing target."],
+     "The FAA previewed a revised staffing target in May."),
+    (["A revised staffing target was released by the FAA in May."],
+     "In May the FAA previewed a revised staffing target."),
+    (["The agency published its final audit report in March."],
+     "In March the agency gave a preview of its final audit report."),
+])
+def test_previewed_against_released_conflicts(spans, claim):
+    problem = status_conflict("", spans, claimed_text=claim)
+    assert problem and "released" in problem
+
+
+@pytest.mark.parametrize("spans, claim", [
+    # the product cycle: previewed earlier, released later
+    (["iOS 27, released Monday, adds a redesigned Control Center."],
+     "Apple previewed iOS 27 at WWDC in June."),
+    (["Google released the model today."], "Google previewed Gemini X at I/O."),
+    (["In September, Apple released iOS 27."], "In June, Apple previewed iOS 27."),
+    (["Apple previewed iOS 27 in June and released it on Monday."], "Apple previewed iOS 27 in June."),
+    (["Apple showed off the headset at its keynote; it launched the headset in February."],
+     "Apple teased the headset."),
+    # no time in the claim, and the source is not the release itself
+    (["Apple released iOS 27 on Monday."], "Apple previewed iOS 27."),
+    # a different object
+    (["In May the FAA released a revised staffing target."],
+     "In May the FAA previewed its new radar system."),
+    # the source talks about later
+    (["Apple released iOS 27 and will ship iOS 28 next year."], "Apple previewed iOS 27."),
+    # announced and unveiled are left alone on purpose
+    (["In May the FAA released a revised staffing target."],
+     "In May the FAA announced a revised staffing target."),
+    (["In May the FAA released a revised staffing target."],
+     "In May the FAA unveiled a revised staffing target."),
+    (["In May the FAA released a revised staffing target."],
+     "The FAA has not previewed a revised staffing target."),
+    # released from custody is not a release
+    (["He was released from custody in May."], "In May he previewed his defence."),
+    # review of the first fix. Releasing a trailer, images or a video IS
+    # teasing, and "teased" is not read at all
+    (["On Monday, Netflix released a trailer for the fifth season of Stranger Things."],
+     "On Monday, Netflix teased the fifth season of Stranger Things."),
+    (["On Monday, Netflix released a trailer for the fifth season of Stranger Things."],
+     "On Monday, Netflix previewed the fifth season of Stranger Things."),
+    (["Last week Marvel released the first images from its next Avengers film."],
+     "Last week Marvel previewed its next Avengers film."),
+    (["On Friday, Tesla published a short video of the Cybercab driving through Austin."],
+     "On Friday, Tesla previewed the Cybercab in a short video."),
+    (["On Tuesday, Acme launched the Model Z tablet."], "On Tuesday, Acme teased the Model Z tablet."),
+    # one shared generic word is not the same thing
+    (["In March, Nvidia launched the Blackwell Ultra GPU and gave a glimpse of Rubin, its next GPU."],
+     "In March, Nvidia previewed its next GPU, Rubin."),
+    (["In 2025, Nvidia launched its Blackwell Ultra GPU.", "Nvidia showed Rubin at GTC in March 2025."],
+     "In 2025, Nvidia previewed its Rubin GPU."),
+    (["In January, SpaceX launched 21 Starlink satellites from Florida."],
+     "In January, SpaceX previewed its next Starlink satellites."),
+    # a rocket launch is not a release
+    (["In January, SpaceX launched Starlink V3 satellites from Florida."],
+     "In January, SpaceX previewed Starlink V3 satellites."),
+    (["In January, SpaceX launched Starship V3 on its seventh test flight."],
+     "In January, SpaceX previewed Starship V3."),
+    # what was released is the head, not what it is of or for
+    (["On Monday, the White House published an outline of the AI bill."],
+     "On Monday, the White House previewed the AI bill."),
+    (["An outline of the AI bill was published on Monday."],
+     "On Monday, the White House previewed the AI bill."),
+    (["In July, Samsung launched Galaxy Z Fold 8 preorders."],
+     "In July, Samsung previewed the Galaxy Z Fold 8."),
+    (["On Tuesday Apple published iOS 27 release notes."], "On Tuesday Apple previewed iOS 27."),
+    # released to a few is how a preview is given
+    (["On Tuesday, Google released Gemini 4 Ultra to trusted testers."],
+     "On Tuesday, Google previewed Gemini 4 Ultra."),
+    (["In October, Tesla released FSD v14 to employees."], "In October, Tesla previewed FSD v14."),
+    # a version is never matched by its family
+    (["In September, Apple released the iPhone 17 Pro."],
+     "In September, Apple previewed the iPhone 18 Pro."),
+    (["In March, Tesla launched the Model S Plaid."], "In March, Tesla previewed the Model Y."),
+    # one content word is not an identity
+    (["In May, Acme released its chip lineup."], "In May, Acme previewed its chip."),
+])
+def test_previewed_without_a_contradiction_passes(spans, claim):
+    assert status_conflict("", spans, claimed_text=claim) is None
