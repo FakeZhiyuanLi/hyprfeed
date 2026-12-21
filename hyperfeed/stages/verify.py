@@ -354,10 +354,10 @@ class GraniteBudget:
 
 
 def _check_sentence(sentence: Sentence, facts: dict[str, Fact], spans: dict[int, Span],
-                    offered: list[str] | None = None) -> list:
+                    offered: list[str] | None = None, published: str = "") -> list:
     from hyperfeed.checks import sentences as sentence_checks
     return sentence_checks.check_sentence(sentence, facts, spans, window=config.CITATION_WINDOW,
-                                          offered=offered)
+                                          offered=offered, published=published)
 
 
 def _anchor_span_ids(claims, fact_ids, facts: dict[str, Fact], spans: dict[int, Span],
@@ -696,7 +696,7 @@ def _check_round(units: list[_Unit], facts: dict[str, Fact], spans: dict[int, Sp
                  call: Callable, factcg: Callable, granite: Callable,
                  budget: GraniteBudget, round_no: int,
                  granite_memo: dict | None = None,
-                 offered: list[str] | None = None) -> list[dict]:
+                 offered: list[str] | None = None, published: str = "") -> list[dict]:
     """Run steps 1-4 on every unit. Fills each sentence's verdicts and
     returns the story-level blocking defects that name no sentence.
 
@@ -711,7 +711,10 @@ def _check_round(units: list[_Unit], facts: dict[str, Fact], spans: dict[int, Sp
     every = units + list(alts.values())
     for u in every:
         u.defects, u.context, u.uncited_claim = [], None, False
-        det = [defect_dict(d) for d in _check_sentence(u.sentence, facts, spans, offered)]
+        # The publication date licenses the weekday it falls on; passed only
+        # when known, so a hook patched without it still works.
+        pub = {"published": published} if published else {}
+        det = [defect_dict(d) for d in _check_sentence(u.sentence, facts, spans, offered, **pub)]
         u.sentence.verdicts = {"round": round_no, "deterministic": det}
         u.defects += [d for d in det if d["blocking"]]
 
@@ -1078,7 +1081,7 @@ def _snapshot(units: list[_Unit]) -> list[dict]:
 def verify_variant(variant: Variant, facts: dict[str, Fact], spans: dict[int, Span], *,
                    call: Callable = gateway.json_call,
                    factcg: Callable = verifiers.factcg, granite: Callable = verifiers.granite,
-                   granite_budget: GraniteBudget) -> Variant:
+                   granite_budget: GraniteBudget, published: str = "") -> Variant:
     """Check, repair once, re-check, delete what still fails, maybe drop.
 
     Returns a NEW Variant; the input is not mutated. Its `detail` holds
@@ -1089,7 +1092,7 @@ def verify_variant(variant: Variant, facts: dict[str, Fact], spans: dict[int, Sp
         return variant
     current = copy.deepcopy(variant)
     kw = dict(call=call, factcg=factcg, granite=granite, budget=granite_budget,
-              granite_memo={}, offered=list(variant.fact_ids))
+              granite_memo={}, offered=list(variant.fact_ids), published=published)
 
     units = _units(current)
     story_level = _check_round(units, facts, spans, round_no=1, **kw)

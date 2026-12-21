@@ -1401,3 +1401,17 @@ def test_orphaned_opener_is_deleted_when_the_opening_was(clean_checks):
 def test_a_definite_opener_stays_when_the_opening_did(clean_checks):
     out, *_ = run()
     assert not out.sentences[1].deleted
+
+
+def test_the_publication_date_reaches_the_sentence_checks(monkeypatch):
+    """A weekday the writer took from the publication date is licensed by it:
+    verify passes `published` through to check_sentence."""
+    seen = []
+
+    def spy(sentence, facts, spans, offered=None, published=""):
+        seen.append(published)
+        return []
+    monkeypatch.setattr(vf, "_check_sentence", spy)
+    vf.verify_variant(variant(), FACTS, SPANS, call=Model(), factcg=FactCG(), granite=Granite(),
+                      granite_budget=vf.GraniteBudget(), published="2026-12-14")
+    assert seen and set(seen) == {"2026-12-14"}

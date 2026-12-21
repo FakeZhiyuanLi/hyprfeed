@@ -364,6 +364,7 @@ class _Context:
         self.calls = calls
         self.with_mutations = with_mutations
         self.all_packets = all_packets
+        self.published = ""  # the packet in hand's publication date (set by run_packet)
 
 
 class _Stage:
@@ -385,7 +386,8 @@ def _verify(variant: Variant, facts: dict[str, Fact], spans: dict[int, Span], ct
             *, scoring: bool = False) -> Variant:
     return verify_stage.verify_variant(
         variant, facts, spans, call=ctx.scoring_call if scoring else ctx.call,
-        factcg=ctx.factcg, granite=ctx.granite, granite_budget=ctx.budget)
+        factcg=ctx.factcg, granite=ctx.granite, granite_budget=ctx.budget,
+        published=ctx.published)
 
 
 def _variant(kind: str, story_id: str, offered: list[Fact], title: str, facts: dict[str, Fact],
@@ -534,6 +536,7 @@ def score_mutations(packet: Packet, verified: Variant, facts: dict[str, Fact],
 def run_packet(packet: Packet, sample: int, ctx: _Context) -> dict:
     """Everything for one packet and sample, as the JSON record written to disk."""
     spans = check_spans(packet.source)
+    ctx.published = packet.source.published or ""
     timings: dict[str, float] = {}
     record: dict[str, Any] = {
         "packet_id": packet.id, "sample": sample, "tags": list(packet.tags),
