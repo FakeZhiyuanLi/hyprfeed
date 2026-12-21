@@ -34,6 +34,25 @@ v1 lessons applied here:
   correction replaces its fact only when it clears what it was sent back
   for, and keeps the fact's id.
 
+- fix7/sourcing, from baseline 7's attribution audit (70 wrong credits):
+  the article's genre and author are read from the source deterministically
+  (text.genre) and given to the model on the Genre and Author lines, so a
+  signed column's argument is credited to its author, never the outlet
+  ("The Guardian says" shipped 16 times for one column). One clause is one
+  fact: a speech verb credits only the clause it governs, and about 13 of
+  35 extractor attribution errors were two clauses filed under the party
+  speaking in one (checks.credit.fact_attribution_unbound sends them back).
+  A time relative to the article's date is left out, because "tomorrow"
+  is wrong on the day the briefing plays (checks.facts relative_time sends
+  it back). Not converted to a date: the trial converted "the week before
+  last" to "in early December" and "on Tuesday" to "15 December 2026", and
+  FactCG, whose premise carries no publication date, deleted both lines,
+  one of them a story's opening. A people list gives each person the
+  descriptor the article gives them, copied verbatim and checked as a
+  substring of the span it cites (an invented "a mathematician" for The
+  Verge's reporter shipped). Roles allegation, response and thesis mark
+  the charge, the accused party's reply and the article's own argument.
+
 prior_facts (an earlier edition of the same story) is used only to number the
 new facts after the old ones, so a recap fact and a new fact never share an
 id inside one edition. Prior facts are not shown to the model: the article is
@@ -44,12 +63,13 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import replace
 from typing import Callable, Iterable
 
 from hyperfeed import config
 from hyperfeed.providers import gateway
-from hyperfeed.records import (ARTICLE_KINDS, FACT_KINDS, FACT_ROLES, STATUS_WORDS, VOICES, Fact,
-                               Figure, Source, Span, check_spans)
+from hyperfeed.records import (ARTICLE_KINDS, FACT_KINDS, FACT_ROLES, GENRES, STATUS_WORDS, VOICES,
+                               Fact, Figure, Person, Source, Span, check_spans)
 
 PURPOSE = "extract"
 # Spans shown to the model, by estimated tokens (chars / CHARS_PER_TOKEN).
@@ -59,6 +79,18 @@ SPAN_TOKEN_BUDGET = 8000
 CHARS_PER_TOKEN = 4
 # Bad output (schema violation, invalid JSON, truncation) earns one redraft.
 EXTRACT_ATTEMPTS = 2
+# The people list: a nested array, kept well under the 32-item cap some free
+# models apply to one.
+MAX_PEOPLE = 16
+GENRE_NOTES = {
+    "news": "news (a news outlet reporting on others)",
+    "opinion": "opinion (a column, commentary or first-person analysis)",
+    "interview": "interview (a conversation; its claims are its speakers')",
+    "press_release": "press_release (an organisation's release, republished)",
+    "vendor_post": "vendor_post (an organisation writing about its own products or research)",
+    "customer_story": "customer_story (an organisation writing about a customer's use of "
+                      "its product)",
+}
 
 BAD_OUTPUT = (gateway.SchemaViolation, gateway.BadJSON, gateway.Truncated,
               gateway.SchemaNotEnforced)
@@ -71,6 +103,12 @@ sentences.
 Rules:
 - Each fact is atomic: one checkable statement of what the article reports.
   Split a sentence that carries several statements into several facts.
+- One clause is one fact, with one voice. A verb of saying, believing or
+  estimating credits only the clause it governs, never a clause before it
+  and never one the article joins to it with and, but, while or though.
+  Where a sentence joins the article's own statement to what someone says,
+  make each its own fact, each with its own voice, attribution and
+  span_ids.
 - span_ids lists the numbered sentences that state the fact. Cite only
   sentences that actually state it.
 - Take every name and every figure verbatim from the cited sentences,
@@ -124,11 +162,32 @@ Rules:
   customer or partner achieved, found or believes. What it plainly reports
   doing, releasing or making available is an event in voice none. Speech is
   only for words the article puts in a named person's mouth.
+- The Genre line, when given, says what the article is, read from the
+  article itself; it decides over your own reading. opinion is a column,
+  commentary or first-person analysis: every fact that states its argument
+  has voice publisher, attributed to the author on the Author line, and to
+  the outlet only when there is no Author line; the outlet never reports
+  or notes what a column argues. interview is a conversation: its claims
+  belong to the person saying them, credited by name. press_release is an
+  organisation's release republished by the outlet: what the release says
+  its findings show or mean is the issuer's claim, credited to the issuer
+  on the Issued by line. vendor_post and customer_story are first_party.
 - In an opinion article every fact that states its argument has voice
-  publisher, attributed to the author the article names, written with the
-  outlet that published it; to the outlet alone only when it names no
-  author.
+  publisher, attributed to the author the article names; to the outlet
+  alone only when it names no author.
 - A fact's text never names the article or the post as a speaker.
+- The briefing is heard on a later day than the article was published, so
+  a time the article gives relative to its own date (today, tonight,
+  tomorrow, yesterday, this week, last week, next week, the week before
+  last, earlier or later this week) is left out of the fact; never work out
+  a date the article does not write. A weekday or a date the article writes
+  stays as written. Events the article narrates as past in a future tense
+  (will go on to) are past: write them in the past tense.
+- people lists each person the facts name whom the article describes with
+  a role, a job, a title or an affiliation: name as the article writes it,
+  descriptor copied verbatim from one numbered sentence, and span_id that
+  sentence. Never compose a descriptor the article does not write, and
+  leave out anyone it does not describe.
 - Never fold the article's own judgment into a fact credited to someone
   else: make the judgment a fact of its own.
 - Every fact stands on its own, read without the article. Resolve every
@@ -145,7 +204,11 @@ Rules:
   happen. reaction: someone's response, objection or opposing view. caveat:
   a limit the article puts on another claim. detail: supporting specifics.
   background: biography, history, method, setup, availability, or how to get
-  a product.
+  a product. allegation: a charge of wrongdoing the article reports against
+  a named party. response: the accused or criticised party's own reply,
+  a denial included; extract it whenever the article gives one. thesis:
+  the argument the article itself makes in its own voice, in an opinion or
+  analysis piece.
 - Read the whole article before choosing. Choose by importance to a
   listener, never by position in the article, and list the facts in order
   of importance: the event first, then the point if the article makes one.
@@ -187,6 +250,16 @@ def facts_schema(span_ids: list[int]) -> dict:
                      "quote", "speaker", "role", "voice", "attribution"],
         "additionalProperties": False,
     }
+    person = {
+        "type": "object",
+        "properties": {
+            "name": {"type": "string", "minLength": 1},
+            "descriptor": {"type": "string", "minLength": 1},
+            "span_id": {"type": "integer", "enum": list(span_ids)},
+        },
+        "required": ["name", "descriptor", "span_id"],
+        "additionalProperties": False,
+    }
     return {
         "type": "object",
         "properties": {
@@ -194,8 +267,9 @@ def facts_schema(span_ids: list[int]) -> dict:
             "article": {"type": "string", "enum": list(ARTICLE_KINDS)},
             "facts": {"type": "array", "maxItems": config.MAX_FACTS_PER_STORY,
                       "items": fact},
+            "people": {"type": "array", "maxItems": MAX_PEOPLE, "items": person},
         },
-        "required": ["article", "facts"],
+        "required": ["article", "facts", "people"],
         "additionalProperties": False,
     }
 
@@ -230,6 +304,12 @@ def user_prompt(source: Source, shown: list[Span], total: int) -> str:
     head = [f"Title: {source.title}"]
     if source.outlet:
         head.append(f"Outlet: {source.outlet}")
+    if source.genre in GENRE_NOTES:
+        head.append(f"Genre: {GENRE_NOTES[source.genre]}")
+    if source.author:
+        head.append(f"Author: {source.author}")
+    if source.genre == "press_release" and source.origin:
+        head.append(f"Issued by: {source.origin}")
     if source.published:
         head.append(f"Published: {source.published}")
     body = "\n".join(f"[{s.id}] {s.text}" for s in shown)
@@ -261,7 +341,7 @@ def _credit_dropped(old: Fact, new: Fact, spans: dict[int, Span]) -> str | None:
 
 
 # Defects a redraft of the one fact can fix, and that send it back once.
-REDRAFT_CHECKS = ("voice", "references")
+REDRAFT_CHECKS = ("voice", "references", "attribution_unbound", "relative_time")
 
 
 def _redraft_reasons(fact: Fact) -> list[str]:
@@ -318,6 +398,72 @@ def _fact_from_reply(item: dict, fact_id: str, *, outlet: str = "",
     )
 
 
+def with_genre(source: Source) -> Source:
+    """`source` with its genre, author and issuer read from the article
+    (text.genre) when the caller has not set them; the eval packets are
+    read at load (eval.packets.with_metadata)."""
+    if source.genre:
+        return source
+    from hyperfeed.text import genre as genre_lib
+    meta = genre_lib.describe(source)
+    # Only what the text itself shows: with no list of news outlets here,
+    # "news" is a default, and the model's own reading of a first-party post
+    # must not be overruled by it.
+    genre = meta.genre if meta.genre in ("opinion", "interview", "press_release") else ""
+    return replace(source, genre=genre, author=meta.author, origin=meta.origin)
+
+
+FIRST_PARTY_GENRES = ("vendor_post", "customer_story")
+
+
+def _first_party(source: Source, reply: dict) -> bool:
+    """The genre read from the source decides; the model's own reading only
+    when there is none."""
+    if source.genre in GENRES:
+        return source.genre in FIRST_PARTY_GENRES
+    return reply.get("article") == "first_party"
+
+
+def valid_people(items: Iterable[dict], spans: dict[int, Span]) -> dict[str, Person]:
+    """The people whose descriptor is written, verbatim, in the sentence they
+    cite, with the person named there or in the sentence before or after.
+    A descriptor the article does not write is dropped: deletion 21 of
+    baseline 7 invented "a mathematician" for The Verge's AI reporter."""
+    from hyperfeed.checks import names as names_mod
+    from hyperfeed.checks import quotes
+    out: dict[str, Person] = {}
+    for it in items:
+        name = (it.get("name") or "").strip()
+        desc = (it.get("descriptor") or "").strip().rstrip(".,;:")
+        sid = it.get("span_id")
+        span = spans.get(sid)
+        if not name or not desc or span is None or sid == 0:
+            continue
+        if quotes.canonical(desc) not in quotes.canonical(span.text):
+            continue
+        near = " ".join(spans[j].text for j in (sid - 1, sid, sid + 1) if j in spans and j != 0)
+        if not names_mod.speaker_named(name, near):
+            continue
+        out.setdefault(name, Person(name, desc, sid))
+    return out
+
+
+def _finish(fact: Fact, source: Source, people: dict[str, Person]) -> Fact:
+    """Deterministic touches after the model: a signed column's argument is
+    credited to its author, never to the outlet (baseline 7 shipped "The
+    Guardian says" 16 times for Leander Schaerlaeckens's column); and the
+    fact carries the people it names, with the descriptors checked above."""
+    from hyperfeed.checks import names as names_mod
+    outlet, author = (source.outlet or "").strip(), (source.author or "").strip()
+    if source.genre == "opinion" and author and outlet and fact.voice in ("publisher", "speech") \
+            and fact.attribution and (names_mod.speaker_named(fact.attribution, outlet)
+                                      or names_mod.speaker_named(outlet, fact.attribution)):
+        fact.voice, fact.attribution = "publisher", author
+    named = " ".join([fact.text, fact.attribution or "", fact.speaker or ""] + list(fact.names))
+    fact.people = [p for n, p in people.items() if names_mod.speaker_named(n, named)]
+    return fact
+
+
 def extract(source: Source, *, call: Callable = gateway.json_call,
             prior_facts: Iterable[Fact] = ()) -> list[Fact]:
     """Facts the article states, each run through checks.facts.check_fact.
@@ -328,6 +474,7 @@ def extract(source: Source, *, call: Callable = gateway.json_call,
     """
     if not source.spans:
         return []
+    source = with_genre(source)
     shown = budget_spans(source.spans)
     schema = facts_schema([s.id for s in shown])
     messages = [{"role": "system", "content": SYSTEM_PROMPT},
@@ -349,16 +496,17 @@ def extract(source: Source, *, call: Callable = gateway.json_call,
         budget_note = {"blocking": False, "shown_through": shown[-1].id,
                        "total_spans": len(source.spans),
                        "detail": "article cut at the span token budget"}
-    first_party = reply.get("article") == "first_party"
+    first_party = _first_party(source, reply)
     outlet = (source.outlet or "").strip()
     first = _next_number(prior_facts)
+    people = valid_people(reply.get("people") or [], spans_by_id)
     out: list[Fact] = []
     for n, item in enumerate(reply["facts"]):
-        out.append(_check_fact(_fact_from_reply(item, f"f{first + n}", outlet=outlet,
-                                                first_party=first_party),
+        out.append(_check_fact(_finish(_fact_from_reply(item, f"f{first + n}", outlet=outlet,
+                                                        first_party=first_party), source, people),
                                spans_by_id, first_party=first_party))
     out = _redraft(out, reply, messages, shown, spans_by_id, call,
-                   outlet=outlet, first_party=first_party)
+                   outlet=outlet, first_party=first_party, source=source, people=people)
     for fact in out:
         if budget_note is not None:
             fact.checks["span_budget"] = dict(budget_note)
@@ -367,7 +515,8 @@ def extract(source: Source, *, call: Callable = gateway.json_call,
 
 def _redraft(facts: list[Fact], reply: dict, messages: list[dict], shown: list[Span],
              spans: dict[int, Span], call: Callable, *, outlet: str,
-             first_party: bool) -> list[Fact]:
+             first_party: bool, source: Source | None = None,
+             people: dict[str, Person] | None = None) -> list[Fact]:
     """Send the facts whose voice or references failed back ONCE, each with
     its defect named, and keep a correction only when it clears what it was
     sent back for. A correction keeps its fact's id. What the extractor
@@ -407,9 +556,10 @@ def _redraft(facts: list[Fact], reply: dict, messages: list[dict], shown: list[S
         if n not in numbered:
             continue
         old = numbered[n]
-        new = _check_fact(_fact_from_reply(item, old.id, outlet=outlet,
-                                           first_party=first_party), spans,
-                          first_party=first_party)
+        new = _fact_from_reply(item, old.id, outlet=outlet, first_party=first_party)
+        if source is not None:
+            new = _finish(new, source, people or {})
+        new = _check_fact(new, spans, first_party=first_party)
         sent_for = [name for name in REDRAFT_CHECKS
                     if name in old.checks and not old.checks[name]["ok"]]
         cleared = all(new.checks.get(name, {"ok": True})["ok"] for name in sent_for)

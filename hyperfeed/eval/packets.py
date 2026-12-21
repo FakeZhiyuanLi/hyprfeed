@@ -40,6 +40,7 @@ from urllib.parse import urlsplit
 from hyperfeed import config
 from hyperfeed.records import Fact, Packet, Source, packet_from, to_dict
 from hyperfeed.storage import files
+from hyperfeed.text import genre as genre_lib
 from hyperfeed.text.spans import spans as split_spans
 
 # ----------------------------------------------------------------- locations
@@ -188,6 +189,27 @@ def recomputed_outlet(packet: Packet) -> str | None:
         return None
     new = outlet_of(src.url, src.text)
     return new if new != src.outlet else None
+
+
+# Sites that publish only their own organisation's posts (or, on a hosting
+# site, another organisation's own posts): the publisher writes about itself.
+FIRST_PARTY_DOMAINS = _AI_DOMAINS
+
+
+def first_party_site(url: str) -> bool:
+    host = _host(url)
+    return any(host == d or host.endswith("." + d) for d in FIRST_PARTY_DOMAINS)
+
+
+def with_metadata(packet: Packet) -> Packet:
+    """`packet` with its source's genre, author and origin read from the
+    source (text.genre), computed at load and never written back: the frozen
+    packets stay as they were saved. A genre already saved is kept."""
+    src = packet.source
+    if not src.genre:
+        meta = genre_lib.describe(src, news_outlet=not first_party_site(src.url))
+        src.genre, src.author, src.origin = meta.genre, meta.author, meta.origin
+    return packet
 
 
 def topic_of(url: str) -> str:
@@ -744,7 +766,7 @@ def load_packets(tags: list[str] | None = None) -> list[Packet]:
     want = set(tags or [])
     out = []
     for path in files.list_files(_packets_dir(), "*.json"):
-        packet = packet_from(files.read_json(path))
+        packet = with_metadata(packet_from(files.read_json(path)))
         if want <= set(packet.tags):
             out.append(packet)
     return sorted(out, key=lambda p: p.id)
@@ -774,7 +796,15 @@ def main(argv: list[str] | None = None) -> int:
                                         "gives differently (--write to save them)")
     ou.add_argument("--write", action="store_true",
                     help="rewrite those packets with the new outlet (overwrites them)")
+    sub.add_parser("genres", help="show each saved packet's genre and author, read at load")
     args = ap.parse_args(argv)
+
+    if args.cmd == "genres":
+        for p in load_packets():
+            meta = genre_lib.describe(p.source, news_outlet=not first_party_site(p.source.url))
+            print(f"{p.id:70} {meta.genre:15} author={meta.author or '-'} "
+                  f"origin={meta.origin or '-'}  [{'; '.join(meta.evidence)}]")
+        return 0
 
     if args.cmd == "outlets":
         changed = []

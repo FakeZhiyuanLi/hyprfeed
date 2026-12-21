@@ -44,6 +44,8 @@ class Stub:
             raise reply
         if name == "extract_facts" and isinstance(reply, dict) and "article" not in reply:
             reply = {"article": "news", **reply}
+        if name == "extract_facts" and isinstance(reply, dict) and "people" not in reply:
+            reply = {**reply, "people": []}
         # Every reply a stub hands back must satisfy the schema it was given.
         assert gateway.validate(reply, schema) == [], gateway.validate(reply, schema)
         return reply
@@ -85,8 +87,8 @@ def test_a_span_id_outside_the_enum_is_a_schema_violation():
     schema = ex.facts_schema([1, 2, 3])
     assert gateway.validate({"article": "news", "facts": [fact_item(span_ids=[4])]}, schema)
     assert gateway.validate({"article": "news", "facts": [fact_item(span_ids=[])]}, schema)
-    assert gateway.validate({"article": "news", "facts": [fact_item(span_ids=[3])]},
-                            schema) == []
+    assert gateway.validate({"article": "news", "facts": [fact_item(span_ids=[3])],
+                             "people": []}, schema) == []
 
 
 def test_prompt_shows_numbered_spans():

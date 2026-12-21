@@ -500,7 +500,29 @@ def _check_sentence(sentence: Sentence, facts: dict[str, Fact], spans: dict[int,
                     offered: list[str] | None = None, published: str = "") -> list:
     from hyperfeed.checks import sentences as sentence_checks
     return sentence_checks.check_sentence(sentence, facts, spans, window=config.CITATION_WINDOW,
-                                          offered=offered, published=published)
+                                          offered=offered, published=published) \
+        + _credit_defects(sentence, facts, spans)
+
+
+def _credit_defects(sentence: Sentence, facts: dict[str, Fact], spans: dict[int, Span]) -> list:
+    """fix7/sourcing. checks.credit on a fact sentence (the headline and
+    bullets included): attribution_unbound (blocking: a party credited with
+    words the article states without them; replayed over every stored run it
+    flagged 10 of baseline 7's audited-wrong credits and 9 of baseline 6's,
+    and none of the 2,552 credits those audits judged right) and
+    column_outlet_credit (blocking when the column's author is known: all 16
+    of baseline 7's wrong Oakland credits, nothing else)."""
+    if sentence.type != "fact":
+        return []
+    from hyperfeed.checks import credit
+    from hyperfeed.checks.prose import Defect
+    cited = [facts[f] for f in sentence.fact_ids if f in facts]
+    out = [Defect("attribution_unbound", True,
+                  f"{why}: credit the claim to whoever the article has saying it, or say it "
+                  f"without a credit") for why in credit.attribution_unbound(sentence.text, cited, spans)]
+    out += [Defect("column_outlet_credit", blocking, why)
+            for why, blocking in credit.column_outlet_credit(sentence.text, spans)]
+    return out
 
 
 def _anchor_span_ids(claims, fact_ids, facts: dict[str, Fact], spans: dict[int, Span],
