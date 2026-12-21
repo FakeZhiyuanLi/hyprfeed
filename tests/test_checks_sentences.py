@@ -1368,3 +1368,30 @@ def test_a_publisher_credited_fact_may_say_who_believes_it():
         swap = Sentence(2, text, "fact", ["f1"])
         assert [d for d in check_sentence(swap, {"f1": f}, spans)
                 if d.check == "speaker_swap" and d.blocking], text
+
+
+# ------------------------------------------------------------ dropped hedges
+
+def test_a_figure_hedge_dropped_is_blocking_and_a_stat_callout_licenses_it():
+    spans = {1: Span(1, "Model and infrastructure costs came to about $12,000."),
+             2: Span(2, "The plan was estimated to cost roughly $6 million.")}
+    facts = {"f1": check_fact(Fact("f1", "Costs came to about $12,000.", "figure", [1]), spans),
+             "f2": check_fact(Fact("f2", "The plan was estimated to cost roughly $6 million.",
+                                   "figure", [2]), spans)}
+    line = Sentence(0, "Costs came to $12,000, against a $6 million estimate.", "fact", ["f1", "f2"])
+    got = {(d.check, d.blocking, "$12,000" in d.detail) for d in check_sentence(line, facts, spans)}
+    assert ("figure_hedge_dropped", True, True) in got
+    # The article's stat callout (dropped from the spans as chrome) states $12K flat.
+    article = "$12K\n\nModel and infrastructure cost\n\n" + spans[1].text + " " + spans[2].text
+    got = [d for d in check_sentence(line, facts, spans, article_text=article)
+           if d.check == "figure_hedge_dropped"]
+    assert len(got) == 1 and "$6 million" in got[0].detail and got[0].blocking
+
+
+def test_an_epistemic_hedge_dropped_under_a_credit_is_blocking():
+    spans = {1: Span(1, "The operation's immediate impact appears to have been limited.")}
+    facts = {"f1": check_fact(Fact("f1", "The operation's impact appears to have been limited.",
+                                   "claim", [1]), spans)}
+    line = Sentence(0, "OpenAI says the operation's immediate impact has been limited.", "fact", ["f1"])
+    assert ("hedge_dropped", True) in {(d.check, d.blocking)
+                                       for d in check_sentence(line, facts, spans)}

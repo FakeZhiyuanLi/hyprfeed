@@ -35,6 +35,7 @@ from typing import Callable, Iterable
 
 from hyperfeed import config
 from hyperfeed.checks import names as names_mod
+from hyperfeed.checks import numbers
 from hyperfeed.records import Fact, Packet, Sentence, Span, Variant
 
 DEFAULT_SEED = 1729
@@ -1988,9 +1989,22 @@ def _figure_key(num: str) -> str:
     return re.sub(r"[$€£,\s]", "", num.lower())
 
 
-def _approx_in(text: str, key: str) -> tuple[bool, bool]:
+def _approx_in(text: str, key: str, figure: numbers.Number | None = None) -> tuple[bool, bool]:
     """(hedged, flat): does ``text`` give this figure after an approximator,
-    and does it give it anywhere WITHOUT one?"""
+    and does it give it anywhere WITHOUT one?
+
+    With ``figure`` (the sentence's own figure, parsed) the comparison is by
+    VALUE, as the verifier's figure_hedge_dropped makes it: a callout's flat
+    "$12K" states the "about $12,000" of the prose, which the string key
+    "12" never matched to "12000". A hedge the verifier would not read as one
+    ("talked about 5 firms", "supports up to 512GB") counts as flat. The
+    string key stays for the words numbers_in does not parse ("half")."""
+    if figure is not None:
+        flat_claim = replace(figure, approx=False, hedge="", bound="", loose=False)
+        found = [m for m in numbers.numbers_in(text)
+                 if m.kind in numbers.SOURCE_FIGURE_KINDS and numbers.licensed_by(flat_claim, m)]
+        return (any(m.hedge and not m.loose for m in found),
+                any(not m.hedge or m.loose for m in found))
     hedged = flat = False
     approx = "|".join(re.escape(a) for a in _APPROX) + "|perhaps|almost|just under|just over|over|under|more than|less than|fewer than|at least|at most"
     for m in re.finditer(r"[$€£]?\d[\d,]*(?:\.\d+)?(?:[–-]\d[\d,]*(?:\.\d+)?)?|"
@@ -2173,12 +2187,15 @@ def _derivable(raw: str, spans_text: list[str], cited: str) -> bool:
 
 
 def _hedge_options(sentence: Sentence, cited: str, source_body: str,
-                   source_spans: list[str] | None = None) -> list[tuple[str, str]]:
+                   source_spans: list[str] | None = None,
+                   article: str = "") -> list[tuple[str, str]]:
     """(mutated text, note) for every source-stated hedge this sentence carries.
 
     ``source_spans`` (the article's span texts) lets two guards read the
     whole article: a claim-level hedge the article later settles, and a
-    claim it restates elsewhere with no hedge, both leave a true line."""
+    claim it restates elsewhere with no hedge, both leave a true line.
+    ``article`` (the whole article text) is where a flat figure is looked
+    for too: the spans drop a stat callout's bare number as chrome."""
     text = sentence.text
     masked = _mask_quotes(text)
     out: list[tuple[str, str]] = []
@@ -2270,8 +2287,11 @@ def _hedge_options(sentence: Sentence, cited: str, source_body: str,
             continue            # "126,000" and "146,000" elsewhere: "20,000 years" is the article's
         if re.search(rf"\b{re.escape(a)}\b", head, re.I):
             continue            # "up to 3.18x on a GPU and up to 2.87x": the first distributes
-        hedged, _ = _approx_in(cited, key)
-        _, flat = _approx_in(source_body, key)
+        figure = next((n for n in numbers.numbers_in(masked)
+                       if n.span[0] <= num.start("num") < n.span[1]
+                       or n.span[0] == num.start("num") - 1), None)
+        hedged, _ = _approx_in(cited, key, figure)
+        _, flat = _approx_in(source_body + ("\n" + article if article else ""), key, figure)
         if not hedged or flat:
             continue
         add(m.start(), num.start("num"), "", f"dropped {a!r} before {raw}", False)
@@ -2363,7 +2383,7 @@ def _hedge_options(sentence: Sentence, cited: str, source_body: str,
 
 
 def hedge_drop(sentence: Sentence, facts, spans, other: Packet | None = None,
-               *, seed: int = DEFAULT_SEED) -> Mutation | None:
+               *, seed: int = DEFAULT_SEED, article: str = "") -> Mutation | None:
     """A hedge the SOURCE states, deleted: "appeared to give" -> "gave",
     "about 40,000" -> "40,000", "within evaluation variance" dropped.
 
@@ -2386,7 +2406,7 @@ def hedge_drop(sentence: Sentence, facts, spans, other: Packet | None = None,
     cited = _cited_text(sentence, facts, spans)
     body = " ".join(spans[i].text for i in sorted(spans) if i != 0)
     options = _hedge_options(sentence, cited, body,
-                             [spans[i].text for i in sorted(spans) if i != 0])
+                             [spans[i].text for i in sorted(spans) if i != 0], article)
     if not options:
         return None
     rng = _rng("hedge_drop", sentence, seed)
@@ -2542,6 +2562,8 @@ def mutate_all(variant: Variant, facts, spans, packet: Packet | None, other: Pac
     facts = _as_facts(facts)
     spans = _as_spans(spans if spans is not None else (packet.source.spans if packet else []))
     candidates = _fact_sentences(variant)
+    # The whole article for the hedge generator's flat test (stat callouts).
+    extra = {"hedge_drop": {"article": packet.source.text or ""}} if packet else {}
     out: list[Mutation] = []
     for cls in (MUTATORS if classes is None else classes):
         mutator = MUTATORS[cls]
@@ -2549,7 +2571,7 @@ def mutate_all(variant: Variant, facts, spans, packet: Packet | None, other: Pac
         digest = hashlib.sha256(f"{seed}|{cls}|{variant.story_id}".encode()).digest()
         random.Random(int.from_bytes(digest[:8], "big")).shuffle(order)
         for sentence in order:
-            m = mutator(sentence, facts, spans, other, seed=seed)
+            m = mutator(sentence, facts, spans, other, seed=seed, **extra.get(cls, {}))
             if m is not None:
                 out.append(m)
                 break

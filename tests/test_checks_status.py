@@ -479,3 +479,76 @@ def test_the_same_verb_about_another_event_does_not_license_a_dropped_hedge(clai
     """A plain sentence licenses the claim only when it is about the claim
     more than the hedged one is, not when it shares the subject and verb."""
     assert status.hedge_upgrade(claim, spans)
+
+
+# ------------------------------------------------------------ dropped hedges
+# Baseline 7: "appears to be trying" said as "is trying", "seemingly
+# encouraged" as "encouraged", "nearly doubled" as "doubled"; FactCG scored
+# the hedged originals and their mutants alike. Not switched off by a credit.
+
+@pytest.mark.parametrize("claim,source", [
+    ("OpenAI says the reminders can recognize when a teen is trying to shortcut an assignment.",
+     "The reminders can recognize when a teen appears to be trying to shortcut an assignment."),
+    ("Other creators started sharing what are screenshots of partnership offers.",
+     "Other creators started sharing what appear to be screenshots of partnership offers."),
+    ("OpenAI says the operation's immediate impact has been limited.",
+     "The operation's immediate impact appears to have been limited."),
+    ("The ads encouraged users to create deepfaked videos.",
+     "Meta ran ads for a tool that seemingly encouraged users to create deepfaked videos."),
+    ("Apple said it removed Kromix after the app added prohibited content.",
+     "A spokesperson said Kromix appeared to have added prohibited content after review."),
+    ("One cloud service provider doubled its prices on B200 chips.",
+     "One cloud service provider nearly doubled its prices on Nvidia Blackwell B200 chips."),
+    ("Griffith said inflation remained at double the 2% target.",
+     "Griffith said inflation remained at \u201cnearly double\u201d the 2% target."),
+    ("CNBC says none of them have been mandated.",
+     "The NTSB issued 50 recommendations. Almost none of them have been mandated."),
+    ("The 230M and 350M checkpoints match Q5_K_M quality at 4-33% higher decode throughput.",
+     "The 230M and 350M checkpoints match Q5_K_M quality within evaluation variance at a "
+     "4-33% higher decode throughput. The 1.2B checkpoints match Q4_K_M quality."),
+    # held out
+    ("The driver is hiding in Lisbon, police say.", "The driver appears to be hiding in Lisbon."),
+    ("Half of the staff quit, the union says.", "Nearly half of the staff quit."),
+])
+def test_hedge_dropped_found(claim, source):
+    assert status.hedge_dropped(claim, [source])
+
+
+@pytest.mark.parametrize("claim,source", [
+    # the claim keeps a hedge
+    ("The teen appears to be trying to shortcut the assignment, OpenAI says.",
+     "The reminders can recognize when a teen appears to be trying to shortcut an assignment."),
+    ("The impact was likely limited.", "The operation's impact appears to have been limited."),
+    # a noun after "appear to be" convicts only "are <noun> <next>"
+    ("Other creators started sharing screenshots of partnership offers.",
+     "Other creators started sharing what appear to be screenshots of partnership offers."),
+    # an attributive participle is not the hedged predicate
+    ("OpenAI found 34 of the copied articles came from one outlet.",
+     "One article appears to have been copied from Reuters."),
+    # a hedge on a negation is left alone
+    ("A crowdfunded team cannot compete in the long term, the author argues.",
+     "A team that is crowdfunded can\u2019t quite seem to compete in the long term."),
+    # the article also says it plainly
+    ("The impact has been limited, OpenAI says.",
+     "The operation's impact appears to have been limited. OpenAI says the operation's "
+     "impact has been limited by the bans."),
+    # a doubling the claim keeps hedged, and a qualifier it keeps
+    ("One provider almost doubled its prices.", "One provider nearly doubled its prices."),
+    ("The checkpoints essentially match Q5_K_M quality.",
+     "The checkpoints match Q5_K_M quality within evaluation variance."),
+    # the other models' unqualified match is theirs
+    ("The 1.2B checkpoints match Q4_K_M quality.",
+     "The 230M checkpoints match Q5_K_M quality within evaluation variance. "
+     "The 1.2B checkpoints match Q4_K_M quality."),
+    ("", "The driver appears to be hiding in Lisbon."),
+])
+def test_hedge_dropped_not_found(claim, source):
+    assert status.hedge_dropped(claim, [source]) is None
+
+
+def test_a_plain_statement_elsewhere_in_the_article_licenses_the_line():
+    claim = "The driver is hiding in Lisbon, police say."
+    window = ["The driver appears to be hiding in Lisbon."]
+    assert status.hedge_dropped(claim, window)
+    assert status.hedge_dropped(claim, window, window + [
+        "Police later confirmed the driver is hiding in Lisbon with relatives."]) is None

@@ -1161,3 +1161,19 @@ def test_a_rare_class_has_its_own_floor():
     assert M.silent_classes(counts | {"sourcing_moved": 2}, 50) == ["sourcing_moved"]
     assert M.silent_classes(counts | {"hedge_drop": 3}, 50) == ["hedge_drop"]
     assert M.silent_classes(counts, 50, floor=0.10) == ["sourcing_moved"]
+
+
+def test_hedge_drop_compares_figures_by_value_and_reads_the_whole_article():
+    # Baseline 7 planted "about $12,000" -> "$12,000" where the article's stat
+    # callout states "$12K" flat (a callout the spans drop as chrome), and the
+    # string key "12" never matched "12000". Neither is an error.
+    text = "Model and infrastructure costs came to about $12,000."
+    facts, spans = _src([text, "The flat figure was $12K in the summary."])
+    assert _say("hedge_drop", 1, text, facts, spans) is None
+    facts, spans = _src([text])
+    assert _say("hedge_drop", 1, text, facts, spans) is not None
+    assert MUTATORS["hedge_drop"](Sentence(1, text, "fact", ["f1"]), facts, spans, None,
+                                  article="$12K\n\nModel and infrastructure cost\n\n" + text) is None
+    # A figure inside a model name is not the flat statement of it.
+    facts, spans = _src(["QAH peaks roughly 7 times faster.", "Tested on Llama 3.1 7B."])
+    assert _say("hedge_drop", 1, "QAH peaks roughly 7 times faster.", facts, spans) is not None

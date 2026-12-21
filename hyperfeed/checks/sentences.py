@@ -31,7 +31,15 @@ For a "fact" sentence:
     fact merely carries is not put in another name's role in the cited span
     (subject_swap, advisory: a maker and its product, or a parent and its
     subsidiary, swap truthfully as often as falsely);
-  * its status and tense agree with the source and with the cited facts.
+  * its status and tense agree with the source and with the cited facts;
+  * it keeps the source's hedges: a figure every statement of which in the
+    article is hedged ("about 90,000", "up to 40 percent") is not said flat
+    or with the hedge turned around (figure_hedge_dropped; blocking, but
+    advisory for a dropped FLOOR, "more than 15%" said as "15%"), and an
+    "appears to", "seemingly", downward "nearly doubled" or "within
+    evaluation variance" is not dropped (hedge_dropped, blocking). The whole
+    article counts for the flat statement that licenses dropping it, stat
+    callouts included (check_sentence's article_text).
 For "transition" and "context" sentences: no figures, no quotes, and no name
 the story's facts do not already carry ("Then, to the breach at Microsoft."
 in a story about Grok was a fabricated fact read aloud).
@@ -46,6 +54,7 @@ to someone named. And every sentence gets prose.sentence_problems.
 
 from __future__ import annotations
 
+import functools
 import re
 from collections.abc import Sequence
 
@@ -88,7 +97,8 @@ def _where(found_ids: set[int], cited: set[int], window_ids: set[int]) -> str:
 
 def _fact_defects(sentence: Sentence, facts: dict[str, Fact],
                   spans: dict[int, Span], window: int,
-                  offered: Sequence[str] | None = None) -> list[Defect]:
+                  offered: Sequence[str] | None = None,
+                  article_text: str = "") -> list[Defect]:
     out: list[Defect] = []
     text = sentence.text or ""
     if not sentence.fact_ids:
@@ -140,6 +150,7 @@ def _fact_defects(sentence: Sentence, facts: dict[str, Fact],
         elif where == "nowhere":
             out.append(Defect("figure_unsourced", True,
                               f"{n.raw!r} is not in the source"))
+    out.extend(_hedge_defects(text, pool, all_spans, window_spans, article_text))
     for y in numbers.years_in(text):
         if any(numbers.same_figure(y, m) for s in window_spans
                for m in numbers.years_in(s.text)):
@@ -320,6 +331,33 @@ def _fact_defects(sentence: Sentence, facts: dict[str, Fact],
                               f"puts it in the future but the cited facts are "
                               f"{sorted(fact_statuses)}"))
     return out
+
+
+def _hedge_defects(text: str, pool: list[tuple[int, numbers.Number]], all_spans: list[Span],
+                   window_spans: list[Span], article_text: str) -> list[Defect]:
+    """A hedge the source puts on every statement of a figure, or on the
+    verb or word it governs, that the sentence drops (baseline 7 planted 24
+    and caught 3; FactCG scores a hedged line and its mutant alike). The
+    whole article counts as the source here, so a stat callout the spans
+    dropped as chrome ("$12K" above its label) states its figure flat."""
+    out: list[Defect] = []
+    occurrences = [m for _, m in pool] + list(_article_numbers(article_text))
+    for n in numbers.figures_in(text):
+        why = numbers.hedge_dropped(n, occurrences)
+        if why:
+            out.append(Defect("figure_hedge_dropped", why[1], why[0]))
+    plain = [s.text for s in all_spans] + ([article_text] if article_text else [])
+    dropped = status.hedge_dropped(_unquoted(text), [s.text for s in window_spans], plain)
+    if dropped:
+        out.append(Defect("hedge_dropped", True, dropped))
+    return out
+
+
+@functools.lru_cache(maxsize=8)
+def _article_numbers(article_text: str) -> tuple[numbers.Number, ...]:
+    """The article's source numbers, parsed once per article, not per line."""
+    return tuple(m for m in numbers.numbers_in(article_text)
+                 if m.kind in numbers.SOURCE_FIGURE_KINDS)
 
 
 def _unquoted(text: str) -> str:
@@ -1363,14 +1401,16 @@ def check_sentence(sentence: Sentence, facts: dict[str, Fact],
                    window: int = config.CITATION_WINDOW,
                    examples: Sequence[str] = (),
                    offered: Sequence[str] | None = None,
-                   published: str = "") -> list[Defect]:
+                   published: str = "", article_text: str = "") -> list[Defect]:
     """Every deterministic defect in `sentence`. `facts` are the story's
     facts by id (already through check_fact); `spans` are the story
     source's spans by id; `examples` are worked examples the writer's prompt
     showed, which must never come back verbatim; `offered` are the fact ids
     the writer (and so the repair) may cite, when narrower than `facts`;
     `published` is the source's publication date (ISO), which can give the
-    weekday a sentence names."""
+    weekday a sentence names; `article_text` is the whole article, whose
+    flat statement of a figure or claim (a stat callout the spans dropped)
+    licenses dropping a hedge the spans carry."""
     if sentence.deleted:
         return []
     if sentence.type not in SENTENCE_TYPES:
@@ -1384,7 +1424,7 @@ def check_sentence(sentence: Sentence, facts: dict[str, Fact],
              for i in facts[fid].span_ids if i in spans} if sentence.type == "fact" else set()
     out.extend(sourcing_frame_defects(sentence.text, spans, published, cited, window))
     if sentence.type == "fact":
-        out.extend(_fact_defects(sentence, facts, spans, window, offered))
+        out.extend(_fact_defects(sentence, facts, spans, window, offered, article_text))
     else:
         out.extend(_bridge_defects(sentence, facts))
     return out

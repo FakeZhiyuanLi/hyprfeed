@@ -275,3 +275,117 @@ def test_a_bare_number_before_a_singular_improvement_is_a_multiplier():
 def test_points_and_versions_before_improvement_are_not_multipliers(text):
     from hyperfeed.checks.numbers import figures_in
     assert all(n.unit != "x" for n in figures_in(text)), figures_in(text)
+
+
+# ------------------------------------------------------------ hedges and bounds
+# Baseline 7 planted dropped hedges ("about 90,000" said as "90,000") and
+# caught 3 of 24. licensed_by never read a source hedge, and "as much as 52%"
+# was not even read as hedged: the old test compared "much as" with "as much".
+
+@pytest.mark.parametrize("text, hedge, bound", [
+    ("speedup varies by as much as 52%", "as much as", "upper"),
+    ("as many as 30 million glasses", "as many as", "upper"),
+    ("at least 5 years", "at least", "lower"),
+    ("more than 5,000 labs", "more than", "lower"),
+    ("upwards of 8,000 fans", "upwards of", "lower"),
+    ("nearly 10%", "nearly", "upper"),
+    ("almost 1.7 million disruptions", "almost", "upper"),
+    ("up to 40 percent faster", "up to", "upper"),
+    ("about $12,000", "about", ""),
+    ("~$6M", "~", ""),
+    ("an estimated 90,000 workers", "an estimated", ""),
+    ("roughly a three-fold improvement", "roughly", ""),
+    ("16 hours or so", "or so", ""),
+    ("5,000+ users", "+", "lower"),
+    ("5,000 people or more", "or more", "lower"),
+])
+def test_hedges_are_read_with_their_direction(text, hedge, bound):
+    n = numbers_in(text)[0]
+    assert (n.approx, n.hedge, n.bound, n.loose) == (True, hedge, bound, False)
+
+
+@pytest.mark.parametrize("text", [
+    "twice as much as $5",        # a multiple, not a bound
+    "5,000 people",
+])
+def test_no_hedge(text):
+    assert not numbers_in(text)[-1].hedge
+
+
+@pytest.mark.parametrize("text", [
+    "rolled out over 3 days",      # a duration
+    "the firm took over 2 rivals",  # a particle
+    "they talked about 5 firms",    # a topic
+    "the Mac Studio supports up to 512GB",  # a capacity
+    "it can achieve up to 1.2TB per second",
+    "set up to four agents",
+    "Silicon Data projected 20% growth",  # a verb of report
+])
+def test_words_that_may_be_no_hedge_are_loose(text):
+    n = numbers_in(text)[0]
+    assert n.approx and n.loose and not n.bound
+
+
+def test_a_hedge_covers_a_range_and_a_bracketed_conversion():
+    assert [n.hedge for n in numbers_in("About 19% to 37% of enrollees")] == ["about", "about"]
+    assert [n.hedge for n in numbers_in("roughly 25-40 people")] == ["roughly", "roughly"]
+    assert [n.hedge for n in numbers_in("contracts worth around €790m (£660m)")] == ["around", "around"]
+    # a hedge never crosses a sentence: "about" belongs to the 11 only
+    assert [n.hedge for n in numbers_in("fallen by about 11 percent. In the 60 percent")] == ["about", ""]
+
+
+@pytest.mark.parametrize("claim, source, ok", [
+    ("more than 5,000", "4,500", False),   # rounding never crosses a bound
+    ("over 50%", "45%", False),
+    ("at least 50%", "45%", False),
+    ("nearly 2,000", "2,040", False),
+    ("more than 5,000", "5,200", True),
+    ("up to 50%", "48%", True),
+    ("almost seventy percent", "68%", True),
+    ("roughly 5,000", "4,980", True),
+])
+def test_rounding_respects_a_bound(claim, source, ok):
+    assert licensed_by(claim, source) is ok
+
+
+def _drop(claim, source):
+    return numbers.hedge_dropped(figures_in(claim)[0], numbers_in(source))
+
+
+@pytest.mark.parametrize("claim, source", [
+    ("$5 million a year", "Navatek got around $5 million a year from this fund."),
+    ("represents 90,000 healthcare workers", "which represents about 90,000 healthcare workers"),
+    ("varies by 52%", "speedup varies by as much as 52%"),
+    ("is 40 percent faster", "Apple claims it's up to 40 percent faster."),
+    ("by 10%", "task completion rate by nearly 10%"),
+    ("19 to 37 percent", "About 19% to 37% of enrollees"),
+    ("worth £660m", "contracts worth around €790m (£660m)"),
+    ("about 40 percent faster", "Apple claims it's up to 40 percent faster."),  # a ceiling made typical
+    ("more than 10%", "by nearly 10%"),                                         # turned around
+    ("up to 8,000 fans", "the Roots drew upwards of 8,000 fans"),
+])
+def test_a_dropped_or_turned_hedge_is_blocking(claim, source):
+    why = _drop(claim, source)
+    assert why and why[1], why
+
+
+def test_a_dropped_floor_is_advisory():
+    why = _drop("pass rate 15%", "improving criteria pass rate more than 15%")
+    assert why and not why[1]
+
+
+@pytest.mark.parametrize("claim, source", [
+    ("$5 million", "around $5 million, and later a flat $5 million"),   # stated flat too
+    ("about $5 million", "around $5 million"),                           # kept
+    ("90,000 or so", "about 90,000"),
+    ("an estimated 90,000", "about 90,000"),
+    ("up to 40 percent", "up to 40 percent"),
+    ("nearly 1.7 million", "almost 1.7 million"),
+    ("or possibly 30 million", "or perhaps as many as 30 million"),
+    ("rolled out in 3 days", "rolled out over 3 days"),                  # loose source
+    ("supports 512GB", "supports up to 512GB"),
+    ("talked to 5 firms", "they talked about 5 firms"),
+    ("a modeled 243 role-hours", "an estimated 243 hours"),
+])
+def test_a_kept_or_licensed_hedge_is_not_flagged(claim, source):
+    assert _drop(claim, source) is None
