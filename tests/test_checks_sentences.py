@@ -714,8 +714,18 @@ def test_single_words_do_not_license_anonymous_sourcing():
     "Officials, who spoke on condition of anonymity, confirmed it.",
 ])
 def test_anonymous_sourcing_the_source_uses_passes(evidence):
+    """In the cited span or its neighbour: a fact sentence's sourcing is
+    licensed by its citation, not by the whole article (baseline 6)."""
     assert ("anonymous_sourcing_unsourced", True) not in _frame(
-        "Mistral released it, according to sources familiar with the plan.", _PLAIN + [evidence])
+        "Mistral released it, according to sources familiar with the plan.",
+        [_PLAIN[0], evidence] + _PLAIN[1:])
+    assert ("anonymous_sourcing_unsourced", True) in _frame(
+        "Mistral released it, according to sources familiar with the plan.",
+        _PLAIN + ["Unrelated.", "Still unrelated.", evidence])
+    # A sentence that cites nothing is still licensed by the whole article.
+    assert ("anonymous_sourcing_unsourced", True) not in _frame(
+        "That was rushed, according to sources familiar with the plan.",
+        _PLAIN + ["Unrelated.", "Still unrelated.", evidence], type_="context")
 
 
 def test_an_invented_statement_blocks():
@@ -1037,3 +1047,212 @@ def test_a_joined_compound_name_written_with_a_possessive_is_found(cited, claim)
 ])
 def test_a_product_ending_in_a_title_word_is_still_a_name(cited, claim, check):
     assert (check, True) in _one(cited, claim)
+
+
+# ------------------------------------------------- baseline 6 false vetoes
+# Each case is a true line baseline 6 (or 5) deleted on a deterministic
+# check, next to the wrong line the same check must still block.
+
+def _src(texts, facts, claim, fact_ids):
+    spans = {i: Span(i, t) for i, t in enumerate(texts)}
+    checked = {f.id: check_fact(f, spans) for f in facts}
+    return {(d.check, d.blocking) for d in check_sentence(s(claim, fact_ids), checked, spans)}
+
+
+_WEALTH = ["This article was published by BBC News.",
+           "UK growth flatlined in October.",
+           "''Inflation is still simmering,\" said Susannah Streeter, chief investment "
+           "strategist, Wealth Club.",
+           "\"But a hike still looks more likely than not,\" she said.",
+           "Shares in Barclays rose 2%."]
+
+
+def test_a_person_of_their_organisation_is_named_in_the_source():
+    """Baseline 6 deleted 'Susannah Streeter of Wealth Club said ...' as a
+    name nowhere in the source: a run of capitals joined the person to the
+    affiliation the source gives in an appositive."""
+    fact = Fact("f1", "Susannah Streeter said a hike still looks more likely than not.",
+                "claim", [3], speaker="Susannah Streeter")
+    d = _src(_WEALTH, [fact], "Susannah Streeter of Wealth Club said a hike still looks "
+             "more likely than not.", ["f1"])
+    assert not {c for c, b in d if b}, d
+    # Two names the source never puts together are still not a name it gives.
+    d = _src(_WEALTH, [fact], "Susannah Streeter of Barclays said a hike still looks "
+             "more likely than not.", ["f1"])
+    assert ("name_unsourced", True) in d, d
+
+
+def test_a_sentence_initial_participle_is_not_part_of_a_name():
+    texts = ["This article was published by CalMatters.",
+             "Assuming that Steinberg is approved on Dec. 28, he could be sworn in."]
+    fact = Fact("f1", "Steinberg could be sworn in if approved on Dec. 28.", "claim", [1])
+    d = _src(texts, [fact], "Assuming Steinberg is approved on Dec. 28, he could be "
+             "sworn in.", ["f1"])
+    assert not {c for c, b in d if b}, d
+    d = _src(texts, [fact], "Assuming Steinhoff is approved on Dec. 28, he could be "
+             "sworn in.", ["f1"])
+    assert {c for c, b in d if b} & {"name_unsourced", "near_miss_name"}, d
+
+
+_ESA = ["This article was published by The Guardian.",
+        "Ministers from member states of the European Space Agency (Esa) met in Rome.",
+        "Nasa paused its joint programmes.",
+        "Europe has never sent astronauts up independently.",
+        "\u201cEurope has made a historic decision,\u201d said Josef Aschbacher, the "
+        "director general of Esa.",
+        "He declared the agency now had the mandate from ministers.",
+        "He added: \u201cIf we stand still, we risk losing industrial opportunities.\u201d",
+        "Aschbacher told ministers a programme could bring wider benefits."]
+_ESA_FACT = Fact("f8", "Aschbacher said that if they stand still, they risk losing "
+                 "industrial opportunities.", "claim", [6], speaker="Josef Aschbacher",
+                 attribution="Josef Aschbacher")
+
+
+@pytest.mark.parametrize("claim", [
+    "Esa director general Josef Aschbacher warned that standing still risks losing "
+    "industrial opportunities.",
+    "Esa's director general warned that standing still risks losing industrial "
+    "opportunities.",
+    "Aschbacher warned that if Europe stands still, it risks losing industrial "
+    "opportunities.",
+])
+def test_an_affiliation_or_a_resolved_we_is_not_a_borrowed_name(claim):
+    """Baseline 5 and 6 deleted five true Aschbacher lines: 'Esa' is the
+    title the source gives him, and 'Europe' is the 'we' he speaks for."""
+    d = _src(_ESA, [_ESA_FACT], claim, ["f8"])
+    assert not {c for c, b in d if b}, d
+    assert ("name_from_elsewhere", False) in d, d
+
+
+@pytest.mark.parametrize("claim", [
+    "Nasa director general Josef Aschbacher warned that standing still risks losing "
+    "industrial opportunities.",
+    "Aschbacher warned that if Nasa falls behind, it risks losing industrial opportunities.",
+])
+def test_an_affiliation_or_antecedent_the_source_does_not_give_still_blocks(claim):
+    d = _src(_ESA, [_ESA_FACT], claim, ["f8"])
+    assert ("name_from_elsewhere", True) in d, d
+
+
+def test_the_publishers_own_we_is_not_resolved_to_another_name():
+    """The replay's entity swap: 'We built' in Dharma AI's own post, and
+    'GPU Management' named in the span before it."""
+    texts = ["This article was published by Dharma AI.",
+             "The previous post said no playbook has emerged for mature GPU Management.",
+             "This is ours.",
+             "We built a constraint-aware GPU allocator and benchmarked it."]
+    fact = Fact("f1", "Dharma AI built a constraint-aware GPU allocator.", "claim", [3],
+                attribution="Dharma AI")
+    d = _src(texts, [fact], "GPU Management built a constraint-aware GPU allocator.", ["f1"])
+    assert ("name_from_elsewhere", True) in d, d
+
+
+def test_a_name_its_neighbour_writes_as_the_defined_acronym_is_written_otherwise():
+    """Baseline 6: 'They argued' cited, 'the AFA wrote' one span before."""
+    texts = ["This article was published by The Verge.",
+             "Its union, the Association of Flight Attendants (AFA), filed an objection.",
+             "Other unions stayed quiet.", "Google declined to comment.",
+             "\u201cThe risk is not speculative,\u201d the AFA wrote.",
+             "They argued that a pseudonymized dataset can still disclose grievances."]
+    fact = Fact("f7", "The AFA argued that a pseudonymized dataset can still disclose "
+                "grievances.", "claim", [5], attribution="Association of Flight Attendants")
+    d = _src(texts, [fact], "The Association of Flight Attendants argued that a "
+             "pseudonymized dataset can still disclose grievances.", ["f7"])
+    assert not {c for c, b in d if b}, d
+
+
+_MISTRAL = ["This article was published by Mistral AI.",
+            "Agentic Search builds on your existing search index using five tools.",
+            "Higher accuracy.",
+            "Agentic Search delivers 3x correctness on financial filings.",
+            "Asana used Agentic Search to clear its backlog."]
+
+
+def test_the_publisher_may_be_the_subject_of_its_own_narration():
+    """Baseline 6 deleted Mistral's lede, 'Mistral AI has launched Agentic
+    Search', because only the byline names Mistral AI."""
+    fact = Fact("f3", "Agentic Search builds on an existing search index using five tools.",
+                "claim", [1], attribution="Mistral AI")
+    fact.checks["attribution"] = {"ok": True, "detail": "ok"}
+    d = _src(_MISTRAL, [fact], "Mistral AI has launched Agentic Search, which builds on an "
+             "existing search index using five tools.", ["f3"])
+    assert ("name_from_elsewhere", True) not in d, d
+    # A cited span that names another party (a customer story) is not the
+    # publisher's own narration: the publisher stays blocked as its subject.
+    other = Fact("f5", "Asana used Agentic Search to clear its backlog.", "claim", [4],
+                 attribution="Mistral AI")
+    d = _src(_MISTRAL, [other], "Mistral AI used Agentic Search to clear its backlog.", ["f5"])
+    assert ("name_from_elsewhere", True) in d, d
+
+
+def test_a_figure_beside_the_defined_acronym_binds_to_the_long_name():
+    """Baseline 6: 'span 32 attributes 790m to European Moon', because the
+    span's 'Moon' expanded to the next span's 'European Moon'."""
+    texts = ["This article was published by BBC News.",
+             "Ministers backed the European Space Agency (ESA) plan.",
+             "ESA had contracts worth around \u20ac790m with Nasa to send three ESA "
+             "astronauts to the orbiting Moon station.",
+             "But the European Moon missions are now on permanent hold."]
+    fact = Fact("f7", "ESA had contracts worth around \u20ac790m with Nasa.", "figure", [2])
+    d = _src(texts, [fact], "The European Space Agency had contracts worth around \u20ac790m "
+             "with Nasa.", ["f7"])
+    assert ("figure_binding", True) not in d, d
+
+
+def test_a_name_after_a_speech_verb_is_what_was_said_not_who_said_it():
+    """Baseline 6: 'The company says DSpark adds a speculative decoding path'
+    read as DSpark speaking, over Liquid AI's own words."""
+    texts = ["This article was published by Liquid AI.",
+             "Today, we release DSpark draft model checkpoints.",
+             "These add a speculative decoding path that trades memory for speed."]
+    fact = Fact("f2", "Liquid AI says the DSpark models add a speculative decoding path.",
+                "claim", [2], attribution="Liquid AI")
+    d = _src(texts, [fact], "The company says DSpark adds a speculative decoding path that "
+             "trades memory for speed.", ["f2"])
+    assert ("speaker_swap", True) not in d, d
+
+
+def test_a_bare_multiplier_licenses_its_x():
+    texts = ["This article was published by Liquid AI.",
+             "These add a speculative decoding path.",
+             "Faster inference: up to 3.18 throughput improvement on a GPU and up to 2.87x "
+             "on-device."]
+    fact = Fact("f3", "Up to 3.18 throughput improvement on a GPU.", "figure", [2])
+    assert ("figure_unsourced", True) not in _src(
+        texts, [fact], "Liquid AI reports up to 3.18x throughput on a GPU.", ["f3"])
+    assert ("figure_unsourced", True) in _src(
+        texts, [fact], "Liquid AI reports up to 3.18% more throughput on a GPU.", ["f3"])
+
+
+_META = ["This article was published by Ars Technica.",
+         "Experts have noted that Meta may already have plans to diminish that feature.",
+         "The company is supposedly testing a prototype of super sensing AI glasses, the "
+         "Financial Times reported last month.",
+         "According to sources familiar with Meta's thinking, executives are planning not "
+         "to activate the LED.",
+         "Meta sold 7 million glasses in 2025."]
+
+
+def _meta(claim, span):
+    fact = Fact("f1", _META[span], "claim", [span])
+    return _src(_META, [fact], claim, ["f1"])
+
+
+def test_anonymous_sourcing_is_licensed_by_the_citation_not_the_article():
+    """Baseline 6 shipped the FT's claim 'according to three people familiar
+    with the matter', licensed by the next span's sourcing about another
+    claim."""
+    assert ("anonymous_sourcing_unsourced", True) in _meta(
+        "The Financial Times reported last month that Meta is testing a prototype of super "
+        "sensing AI glasses, according to three people familiar with the matter.", 2)
+    assert ("anonymous_sourcing_unsourced", True) in _meta(
+        "Meta is testing a prototype of super sensing AI glasses, according to people "
+        "familiar with the matter.", 2)
+    # The cited span's own sourcing licenses it.
+    assert ("anonymous_sourcing_unsourced", True) not in _meta(
+        "Executives are planning not to activate the LED, according to people familiar "
+        "with Meta's thinking.", 3)
+    # A neighbouring span's sourcing still licenses a cited span that credits nobody.
+    assert ("anonymous_sourcing_unsourced", True) not in _meta(
+        "Meta sold 7 million glasses in 2025, according to people familiar with the "
+        "matter.", 4)

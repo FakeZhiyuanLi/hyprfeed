@@ -448,3 +448,17 @@ def test_previewed_against_released_conflicts(spans, claim):
 ])
 def test_previewed_without_a_contradiction_passes(spans, claim):
     assert status_conflict("", spans, claimed_text=claim) is None
+
+
+
+def test_a_hedge_on_another_subject_is_not_dropped():
+    """Baseline 6: the DEF CON hackers 'reportedly banned' smart glasses one
+    span after the source says outright that schools and courts 'have begun
+    to ban them'. The bullet about the schools hedged nothing."""
+    spans = ["And as the devices become more common, some public places, including "
+             "schools, courts, restaurants, and entertainment venues, have begun to ban them.",
+             "The hackers behind DEF CON 2026 reportedly banned smart glasses with no "
+             "exceptions."]
+    assert status.hedge_upgrade("Schools, courts, restaurants and entertainment venues have "
+                                "begun banning Meta AI glasses.", spans) is None
+    assert status.hedge_upgrade("The hackers behind DEF CON banned smart glasses.", spans)

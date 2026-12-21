@@ -607,6 +607,43 @@ def _hedged_modal(v: str, source: str) -> bool:
     return False
 
 
+_SENT_SPLIT_RE = re.compile(r"(?<=[.!?;])\s+")
+_HEDGE_NEAR_RE = re.compile(rf"\b(?:{_HEDGE_ADV}|{_HEDGE_MODALS}|would|may|reported\w*|"
+                            r"alleg\w*|said|says|according)\b", re.I)
+_SUBJECT_STOP = frozenset("""have has had been being begun began begin that this these those
+with from they their them will would also some more most than then into about after over
+which where while there here what when were does done""".split())
+
+
+def _root(word: str) -> str:
+    """banned / banning / bans -> ban: _stem, then a doubled final consonant."""
+    r = _stem(word)
+    return r[:-1] if len(r) > 3 and r[-1] == r[-2] and r[-1] not in "aeiou" else r
+
+
+def _said_plainly(v: str, subject: str, span_texts: Iterable[str]) -> bool:
+    """Do the spans also say VERB with no hedge, in a sentence that shares a
+    content word with the claim's words before its verb? Then the claim may
+    rest on that sentence, not the hedged one. Baseline 6 deleted "Schools,
+    courts, restaurants and entertainment venues have begun banning Meta AI
+    glasses", which the source says outright ("...schools, courts,
+    restaurants, and entertainment venues, have begun to ban them"), because
+    the NEXT span says the DEF CON hackers "reportedly banned" smart glasses."""
+    words = {w for w in re.findall(r"[a-z]{4,}", subject.lower()) if w not in _SUBJECT_STOP}
+    if not words:
+        return False
+    verb = re.compile(rf"\b{re.escape(_root(v))}\w*\b", re.I)
+    for text in span_texts:
+        for sent in _SENT_SPLIT_RE.split(_plain(text)):
+            if not words & set(re.findall(r"[a-z]{4,}", sent.lower())):
+                continue
+            for m in verb.finditer(sent):
+                before = " ".join(re.findall(r"\S+", sent[:m.start()])[-3:])
+                if not _HEDGE_NEAR_RE.search(before):
+                    return True
+    return False
+
+
 def hedge_upgrade(claimed_text: str, span_texts: Iterable[str]) -> str | None:
     """Why the claim asserts what its source only hedges, or None.
 
@@ -617,6 +654,7 @@ def hedge_upgrade(claimed_text: str, span_texts: Iterable[str]) -> str | None:
        attribution at all;
     4. "already" where the source only plans to VERB.
     """
+    span_texts = list(span_texts)
     t = _plain(claimed_text)
     src = _plain(" ".join(span_texts))
     if not t.strip() or not src.strip():
@@ -638,7 +676,8 @@ def hedge_upgrade(claimed_text: str, span_texts: Iterable[str]) -> str | None:
             v = m.group(2)
             if v.lower() in _NOT_A_VERB:
                 continue
-            if re.search(rf"\b{_verb_re(v)}\b", t, re.I):
+            c = re.search(rf"\b{_verb_re(v)}\b", t, re.I)
+            if c and not _said_plainly(v, t[:c.start()], span_texts):
                 return (f"the source says {m.group(0)!r}; the sentence drops "
                         f"{m.group(1).lower()!r} and states it as fact")
     if re.search(r"\balready\b", t, re.I) and not re.search(r"\balready\b", src, re.I):

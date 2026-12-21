@@ -573,7 +573,8 @@ def _span_list(spans) -> list[Span]:
     return list(spans)
 
 
-def figure_binding(figure_value, claimed_name: str, spans) -> str | None:
+def figure_binding(figure_value, claimed_name: str, spans,
+                   pairs: Iterable[tuple[str, str]] = ()) -> str | None:
     """Does the source attach this figure to `claimed_name`?
 
     `spans` are the spans to judge against (a list or {id: Span}). Takes the
@@ -581,6 +582,11 @@ def figure_binding(figure_value, claimed_name: str, spans) -> str | None:
     THERE include a near miss of the claimed name and not the name itself.
     None when no span carries the figure, when the claimed name (or a
     shortening of it) is used there, or when nothing there is near it.
+    `pairs` are the acronyms the source defines (acronym_pairs): a span that
+    writes the claimed name as its acronym uses the name. Without them,
+    "the European Space Agency had contracts worth around €790m" was bound
+    to "European Moon", because the span's "ESA" was not the name and its
+    "Moon" expanded to a name in the next span.
     """
     figure = parse(figure_value) if not hasattr(figure_value, "value") else figure_value
     if figure is None or not (claimed_name or "").strip():
@@ -593,6 +599,9 @@ def figure_binding(figure_value, claimed_name: str, spans) -> str | None:
     carrying = [s for s in span_list
                 if any(licensed_by(figure, n) or licensed_by(n, figure)
                        for n in numbers_in(s.text) if n.kind in SOURCE_FIGURE_KINDS)]
+    pairs = list(pairs)
+    if pairs and any(written_as_acronym(claimed_name, s.text, pairs) for s in carrying):
+        return None
     there: list[tuple[str, int]] = []
     for s in carrying:
         there.extend((expand(n, known), s.id) for n in names_in(s.text))

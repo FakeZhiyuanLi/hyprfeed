@@ -137,6 +137,12 @@ _SPACED_UNIT_RE = re.compile(
     r"milliseconds?|ms|seconds?|secs|minutes?|mins|hours?|hrs|days?|weeks?|"
     r"months?|years?|tokens?|parameters?|params)(?![A-Za-z0-9])", re.I)
 _PERCENT_RE = re.compile(r"\s?%")
+# A bare number before a SINGULAR "improvement" or "speedup" is a multiplier
+# that lost its "x": Liquid AI's "up to 3.18 throughput improvement" (its
+# title says 3.2x). A count would be plural ("3 improvements"). Baseline 6
+# deleted "up to 3.18x throughput" as a figure the source never gives.
+_MULTIPLIER_NOUN_RE = re.compile(
+    r"\s+(?:[a-z][a-z-]*\s+)?(?:improvement|speedup|speed-up)\b(?!s)")
 _TIMES_RE = re.compile(r"\s+times\s+(?:as|more|less|faster|slower|larger|"
                        r"bigger|smaller|higher|lower|cheaper|better|greater|"
                        r"the)\b", re.I)
@@ -350,7 +356,7 @@ def _digit_numbers(text: str) -> list[_Raw]:
             word_unit, new_pos = _unit_after(text, pos)
             if word_unit and (not unit or unit == word_unit):
                 unit, pos = word_unit, new_pos
-            elif _TIMES_RE.match(text, pos):
+            elif _TIMES_RE.match(text, pos) or (not unit and _MULTIPLIER_NOUN_RE.match(text, pos)):
                 unit = "x"
         precision = _precision_of_digits(num) * mult
         plain = not cur and mult == 1.0 and not unit
@@ -523,7 +529,7 @@ def _word_numbers(text: str, taken: list[tuple[int, int]]) -> list[_Raw]:
             word_unit, new_pos = _unit_after(text, pos)
             if word_unit:
                 unit, pos = word_unit, new_pos
-            elif _TIMES_RE.match(text, pos):
+            elif _TIMES_RE.match(text, pos) or (not unit and _MULTIPLIER_NOUN_RE.match(text, pos)):
                 unit = "x"
         if unit and kind == "count":
             kind = "figure"
@@ -720,6 +726,8 @@ if __name__ == "__main__":
     assert licensed_by("almost seventy percent", "68%")
     assert not licensed_by("4,980", "5,000")
     assert licensed_by("three times faster", "3.18x")
+    assert vals("up to 3.18 throughput improvement") == [(3.18, "x")]
+    assert vals("3 improvements shipped") == [(3, "")]
     assert not same_figure("$5B", "5 billion parameters")
     assert not same_figure("50%", "$50")
     print("numbers OK")
