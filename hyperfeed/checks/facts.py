@@ -405,31 +405,117 @@ def voice_problems(fact: Fact, spans: dict[int, Span], *, first_party: bool = Fa
             f"voice when it says the claim itself"]
 
 
+# The party is still the one speaking later in the same sentence ("James
+# Maynard, who has won the Fields Medal, the highest prize in mathematics,
+# who said"). Verbs of speech and belief only: "Apple announced two new
+# chips: ..., the M5 Ultra, now the most powerful" is Ars Technica's claim.
+_SAID_LATER_RE = re.compile(
+    r"[^.;!?]{0,160}?\b(?:said|says|told|tells|claims|claimed|believes|believed|thinks"
+    r"|thought|argues|argued|wrote|writes|estimates|estimated|predicts|predicted|expects"
+    r"|expected|hopes|hoped|warns|warned|insists|insisted|reckons|contends)\b", re.I)
+
+
+def credit_dropped(old: Fact, new: Fact, spans: dict[int, Span]) -> str | None:
+    """A redraft that turns a quoted or speech fact into one credited to no
+    one, when the source does not support dropping the credit. The voice
+    check misfires on about a quarter of the correct credits it rejects (a
+    speaker behind a nested appositive, a bulleted announcement), and a
+    redraft told it was wrong may simply drop the credit: trial 2 replaced
+    "Hart believes" credited to Robert Hart with the same words in voice
+    none. Refused when the corrected text still has someone speaking, or when
+    a span it cites names the old party ahead of a crediting verb in the same
+    sentence."""
+    if old.voice not in ("speech", "quoted") or (new.voice != "none" and new.attribution):
+        return None
+    party = (old.attribution or old.speaker or "").strip()
+    text = _unquoted(new.text or "")
+    for n in names_mod.names_in(text) + ([party] if party else []):
+        if _named_speaker(n, text):
+            return f"the corrected text still has {n!r} saying it, credited to no one"
+    if not party:
+        return None
+    pairs = names_mod.acronym_pairs(s.text for s in spans.values())
+    for i in new.span_ids:
+        span = spans.get(i)
+        if span is None or i == 0:
+            continue
+        folded = names_mod.fold(span.text)
+        for start, end in _party_mentions(party, folded, pairs):
+            if _SAID_LATER_RE.match(folded[end:]):
+                return f"span {i} still shows {party!r} saying it"
+    return None
+
+
 # A fact must stand on its own: the writer sees it without its neighbours.
 # "One of the papers says it builds on two researchers' progress, and that
 # claim was later changed" (ai-math f8) shipped in all three samples reading
 # as the paper's acknowledgement retracted, when the article says OpenAI's
 # own claim was. Each pattern names something only an outside sentence can
 # identify.
+_CLAIM_REFERENT_RE = re.compile(
+    r"\b(?:that|this|these|those)\s+(?:(?P<claim>claim|claims|statement|statements"
+    r"|assertion|assertions|remark|remarks|comment|comments|argument|arguments"
+    r"|accusation|allegation)|(?P<figure>figure|figures|estimate|estimates|number"
+    r"|numbers))\b", re.I)
+# What, earlier in the same fact, a "that claim" or "that figure" can point
+# at: someone saying something, or a number. "OpenAI said Astra solved ten
+# problems and later revised that claim to eight" stands on its own. The
+# cost, accepted because a veto must be right every time: ai-math's "One of
+# the papers says it builds on two researchers' progress, and that claim was
+# later changed" also reads as self-contained, though the article's changed
+# claim was OpenAI's. Its wrongness is the claim's, not a dangling reference.
+_CLAIM_SOURCE_RE = re.compile(
+    rf"\b(?:{_CREDIT_VERBS}|announc\w+|accus\w+|alleg\w+|found|finds|show\w*|promis\w+)\b",
+    re.I)
+
+
+def _referent_inside(m: re.Match, text: str) -> bool:
+    before = text[:m.start()]
+    if m.group("figure"):
+        return bool(re.search(r"\d", before) or numbers.numbers_in(before))
+    return bool(_CLAIM_SOURCE_RE.search(before))
+
+
 _REFERENCE_RES = (
-    ("a claim referred back to", re.compile(
-        r"\b(?:that|this|these|those)\s+(?:claim|claims|statement|statements"
-        r"|assertion|assertions|remark|remarks|comment|comments|argument|arguments"
-        r"|figure|figures|estimate|estimates|number|numbers|accusation|allegation)\b", re.I)),
+    ("a claim referred back to", _CLAIM_REFERENT_RE),
+    # Not an episode, a podcast or an interview: those are often the news
+    # itself ("The episode was released on Netflix on Friday").
     ("the article itself as an event", re.compile(
-        r"\b(?:the|this)\s+(?:piece|article|post|story|blog\s+post|interview|episode"
-        r"|podcast)\s+(?:was|is|went|had\s+been|has\s+been)\s+(?:first\s+)?(?:published"
-        r"|posted|updated|live|out|released|aired)\b", re.I)),
+        r"\b(?:the|this)\s+(?:piece|article|post|story|blog\s+post)\s+(?:was|is|went"
+        r"|had\s+been|has\s+been)\s+(?:first\s+)?(?:published|posted|updated|live|out)\b",
+        re.I)),
     ("a pronoun subject", re.compile(
         r"^\W*(?:(?:He|She|They)\s+(?:is|was|are|were|has|have|had|said|says|know|knows"
         r"|did|does|do|will|would|can|could|may|might)|It\s+(?:said|says|added|told)"
         r"|(?:That|This)\s+(?:is|was)\s+(?:a|an|the|not|why|what|how|because))\b")),
 )
 # Lowercase anywhere; capitalised only where a sentence starts, because a
-# capitalised "My" mid-sentence is a title ("That's My Jam"). "I" only
-# before a lowercase word, so a roman numeral or initial is not a speaker.
-_FIRST_PERSON_RE = re.compile(r"(?:^\W*(?:We|Our|My)\b|\b(?:we|our|us|me|my|ours)\b"
-                              r"|\bI\s+(?=[a-z]))(?!['’-])")
+# capitalised "My" mid-sentence is a title ("That's My Jam").
+_FIRST_PERSON_RE = re.compile(r"(?:^\W*(?:We|Our|My)\b|\b(?:we|our|us|me|my|ours)\b)(?!['’-])")
+# "I" is a speaker only before a verb, and never after a capitalised word:
+# a roman numeral or an initial is not one ("Schedule I to", "Phase I
+# trial", "World War I and", "Charles I was", "Title I schools", and in
+# lowercase "type I diabetes", "part I of").
+_I_RE = re.compile(r"(?<![\w’'-])I\s+([a-z][\w’'-]*)")
+_I_VERBS = frozenset("""am was have had do did don't didn't can can't cannot could will
+would should shall may might must think thought believe believed know knew feel felt
+want say said see saw mean meant hope wrote write told tell asked ask went go got get
+found find started love like need guess suspect worry also really never just still
+actually always often only even probably personally spent made make took take came
+come became use tried try wish expect agree disagree remember call understand
+understood decided learned learnt heard hear looked look spoke speak argue argued
+""".split())
+
+
+def _first_person_i(text: str) -> str | None:
+    for m in _I_RE.finditer(text):
+        prev = re.findall(r"[\w’'.-]+", text[:m.start()])
+        if prev and prev[-1][:1].isupper():
+            continue
+        word = m.group(1).lower()
+        if word in _I_VERBS or (word.endswith("ed") and len(word) > 4):
+            return m.group(0).strip()
+    return None
 _SINGLE_QUOTED_RE = re.compile(r"(?<![\w’'])[‘'][^‘’'\n]*(?:[’'](?=[\w])[^‘’'\n]*)*[’'](?![\w])")
 
 
@@ -438,11 +524,17 @@ def reference_problems(fact: Fact) -> list[str]:
     text = _SINGLE_QUOTED_RE.sub(" ", _unquoted(fact.text or ""))
     if fact.quote:
         text = text.replace(fact.quote, " ")
-    out = [f"{what} ({m.group(0).strip()!r}) whose referent is outside the fact"
-           for what, pattern in _REFERENCE_RES for m in [pattern.search(text)] if m]
-    m = None if (fact.quote or fact.kind == "quote") else _FIRST_PERSON_RE.search(text)
-    if m:
-        out.append(f"first person ({m.group(0)!r}) outside a quotation: name who it is")
+    out = []
+    for what, pattern in _REFERENCE_RES:
+        m = next((m for m in pattern.finditer(text)
+                  if pattern is not _CLAIM_REFERENT_RE or not _referent_inside(m, text)), None)
+        if m:
+            out.append(f"{what} ({m.group(0).strip()!r}) whose referent is outside the fact")
+    if not (fact.quote or fact.kind == "quote"):
+        m = _FIRST_PERSON_RE.search(text)
+        first = m.group(0) if m else _first_person_i(text)
+        if first:
+            out.append(f"first person ({first!r}) outside a quotation: name who it is")
     return out
 
 

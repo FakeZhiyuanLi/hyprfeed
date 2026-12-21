@@ -255,6 +255,11 @@ def _check_fact(fact: Fact, spans: dict[int, Span], first_party: bool = False) -
     return fact_checks.check_fact(fact, spans, first_party=first_party)
 
 
+def _credit_dropped(old: Fact, new: Fact, spans: dict[int, Span]) -> str | None:
+    from hyperfeed.checks import facts as fact_checks   # at call time, as _check_fact
+    return fact_checks.credit_dropped(old, new, spans)
+
+
 # Defects a redraft of the one fact can fix, and that send it back once.
 REDRAFT_CHECKS = ("voice", "references")
 
@@ -368,8 +373,10 @@ def _redraft(facts: list[Fact], reply: dict, messages: list[dict], shown: list[S
     sent back for. A correction keeps its fact's id. What the extractor
     cannot correct stays as it was, with its checks: a blocking defect
     withholds it from the writer, an advisory one is the record. Bad output
-    on the redraft keeps the originals; a transport fault propagates, as on
-    the first call."""
+    on the redraft keeps the originals, and so does a transport or provider
+    fault: the first reply is already in hand and the redraft is optional.
+    A correction that drops a credit the source still shows is refused
+    (checks.facts.credit_dropped)."""
     numbered = {n + 1: f for n, f in enumerate(facts) if _redraft_reasons(f)}
     if not numbered:
         return facts
@@ -387,6 +394,13 @@ def _redraft(facts: list[Fact], reply: dict, messages: list[dict], shown: list[S
                      name="extract_redraft")
     except BAD_OUTPUT:
         return facts
+    except gateway.ConfigError:
+        raise
+    except gateway.GatewayError as exc:
+        for f in numbered.values():
+            f.checks["redraft"] = {"ok": False, "detail": f"redraft not run "
+                                   f"({getattr(exc, 'kind', 'error')}: {type(exc).__name__})"}
+        return facts
     out = list(facts)
     for item in fixed["facts"]:
         n = item.get("replaces")
@@ -399,7 +413,7 @@ def _redraft(facts: list[Fact], reply: dict, messages: list[dict], shown: list[S
         sent_for = [name for name in REDRAFT_CHECKS
                     if name in old.checks and not old.checks[name]["ok"]]
         cleared = all(new.checks.get(name, {"ok": True})["ok"] for name in sent_for)
-        if cleared and (new.ok or not old.ok):
+        if cleared and (new.ok or not old.ok) and not _credit_dropped(old, new, spans):
             new.checks["redraft"] = {"ok": True, "detail": "replaced after: "
                                      + "; ".join(_redraft_reasons(old))}
             out[n - 1] = new

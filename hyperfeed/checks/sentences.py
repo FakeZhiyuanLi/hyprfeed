@@ -653,8 +653,14 @@ def _publisher_voice(plain: str, cited_facts: list[Fact], spans: dict[int, Span]
     cited_texts = [spans[i].text for i in sorted(cited) if i in spans]
     if any(_PRONOUN_SPEECH_RE.search(t) for t in cited_texts):
         return []
-    # A cited fact may itself report who believes what ("OpenAI says Asana believes").
-    speaking = [n for t in cited_texts + [f.text for f in cited_facts] for n in _speech_bound(t)]
+    speaking = [n for t in cited_texts for n in _speech_bound(t)]
+    # fix6/extract-write: a publisher-voice fact may say who believes what
+    # inside the publisher's claim ("projects Asana believes are practical").
+    # That name may speak only beside the publisher's own credit ("OpenAI says
+    # ... Asana believes"); "Asana says" alone is the swap this check exists for.
+    if any(names_mod.speaker_named(f.attribution, p)
+           for p in _speech_bound(plain) for f in cited_facts):
+        speaking += [n for f in cited_facts for n in _speech_bound(f.text)]
     cited_text = " ".join(cited_texts)
     out = []
     for p in _speech_bound(plain):

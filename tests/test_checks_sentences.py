@@ -1061,3 +1061,12 @@ def test_a_publisher_credited_fact_may_say_who_believes_it():
     bad = Sentence(1, "Stampli says the experience changed which projects are practical.",
                    "fact", ["f2"])
     assert [d for d in check_sentence(bad, {"f2": g}, spans) if d.check == "speaker_swap"]
+    # The fact's believer may speak only beside the publisher's credit: "Asana
+    # says" alone over OpenAI's narration is the audit's top wrong credit,
+    # and trial 4 shipped it as a bullet when this hunk allowed it.
+    for text in ("Asana says the experience changed which projects are practical.",
+                 "Asana believes the experience changed which projects are practical.",
+                 "Asana says the experience changed which projects it believes are practical."):
+        swap = Sentence(2, text, "fact", ["f1"])
+        assert [d for d in check_sentence(swap, {"f1": f}, spans)
+                if d.check == "speaker_swap" and d.blocking], text

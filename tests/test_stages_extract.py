@@ -360,3 +360,36 @@ def test_the_prompt_defines_the_voices_and_the_stakes():
     assert "even one named in the same sentence" in system
     assert "stands on its own" in system
     assert "why it is news now" in system
+
+
+
+def test_a_transport_fault_on_the_redraft_keeps_the_first_reply(real_checks):
+    wrong = fact_item("Apple says the M5 Ultra is now the most powerful chip in the lineup "
+                      "for most things.", [1], kind="claim", names=["Apple", "M5 Ultra"],
+                      status="n/a", voice="speech", attribution="Apple")
+    ok = fact_item("Apple claims the M6 is up to 40 percent faster than the M4.", [2],
+                   kind="claim", names=["Apple", "M6", "M4"], status="n/a",
+                   voice="speech", attribution="Apple",
+                   figures=[{"value": "40 percent", "unit": "%", "name": "M6"}])
+    stub = Stub({"facts": [wrong, ok]}, gateway.TransportFault("connection reset by peer"))
+    got = ex.extract(ars(), call=stub)
+    assert [f.id for f in got] == ["f1", "f2"] and got[1].ok
+    assert "redraft not run (transport" in got[0].checks["redraft"]["detail"]
+
+
+def test_a_correction_that_drops_a_credit_the_source_shows_is_not_used(real_checks):
+    spans = [Span(1, "The piece quotes James Maynard, who has won the Fields Medal, the highest "
+                     "prize in mathematics, who said he has been soul-searching.")]
+    src = Source("https://example.test/math", "AI and maths", "Quanta", "2026-12-01",
+                 spans[0].text, spans)
+    right = fact_item("James Maynard said he has been soul-searching.", [1], kind="claim",
+                      names=["James Maynard"], status="n/a", voice="speech",
+                      attribution="James Maynard")
+    gone = dict(right, text="Fields Medal winner James Maynard has been soul-searching.",
+                voice="none", attribution="", replaces=1)
+    stub = Stub({"facts": [right]}, {"facts": [gone]})
+    got = ex.extract(src, call=stub)
+    # The voice check misfires on the nested appositive and sends it back.
+    assert [c["name"] for c in stub.calls] == ["extract_facts", "extract_redraft"]
+    assert (got[0].voice, got[0].attribution) == ("speech", "James Maynard")
+    assert got[0].checks["redraft"]["detail"] == "kept after a failed redraft"

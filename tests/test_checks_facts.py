@@ -305,7 +305,8 @@ def test_a_fact_stored_before_voice_existed_is_not_voice_checked():
 # ------------------------------------------------------------- references
 
 @pytest.mark.parametrize("text", [
-    "One paper says it builds on two researchers, and that claim was later changed.",
+    "That claim was later changed, quite quietly.",
+    "Researchers praised the work, and those figures were later revised.",
     "After the piece was published, Higgsfield said the creators were paid.",
     "At the time the post went live, Grok continued to leak the data.",
     "They know, but they won't say.",
@@ -322,6 +323,20 @@ def test_a_fact_that_leans_on_something_outside_it_is_withheld(text):
     ("Ada Moss said: we are shipping it now.", {"quote": "we are shipping it now",
                                                "kind": "quote"}),
     ("Universal produced series including That's My Jam.", {}),
+    # A roman numeral or an initial is not a speaker.
+    ("The DEA proposed moving marijuana from Schedule I to Schedule III.", {}),
+    ("In a Phase I trial involving 60 patients, the drug cut relapse rates by 40%.", {}),
+    ("Type I interferons rise sharply after infection, the researchers found.", {}),
+    ("The memorial honours soldiers who fought in World War I and World War II.", {}),
+    ("Charles I was executed in 1649 outside the Banqueting House.", {}),
+    ("Title I schools will receive an extra $2 billion next year under the plan.", {}),
+    ("Patients with type I diabetes were excluded from part I of the study.", {}),
+    # The referent is inside the fact.
+    ("UK inflation held at 3.8% in September, and that figure is nearly double the "
+     "2% target.", {}),
+    ("OpenAI said Astra solved ten open problems and later revised that claim to eight.", {}),
+    # An episode or an interview is often the news itself.
+    ("The episode was released on Netflix on Friday, two years after the last.", {}),
 ])
 def test_a_fact_that_stands_alone_passes_references(text, kw):
     assert fact(text, [8], **kw).checks["references"]["ok"]
@@ -331,3 +346,40 @@ def test_references_is_blocking_but_not_required_of_stored_facts():
     from hyperfeed.checks.facts import BLOCKING_FACT_CHECKS, LATER_BLOCKING_FACT_CHECKS
     assert "references" in LATER_BLOCKING_FACT_CHECKS
     assert "references" not in BLOCKING_FACT_CHECKS
+
+
+@pytest.mark.parametrize("text", [
+    "I think the market will turn next year.",
+    "The founder said that in 2019 I was wrong about the chips.",
+    "Looking back, I wanted the arm to be cheaper.",
+])
+def test_a_first_person_i_before_a_verb_is_still_withheld(text):
+    assert "references" in failed(fact(text, [8]))
+
+
+# ------------------------------------------------------- credit_dropped
+
+def test_a_redraft_may_not_drop_a_credit_the_source_still_shows():
+    from hyperfeed.checks.facts import credit_dropped
+    spans = {0: Span(0, "This article was published by Quanta."),
+             1: Span(1, "The piece quotes James Maynard, who has won the Fields Medal, the highest "
+                        "prize in mathematics, who said he has been soul-searching.")}
+    old = Fact("f1", "James Maynard said he has been soul-searching.", "claim", [1],
+               voice="speech", attribution="James Maynard")
+    gone = Fact("f1", "Fields Medal winner James Maynard has been soul-searching.", "claim", [1],
+                voice="none")
+    assert credit_dropped(old, gone, spans)
+    still = Fact("f1", "Robert Hart believes the field will change.", "claim", [1], voice="none")
+    assert credit_dropped(Fact("f1", "x", "claim", [1], voice="speech",
+                               attribution="Robert Hart"), still, spans)
+    # Ars Technica's own appositive, credited to Apple: dropping it is the fix.
+    ars = {1: Span(1, "Today, Apple announced two new chips: the M6, and the M5 Ultra, now the "
+                      "most powerful chip in the lineup.")}
+    was = Fact("f2", "Apple says the M5 Ultra is the most powerful chip.", "claim", [1],
+               voice="speech", attribution="Apple")
+    now = Fact("f2", "The M5 Ultra is the most powerful chip in the lineup.", "claim", [1],
+               voice="none")
+    assert credit_dropped(was, now, ars) is None
+    moved = Fact("f2", "The M5 Ultra is the most powerful chip.", "claim", [1],
+                 voice="publisher", attribution="Ars Technica")
+    assert credit_dropped(was, moved, ars) is None

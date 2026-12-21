@@ -377,5 +377,58 @@ def test_a_credit_to_the_wrong_party_does_not_satisfy_credit_carry():
                                     "practical.", ["f9"])], facts)
     assert not wr.credit_problems("", [("OpenAI says the experience changed which projects "
                                         "Asana believes are practical.", ["f9"])], facts)
-    assert not wr.credit_problems("", [("The company says the experience changed things.",
-                                        ["f9"])], facts)
+    # Read alone, "the company" names no one; nor does an outlet's credit.
+    assert wr.credit_problems("", [("The company says the experience changed things.",
+                                    ["f9"])], facts)
+    assert wr.credit_problems("", [("The Verge says the experience changed which projects "
+                                    "are practical.", ["f9"])], facts)
+
+
+
+def test_a_referring_credit_in_speech_counts_only_after_the_party_is_named():
+    facts = {"f2": Fact("f2", "Asana finished five years of work in two weeks.", "claim", [2],
+                        voice="publisher", attribution="OpenAI")}
+    after = [("OpenAI published a customer story.", "fact", []),
+             ("The company says Asana finished five years of work in two weeks.", "fact", ["f2"])]
+    assert wr.spoken_credit_problems(after, facts) == {}
+    alone = [("Kiro now offers the models.", "fact", []),
+             ("The company says Asana finished five years of work in two weeks.", "fact", ["f2"])]
+    assert 1 in wr.spoken_credit_problems(alone, facts)
+    verge = [("The Verge says Asana finished five years of work in two weeks.", "fact", ["f2"])]
+    assert 0 in wr.spoken_credit_problems(verge, facts)
+
+
+def test_a_transport_fault_on_a_repair_keeps_the_draft():
+    long_ = ("Harbor Robotics will ship the Tern 3 arm in March " + "and more " * 12).strip()
+    stub = Stub(reply(headline=long_), gateway.TransportFault("connection reset by peer"))
+    v = wr.write_variant("s1", "full", FACTS, title="Harbor ships Tern 3", call=stub)
+    assert not v.dropped and v.headline == long_
+    assert "page repair not run (transport" in v.detail
+    facts = [Fact("f2", "GPT-5.6 Terra completed tasks at roughly 82% lower cost.", "figure", [2],
+                  voice="publisher", attribution="OpenAI")]
+    draft = reply(headline="OpenAI says Terra is cheaper", bullets=[], sentences=[
+        {"text": "GPT-5.6 Terra completed tasks at roughly 82% lower cost.", "type": "fact",
+         "fact_ids": ["f2"]}])
+    stub = Stub(draft, gateway.TransportFault("connection reset by peer"))
+    v = wr.write_variant("s1", "full", facts, title="GPT-5.6 in Kiro", call=stub)
+    assert not v.dropped and "credit repair not run (transport" in v.detail
+    with pytest.raises(gateway.ConfigError):
+        wr.write_variant("s1", "full", facts, title="GPT-5.6 in Kiro",
+                         call=Stub(draft, gateway.ConfigError("no model")))
+
+
+def test_a_page_repair_that_deletes_a_bullet_is_not_used():
+    facts = [Fact("f1", "Kiro now offers the GPT-5.6 models.", "event", [1], status="available"),
+             Fact("f2", "GPT-5.6 Terra completed tasks at roughly 82% lower cost.", "figure", [2],
+                  voice="publisher", attribution="OpenAI")]
+    draft = reply(headline="Kiro now offers the GPT-5.6 models",
+                  bullets=[{"text": "GPT-5.6 Terra cut costs by roughly 82%.", "fact_ids": ["f2"]},
+                           {"text": "Kiro now offers the GPT-5.6 models.", "fact_ids": ["f1"]}],
+                  sentences=[{"text": "Kiro now offers the GPT-5.6 models.", "type": "fact",
+                              "fact_ids": ["f1"]},
+                             {"text": "OpenAI says GPT-5.6 Terra completed tasks at roughly 82% "
+                                      "lower cost.", "type": "fact", "fact_ids": ["f2"]}])
+    stub = Stub(draft, {"headline": "Kiro now offers the GPT-5.6 models", "bullets": []})
+    v = wr.write_variant("s1", "full", facts, title="GPT-5.6 in Kiro", call=stub)
+    assert [b.text for b in v.bullets] == ["GPT-5.6 Terra cut costs by roughly 82%.",
+                                           "Kiro now offers the GPT-5.6 models."]

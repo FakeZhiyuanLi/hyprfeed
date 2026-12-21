@@ -38,7 +38,9 @@ sentence before earns ONE in-place rewrite of that sentence alone.
 
 Bad output (schema violation, invalid JSON, truncation) earns ONE redraft that
 names the fault; then the variant is dropped as "undraftable". Transport
-faults are not bad writing and propagate to the caller unchanged.
+faults are not bad writing and propagate to the caller unchanged, except in
+the two optional repairs (page, credits): a draft is already in hand there,
+so a fault keeps it and is recorded in the variant's detail.
 """
 
 from __future__ import annotations
@@ -62,6 +64,19 @@ MAX_RECAP_FACTS = 1
 
 BAD_OUTPUT = (gateway.SchemaViolation, gateway.BadJSON, gateway.Truncated,
               gateway.SchemaNotEnforced)
+
+
+def _optional(call: Callable, *args, **kw) -> tuple[dict | None, str]:
+    """An optional repair call. Bad output or a gateway fault (transport,
+    refusal, budget) returns (None, why) and the caller keeps what it had: a
+    usable first draft must never be lost to a repair that could not run. A
+    configuration error still propagates: every later call would fail too."""
+    try:
+        return call(*args, **kw), ""
+    except gateway.ConfigError:
+        raise
+    except gateway.GatewayError as exc:
+        return None, f"{getattr(exc, 'kind', 'error')}: {type(exc).__name__}"
 
 RULES = """\
 Rules for the spoken sentences:
@@ -314,7 +329,10 @@ def _credits_another(text: str, facts: list[Fact]) -> bool:
         return False
     for m in _NAMED_CREDIT_RE.finditer(text or ""):
         name = (m.group(1) or m.group(2) or "").strip()
-        if not name or name.split()[0].lower() in ("the", "a", "an", "it", "he", "she", "they"):
+        toks = name.split()
+        if toks and toks[0].lower() in ("the", "a", "an") and len(toks) > 1:
+            toks = toks[1:]     # "The Verge" is a name; "The" alone is not
+        if not toks or toks[0].lower() in ("the", "a", "an", "it", "he", "she", "they"):
             continue
         if not any(names_party(name + " says", p) or names_party(p + " says", name)
                    for p in parties):
@@ -322,13 +340,25 @@ def _credits_another(text: str, facts: list[Fact]) -> bool:
     return False
 
 
-def _uncredited(text: str, facts: list[Fact]) -> list[Fact]:
+# A credit whose subject only refers back ("The company says", "It claims"):
+# it credits someone only when the line before named them. A headline or
+# bullet is read alone, so there it credits no one.
+_REFERRING_CREDIT_RE = re.compile(
+    r"\b(?:the\s+(?:company|firm|startup|lab|team|researchers|authors|paper|post|maker"
+    r"|publisher)|it|they|he|she)\s+(?:also\s+)?" + _CREDITS_RE.pattern[2:], re.I)
+
+
+def _uncredited(text: str, facts: list[Fact], prev: str = "") -> list[Fact]:
     """The credited facts `text` states without naming any of their parties:
     every cited fact credited and none named, or a figure only credited facts
-    carry, said without naming one of them."""
+    carry, said without naming one of them. `prev` is the line before, if any:
+    a credit by a word referring back counts only when it names a party."""
     if not facts:
         return []
-    if _CREDITS_RE.search(text or "") and not _credits_another(text, facts):
+    referring = bool(_REFERRING_CREDIT_RE.search(text or ""))
+    if _CREDITS_RE.search(text or "") and not _credits_another(text, facts) and (
+            not referring or any(names_party(text, _party(f)) or names_party(prev, _party(f))
+                                 for f in facts if credited(f))):
         return []       # the line credits someone itself, if only by a title
     out: list[Fact] = []
     if all(credited(f) for f in facts) and not any(names_party(text, _party(f)) for f in facts):
@@ -400,7 +430,7 @@ def spoken_credit_problems(sentences: list[tuple[str, str, list[str]]],
     for i, (text, kind, ids) in enumerate(sentences):
         cited = [facts[x] for x in ids if x in facts]
         if kind == "fact" and cited:
-            for f in _uncredited(text, cited):
+            for f in _uncredited(text, cited, prev):
                 party = _party(f)
                 if not _credits_party(prev, party):
                     out[i] = (f"sentence {i} states {f.id} as fact; it is "
@@ -459,12 +489,16 @@ def _repair_page(reply: dict, problems: list[str], offered: list[Fact], ids: lis
                 {"role": "user", "content": user_prompt(title, kind, offered, recap)
                  + "\n\n" + PAGE_REPAIR + "\nCurrent page: " + json.dumps(page)
                  + "\nReasons: [" + "; ".join(problems) + "]"}]
-    try:
-        fixed = call(PURPOSE, messages, page_schema(ids), name="write_page")
-    except BAD_OUTPUT:
-        return reply
+    fixed, fault = _optional(call, PURPOSE, messages, page_schema(ids), name="write_page")
+    if fixed is None:
+        return dict(reply, _page_fault=f"page repair not run ({fault})")
     candidate = dict(reply, headline=fixed["headline"], bullets=fixed["bullets"])
-    if len(page_problems(fixed, facts)) >= len(problems) or _recap_problem(candidate, recap):
+    # Every bullet stays, on the facts it cited: fewer problems bought by
+    # deleting a bullet, a clean one included, is not a repair.
+    kept = [sorted(set(b["fact_ids"])) for b in fixed["bullets"]] \
+        == [sorted(set(b["fact_ids"])) for b in reply["bullets"]]
+    if not kept or len(page_problems(fixed, facts)) >= len(problems) \
+            or _recap_problem(candidate, recap):
         return reply
     return candidate
 
@@ -506,10 +540,10 @@ def _repair_credits(reply: dict, offered: list[Fact], title: str, kind: str,
                 {"role": "user", "content": user_prompt(title, kind, offered, recap)
                  + "\n\n" + CREDIT_REPAIR + "\nStory:\n" + numbered
                  + "\nSentences to repair, with the reason: [" + reasons + "]"}]
-    try:
-        fixed = call(PURPOSE, messages, credit_schema(sorted(problems)), name="write_credit")
-    except BAD_OUTPUT:
-        return reply, problems
+    fixed, fault = _optional(call, PURPOSE, messages, credit_schema(sorted(problems)),
+                             name="write_credit")
+    if fixed is None:
+        return dict(reply, _credit_fault=f"credit repair not run ({fault})"), problems
     sentences = [dict(x) for x in reply["sentences"]]
     for item in fixed["sentences"]:
         i = item["index"]
@@ -557,6 +591,8 @@ def write_variant(story_id: str, kind: str, facts: list[Fact], *, title: str,
                     problems = page_problems(reply, by_id)
                 reply, spoken = _repair_credits(reply, offered, title, kind, recap, call)
                 problems += list(spoken.values())
+                problems += [reply.pop(k) for k in ("_page_fault", "_credit_fault")
+                             if k in reply]
                 v = to_variant(story_id, kind, ids, reply)
                 if problems:
                     v.detail = "page: " + "; ".join(problems)
