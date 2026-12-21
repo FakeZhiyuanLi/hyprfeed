@@ -93,7 +93,8 @@ but its it's one two new now per via who whom which what when where while
 # Promotion rule: no safety metric worse, drop rate up by at most this much.
 DROP_RATE_SLACK = 0.05
 # Blocking checks that a MODEL made (everything else is deterministic).
-MODEL_CHECKS = frozenset({"entailment", "context_claim", "transition_claim", "decontext_failed"})
+MODEL_CHECKS = frozenset({"entailment", "context_claim", "transition_claim", "decontext_failed",
+                          "causal_link"})
 HIST_BINS = 10
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
@@ -278,6 +279,7 @@ def config_snapshot(verifier_models: Any = None) -> dict:
             "verify.DECONTEXT_SYSTEM": _sha(verify_stage.DECONTEXT_SYSTEM),
             "verify.DECONTEXT_RETRY_SYSTEM": _sha(verify_stage.DECONTEXT_RETRY_SYSTEM),
             "verify.REPAIR_SYSTEM": _sha(verify_stage.REPAIR_SYSTEM),
+            "verify.CAUSAL_SYSTEM": _sha(verify_stage.CAUSAL_SYSTEM),
         },
         "stages": {
             "extract.SPAN_TOKEN_BUDGET": extract_stage.SPAN_TOKEN_BUDGET,
