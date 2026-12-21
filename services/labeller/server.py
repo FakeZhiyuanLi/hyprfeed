@@ -121,6 +121,7 @@ def _model_panel(item: dict) -> str:
         ("Granite", json.dumps(m.get("granite"), ensure_ascii=False)),
         ("Final", json.dumps(m.get("final"), ensure_ascii=False)),
         ("Standalone rewrite", item.get("decontext") or "none"),
+        ("Scored claim", item.get("scored_claim") or "the claim or its rewrite"),
         ("Sampled as", f"{item.get('stratum', '?')} (packet {item.get('packet_id')})"),
     ]
     cells = "".join(f"<dt>{_e(k)}</dt><dd>{_e(v)}</dd>" for k, v in rows)

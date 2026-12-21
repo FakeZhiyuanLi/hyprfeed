@@ -276,6 +276,7 @@ def config_snapshot(verifier_models: Any = None) -> dict:
             "write.SYSTEM_PROMPT": _sha(write_stage.SYSTEM_PROMPT),
             "write.UPDATE_RULES": _sha(write_stage.UPDATE_RULES),
             "verify.DECONTEXT_SYSTEM": _sha(verify_stage.DECONTEXT_SYSTEM),
+            "verify.DECONTEXT_RETRY_SYSTEM": _sha(verify_stage.DECONTEXT_RETRY_SYSTEM),
             "verify.REPAIR_SYSTEM": _sha(verify_stage.REPAIR_SYSTEM),
         },
         "stages": {

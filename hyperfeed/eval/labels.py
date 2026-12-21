@@ -219,6 +219,11 @@ def candidates_from_packet(packet: dict, window: int | None = None, *, deleted: 
                 "claim": text,
                 "previous": prior,
                 "decontext": verdicts.get("decontext"),
+                # What FactCG actually scored when it was not the claim or its
+                # rewrite: the lower of two claims, or the decontext fallback's
+                # "<earlier fact line> <claim>".
+                "scored_claim": verdicts.get("factcg_claim"),
+                "decontext_fallback": verdicts.get("decontext_fallback"),
                 "evidence": [{"id": j, "text": spans[j], "cited": j in cited} for j in shown],
                 "cited_ids": cited,
                 "deleted": gone,

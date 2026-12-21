@@ -460,6 +460,25 @@ def test_opens_on_pronoun(text, opens):
     assert vf._opens_on_pronoun(text) is opens
 
 
+@pytest.mark.parametrize("spoken,standalone,kept", [
+    # The review's rewordings of the Stanford line: a lexical verb and a
+    # comma read as a determiner phrase to _opens_on_pronoun.
+    ("This marks a decline, not a gain.", "This marks a decline, not a gain.", True),
+    ("That means a decline, not a gain.", "That means a decline, not a gain.", True),
+    ("That represents a decline, not a gain.", "That represents a decline, not a gain.", True),
+    ("But that marks a decline, not a gain.", "But that marks a decline, not a gain.", True),
+    # The known cost: a determiner phrase left alone is retried too.
+    ("This week, Apple shipped the arm.", "This week, Apple shipped the arm.", True),
+    # Resolved, or never a pronoun opening.
+    ("That marks a decline, not a gain.", "The 10 percent growth marks a decline, not a gain.", False),
+    ("In March, it ships.", "In March, the Tern 3 arm ships.", False),
+    ("Harvey introduced Harvey Tenet, its first open model.",
+     "Harvey introduced Harvey Tenet, its first open model.", False),
+])
+def test_kept_opening_pronoun(spoken, standalone, kept):
+    assert vf._kept_opening_pronoun(spoken, standalone) is kept
+
+
 def test_rewrite_problem():
     before = ["Employment in the least exposed jobs grew by 10 percent."]
     assert vf.rewrite_problem("That is a decline, not a gain.", "That is a decline, not a gain.",
@@ -474,6 +493,8 @@ def test_rewrite_problem():
                               "Harvey introduced Harvey Tenet, its first open model.", before) is None
     assert vf.rewrite_problem("She left.", "Kiir left.", before) == {
         "problem": "unsourced_names", "unsourced_names": ["Kiir"]}
+    assert vf.rewrite_problem("That marks a decline, not a gain.",
+                              "That marks a decline, not a gain.", before) == {"problem": "unresolved"}
 
 
 def test_a_clean_rewrite_needs_no_retry():
@@ -594,16 +615,18 @@ def test_an_unresolved_pronoun_the_retry_resolves_uses_the_rewrite():
     assert s.deleted and s.delete_reason == "entailment"
 
 
-def test_an_unresolved_judgment_filed_as_context_is_flagged_not_deleted():
+def test_an_unresolved_judgment_filed_as_context_is_recorded_not_deleted():
     """This is the part that should worry rivals. A whole-situation pronoun
-    the model leaves alone as judgment: noted for the label queue, never
-    scored, never deleted (CLAUDE.md: judgment must survive resolution)."""
+    the model leaves alone as judgment: the rejected rewrites are recorded,
+    and it is never scored or deleted (CLAUDE.md: judgment must survive
+    resolution)."""
     model = Model()
     out = vf.verify_variant(stanford("context", ()), STANFORD_FACTS, STANFORD_SPANS, call=model,
                             factcg=FactCG(), granite=Granite(), granite_budget=vf.GraniteBudget())
     assert len(model.named("decontext_retry")) == 1
     s = out.sentences[2]
-    assert s.verdicts["decontext_unresolved"] is True and s.verdicts["decontext_kind"] == "judgment"
+    assert [r["problem"] for r in s.verdicts["decontext_rejected"]] == ["unresolved", "unresolved"]
+    assert s.verdicts["decontext_kind"] == "judgment"
     assert s.verdicts.get("factcg") is None and not s.deleted and s.verdicts["final"] == "pass"
 
 
@@ -631,7 +654,7 @@ def test_the_retry_fixes_the_subject_and_never_the_kind():
                             factcg=factcg, granite=Granite(), granite_budget=vf.GraniteBudget())
     s = out.sentences[2]
     assert s.verdicts["decontext"] == resolved
-    assert s.verdicts["decontext_kind"] == "judgment" and s.verdicts["decontext_kind_retry"] == "claim"
+    assert s.verdicts["decontext_kind"] == "judgment"
     assert resolved not in [c for _, c in factcg.pairs] and not s.deleted
 
     model = Model(decontext={DECLINE: (DECLINE, "claim")}, retry={DECLINE: (resolved, "judgment")},
@@ -659,6 +682,109 @@ def test_an_opening_pronoun_still_fails_closed_without_a_retry():
     out, model, *_ = run(v, model=Model(repair=[gateway.BadJSON("x", "{")]))
     assert model.named("decontext") == [] and model.named("decontext_retry") == []
     assert out.sentences[0].delete_reason == "opening_pronoun"
+
+
+def test_a_rewrite_carrying_an_earlier_line_is_rejected():
+    """A live retry returned the line before followed by the sentence, and
+    FactCG scored both against the sentence's own facts: a true line went."""
+    unclear = "It is unclear how many attempts it took, and Harbor will not say."
+    carried = f"{PRONOUN_STORY[0][0]} {unclear}"
+    assert vf.carried_lines(unclear, carried, [PRONOUN_STORY[0][0]]) == [PRONOUN_STORY[0][0]]
+    assert vf.rewrite_problem(unclear, carried, [PRONOUN_STORY[0][0]]) == {"problem": "carried_line"}
+    # A subject is a noun phrase, never a whole line; initials are not stops.
+    assert vf.carried_lines("He ran it.", "Gorman ran A. Smith & Co. Productions.",
+                            ["Gorman joined A. Smith & Co. Productions in 2019."]) == []
+    v = variant(sentences=[PRONOUN_STORY[0], (unclear, "fact", ["f2"])])
+    model = Model(decontext={unclear: (unclear, "claim")}, retry={unclear: (carried, "claim")},
+                  repair=[gateway.BadJSON("x", "{")])
+    out, model, factcg, _, _ = run(v, model=model, factcg=FactCG({carried: 0.02}))
+    s = out.sentences[1]
+    assert [r["problem"] for r in s.verdicts["decontext_rejected"]] == ["unresolved", "carried_line"]
+    assert s.verdicts["decontext_fallback"] == "previous_prepended"
+    # Scored as the fallback: against BOTH lines' facts.
+    assert all(SPANS[1].text in p and SPANS[2].text in p for p, c in factcg.pairs if c == carried)
+    assert s.verdicts["factcg"] == 0.02   # this stub scores by claim alone
+
+
+def test_a_lexical_verb_pronoun_line_is_retried_and_caught():
+    """The review's rewording: "That marks" is a determiner phrase to
+    _opens_on_pronoun, so it was scored bare and passed at 0.77."""
+    marks = "That marks a decline, not a gain."
+    v = stanford()
+    v.sentences[2] = Sentence(2, marks, "fact", ["f1"])
+    model = Model(repair=[gateway.BadJSON("x", "{")])   # unchanged, twice
+    combined = f"{GREW} {marks}"
+    out = vf.verify_variant(v, STANFORD_FACTS, STANFORD_SPANS, call=model,
+                            factcg=FactCG({marks: 0.77, combined: 0.1}),
+                            granite=Granite({combined: False}), granite_budget=vf.GraniteBudget())
+    [item] = items_of(model.named("decontext_retry")[0])
+    assert item["sentence"] == marks and item["problem"] == "unresolved"
+    s = out.sentences[2]
+    assert s.verdicts["factcg_claim"] == combined and s.deleted
+
+
+def test_the_fallback_skips_a_judgment_line_for_the_nearest_fact_line():
+    """Review: a true fact line behind "Every new graduate should pay close
+    attention..." scored 0.958 alone and 0.152 with the judgment prepended."""
+    judgment = "Every buyer should watch what comes next."
+    v = variant(sentences=[PRONOUN_STORY[0], (judgment, "context", []), PRONOUN_STORY[1]])
+    model = Model(decontext={"It costs $4,200.": ("The Kestrel arm costs $4,200.", "claim")},
+                  repair=[gateway.BadJSON("x", "{")])
+    out, model, factcg, _, _ = run(v, model=model)
+    s = out.sentences[2]
+    assert s.verdicts["decontext_fallback"] == "previous_prepended"
+    combined = f"{PRONOUN_STORY[0][0]} It costs $4,200."
+    claims = {c for _, c in factcg.pairs}
+    assert combined in claims and f"{judgment} It costs $4,200." not in claims
+    assert s.verdicts["premise_spans"] == [1, 2, 3]
+    assert not s.deleted
+
+
+def test_with_no_fact_line_before_the_fallback_scores_the_spoken_line():
+    lead = "Here is a story about robot arms."
+    v = variant(sentences=[(lead, "transition", []), PRONOUN_STORY[1], PRONOUN_STORY[0]])
+    model = Model(decontext={"It costs $4,200.": ("The Kestrel arm costs $4,200.", "claim")},
+                  repair=[gateway.BadJSON("x", "{")])
+    out, model, factcg, _, _ = run(v, model=model)
+    assert len(model.named("decontext_retry")) == 1
+    s = out.sentences[1]
+    assert s.verdicts["decontext_fallback"] == "spoken"
+    assert [c for _, c in factcg.pairs if "It costs" in c] == ["It costs $4,200."]
+
+
+def test_an_accepted_retry_shows_where_the_source_names_its_subject():
+    """Review: the retry resolved "They found..." to "Stanford University
+    economists found...", a subject from lines back that the cited window
+    never names, and a true line fell from 0.958 to 0.215."""
+    founded = "It was founded in 2019."
+    v = variant(sentences=[PRONOUN_STORY[0], ("The arm costs $4,200.", "fact", ["f2"]),
+                           (founded, "fact", ["f3"])])
+    model = Model(decontext={founded: ("Kestrel was founded in 2019.", "claim")},
+                  retry={founded: ("Harbor Robotics was founded in 2019.", "claim")})
+    out, *_ = run(v, model=model)
+    s = out.sentences[2]
+    assert s.verdicts["decontext"] == "Harbor Robotics was founded in 2019."
+    assert s.verdicts["premise_spans"] == [1, 4, 5, 6]
+    # A first reply that needed no retry keeps the cited window alone.
+    model = Model(decontext={founded: ("Harbor Robotics was founded in 2019.", "claim")})
+    out, *_ = run(v, model=model)
+    assert out.sentences[2].verdicts["premise_spans"] == [4, 5, 6]
+
+
+def test_introduced_name_span_ids():
+    assert vf.introduced_name_span_ids("It was founded in 2019.", "Harbor Robotics was founded in 2019.",
+                                       SPANS) == {1}
+    # Tried token by token when the source never writes the whole name.
+    assert vf.introduced_name_span_ids("They found it.", "Harbor Robotics engineers found it.",
+                                       {7: Span(7, "Nothing here."), 8: Span(8, "Harbor said so.")}) == {8}
+    assert vf.introduced_name_span_ids("It ships.", "It ships.", SPANS) == set()
+
+
+def test_the_retry_prompt_is_in_the_eval_config_hash(monkeypatch):
+    from hyperfeed.eval import harness
+    before = harness.config_hash(harness.config_snapshot())
+    monkeypatch.setattr(vf, "DECONTEXT_RETRY_SYSTEM", vf.DECONTEXT_RETRY_SYSTEM + "\nchanged\n")
+    assert harness.config_hash(harness.config_snapshot()) != before
 
 
 def test_a_first_call_failure_still_blocks_and_is_not_retried():
