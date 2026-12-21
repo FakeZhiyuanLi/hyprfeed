@@ -393,3 +393,19 @@ def test_a_correction_that_drops_a_credit_the_source_shows_is_not_used(real_chec
     assert [c["name"] for c in stub.calls] == ["extract_facts", "extract_redraft"]
     assert (got[0].voice, got[0].attribution) == ("speech", "James Maynard")
     assert got[0].checks["redraft"]["detail"] == "kept after a failed redraft"
+
+
+
+def test_the_redraft_ask_has_no_worked_examples_and_no_length_target(real_checks):
+    wrong = fact_item("Apple says the M5 Ultra is now the most powerful chip in the lineup "
+                      "for most things.", [1], kind="claim", names=["Apple", "M5 Ultra"],
+                      status="n/a", voice="speech", attribution="Apple")
+    stub = Stub({"facts": [wrong]}, {"facts": []})
+    ex.extract(ars(), call=stub)
+    ask = stub.calls[1]["messages"][-1]["content"]
+    text = ask[:ask.index("[")] + ask[ask.rindex("]") + 1:]     # minus the data
+    low = text.lower()
+    assert '"' not in text and "\u201c" not in text
+    for marker in ("for example", "e.g.", "such as", "for instance", "like this"):
+        assert marker not in low
+    assert not re.search(r"\b(words?|seconds?|minutes?|at least)\b", low), text

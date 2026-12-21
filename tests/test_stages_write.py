@@ -175,6 +175,17 @@ def test_prompts_have_no_worked_examples_and_no_length_target():
         assert not re.search(r"\b(words?|seconds?|minutes?|at least)\b", low), text
 
 
+
+def test_repair_prompts_have_no_worked_examples_and_no_length_target():
+    # The page and credit repairs are prompts too (review of 344af89).
+    for text in (wr.PAGE_REPAIR, wr.CREDIT_REPAIR):
+        assert QUOTED.findall(text) == [], QUOTED.findall(text)
+        low = text.lower()
+        for marker in ("for example", "e.g.", "such as", "for instance", "like this"):
+            assert marker not in low
+        assert not re.search(r"\b(words?|seconds?|minutes?|at least)\b", low), text
+
+
 def test_spoken_text_is_requested_as_an_array():
     schema = wr.variant_schema(["f1"])
     assert schema["properties"]["sentences"]["type"] == "array"
