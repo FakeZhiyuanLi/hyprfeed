@@ -16,6 +16,20 @@ FACT_KINDS = ("event", "figure", "quote", "claim")
 # Kind says what a fact is made of; role says why a listener needs it.
 FACT_ROLES = ("event", "point", "cause", "consequence", "next", "reaction",
               "caveat", "detail", "background")
+# WHOSE VOICE a fact is in, which decides how the writer credits it. Baseline
+# 6 shipped "Asana says" for OpenAI's narration of its Asana customer story
+# and "Apple says" for Ars Technica's own appositive: one attribution string
+# could not tell "the article reports X saying it" from "the article says it
+# about X". none: a news outlet's own reporting, credited to no one.
+# publisher: the article's own narration where the publisher (or a column's
+# author) is a party, credited to it. speech: the article reports the party
+# saying, claiming, estimating or believing it. quoted: the party's own words
+# in quotation marks.
+VOICES = ("none", "publisher", "speech", "quoted")
+# What the article is, as the extractor reads it. first_party: an
+# organisation writing about itself, its products, research, customers or
+# partners; its figures and results are its own claims.
+ARTICLE_KINDS = ("news", "opinion", "first_party")
 SENTENCE_TYPES = ("fact", "context", "transition")
 VARIANT_KINDS = ("full", "update")
 
@@ -58,6 +72,19 @@ class Fact:
     attribution: str = ""      # who the source credits with the claim; "" = stated as fact
     checks: dict[str, Any] = field(default_factory=dict)  # check name -> result
     ok: bool = True          # False once any blocking fact check fails
+    voice: str = ""            # one of VOICES; "" on facts extracted before voice existed
+
+
+def fact_voice(fact: Fact) -> str:
+    """The fact's voice, inferred for a fact stored before voice existed: a
+    quote is quoted, an attribution is speech, nothing is none. The inference
+    cannot see a publisher's narration (it reads as speech), which is the
+    error the field was added to make visible."""
+    if fact.voice in VOICES:
+        return fact.voice
+    if fact.quote:
+        return "quoted"
+    return "speech" if (fact.attribution or "").strip() else "none"
 
 
 @dataclass

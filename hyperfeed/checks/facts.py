@@ -7,6 +7,23 @@ that cannot be found, a quote that is not verbatim, a name that nearly
 matches the source's, a status the source contradicts, or a claim that is
 only vendor marketing ("extreme-codesigned" was promoted to a verified fact
 in v1 and built into a script) all fail the fact.
+
+Two checks were added for baseline 6, whose attribution audit traced 36 of
+54 wrong credits to the fact's attribution field:
+- voice (advisory): a fact in quoted or speech voice credited to anyone but
+  the publisher must have that party SPEAKING in its own cited spans, by name
+  bound to a crediting verb or by a word referring back to it ("he said",
+  "the company says"). Replayed over 7,938 stored facts it fired on 117
+  distinct texts: ~85 were wrong credits (OpenAI's narration credited to
+  Asana, Stampli and Replit; Ars Technica's own voice credited to Apple and
+  Google; Liquid AI's posts credited to Hugging Face) and ~30 were right
+  (a news outlet narrating a third party's research over several
+  paragraphs, a bulleted announcement, a speaker named five spans back).
+  A veto must be right every time, so it only sends the fact back to the
+  extractor once (stages.extract) and is recorded.
+- references (blocking): a fact whose text leans on something outside it
+  ("that claim", "after the piece was published", a pronoun subject, an
+  unquoted first person). The extractor gets one redraft first.
 """
 
 from __future__ import annotations
@@ -15,14 +32,21 @@ import re
 
 from hyperfeed.checks import names as names_mod
 from hyperfeed.checks import numbers, quotes, status
-from hyperfeed.records import FACT_KINDS, STATUS_WORDS, Fact, Span
+from hyperfeed.records import FACT_KINDS, STATUS_WORDS, VOICES, Fact, Span
 
 BLOCKING_FACT_CHECKS = ("shape", "citations", "figures", "quote", "binding",
                         "near_miss", "status", "hedge", "marketing")
+# Blocking too, but recorded only by checks added after facts were first
+# stored, so their absence is not "unchecked" (checks.sentences requires
+# every BLOCKING_FACT_CHECKS entry): an unresolvable reference ("that
+# claim", "after the piece was published") withholds the fact. Replayed
+# over 7,938 stored facts it fired on 56 (13 distinct texts), every one a
+# referent outside the fact.
+LATER_BLOCKING_FACT_CHECKS = ("references",)
 # Recorded for the operator, never blocking: an extractor resolves "the
 # company" to its name from context, so a name absent from the cited spans is
 # not evidence of an error unless it nearly matches one that is there.
-ADVISORY_FACT_CHECKS = ("names_unsourced", "attribution")
+ADVISORY_FACT_CHECKS = ("names_unsourced", "attribution", "voice")
 
 # A claim that is only these, with no number and nothing checkable behind it.
 MARKETING_TERMS = frozenset("""
@@ -135,6 +159,293 @@ def speaker_in_reach(speaker: str, spans: dict[int, Span], where: int) -> bool:
     return False
 
 
+# ---------------------------------------------------------------- voice
+
+# Verbs that credit a claim to whoever is their subject: speech, writing,
+# belief, estimate, finding. "announced" is deliberately absent: "Apple
+# announced two chips: ... the M5 Ultra, now the most powerful chip in the
+# lineup" has Apple announce the chips and Ars Technica rank them, and
+# baseline 6 shipped "Apple says" for that ranking in every sample.
+_CREDIT_VERBS = (
+    r"(?:said|says|say|saying|told|tells|tell|added|adds|noted|notes|note|argued|argues"
+    r"|argue|arguing|warned|warns|warn|warning|wrote|writes|write|explained|explains"
+    r"|claimed|claims|claim|claiming|acknowledged|acknowledges|stated|states|insisted"
+    r"|insists|believes|believed|believe|pointed\s+out|points\s+out|suggested|suggests"
+    r"|suggest|cautioned|cautions|admitted|admits|predicted|predicts|predict|recalled"
+    r"|recalls|thinks|think|thought|estimated|estimates|estimate|expects|expect|hopes"
+    r"|hope|hoped|reported|reports|report|described|describes|describe|calls|called"
+    r"|call|confirmed|confirms|denied|denies|deny|disputed|disputes|dispute|maintains"
+    r"|maintained|contends|contended|agreed|agrees|concluded|concludes|found|finds"
+    r"|find|feels|felt|feel|fears|feared|worries|worried|considers|considered|touted"
+    r"|touts|boasts|boasted|promised|promises|projected|projects|forecast|forecasts"
+    r"|reckons|reckoned|asserted|asserts|alleged|alleges|accused|accuses|testified"
+    r"|posted|tweeted|shared|blamed|blames|praised|praises|criticized|criticised"
+    r"|questioned|questions|disagreed|disagrees|countered|responded|replied|answered"
+    r"|announced\s+that|showed|shows|show|measured|calculated|project|asked|urged"
+    r"|documented|documents|revealed|reveals|discovered|uncovered|detailed|details|flagged"
+    r"|flags|identified|indicated|indicates|suspected|suspects|suspect|determined|recorded"
+    r"|records|counted|mocked|mocks|joked|jokes|quipped|deadpanned|teased|ridiculed|framed"
+    r"|frames|frame|pitched|pitches|presented|presents|hailed|hails|insisted|conceded"
+    r"|concedes|emphasi[sz]ed|stressed|highlighted|highlights|observed|observes|added)")
+# Between a party and its verb: an appositive (", the company's CTO,"), an
+# auxiliary or adverb ("has long argued"), or the words naming who spoke for
+# it ("a spokesperson for Meta said", "Meta spokesperson Andy Stone said",
+# "OpenAI's own testing found", "Apple said in a statement").
+_VOICE_NOUNS = (
+    r"(?:spokes(?:person|woman|man|people)|representatives?|officials?|executives?|chief"
+    r"|ceo|cto|cfo|coo|founder|co-?founder|president|director|head|chair(?:man|woman)?"
+    r"|researchers?|scientists?|analysts?|engineers?|economists?|team|lawyers?|attorneys?"
+    r"|staff|leadership|statement|blog|post|report|filing|paper|study|survey|data"
+    r"|analysis|testing|tests|evaluations?|benchmarks?|estimates?|figures|numbers"
+    r"|website|announcement|press|release|own|internal|new|latest|of|for|at|the|its"
+    r"|their|and|in|a|an|annual|recent|research|letter|complaint|lawsuit|suit|memo"
+    r"|documents?|model|models|administration|government|department|ministry|office"
+    r"|campaign|company|firm|agency|union|court|board|council|committee|police|army"
+    r"|military|investigation|inquiry|probe|review|audit|records|policy|policies|rules"
+    r"|guidelines|count|security|economic|forecasters)")
+_SPEAKER_AFTER_RE = re.compile(
+    rf"^(?:['’]s)?(?:\s*\([^)]{{1,40}}\))?(?:\s*,[^.;:]{{1,120}}?,)?(?:\s+(?:[A-Z][\w.&'’-]*|(?i:{_VOICE_NOUNS}))){{0,4}}?"
+    rf"(?:\s+(?:has|have|had|also|once|later|then|again|long|now|still|previously|publicly"
+    rf"|privately|repeatedly|did|does|do|would|will|could|may|might|not|is|are|was|were"
+    rf"|been|n['’]t|[a-z]+ly))*\s+{_CREDIT_VERBS}\b")
+_SPEAKER_BEFORE_RE = re.compile(
+    rf"(?:(?:(?:[,\"”:]|^)\s*(?i:{_CREDIT_VERBS}))(?:\s+(?:(?i:{_VOICE_NOUNS})"
+    rf"|[A-Z][\w.&'’-]*)){{0,5}}|\b(?i:according\s+to|per)(?:\s+[\w’'-]+){{0,6}})\s+$")
+_SPEAKER_WORDS_RE = re.compile(r"^['’]s\s+(?:own\s+)?(?:words|view|account|telling|estimate|count"
+                               r"|estimates|figures|numbers|data|testing|tests|benchmarks?"
+                               r"|evaluations?|analysis|study|survey|report|research)\b", re.I)
+# A speaker referred back to: "..., he said", "the company says", "They know".
+_REFERRING = (r"(?:he|she|they|it|we|i|the\s+(?:\w+\s+)?(?:company|firm|startup|agency|group"
+              r"|organi[sz]ation|department|ministry|government|court|lab|laboratory|team"
+              r"|maker|chipmaker|automaker|carrier|airline|network|studio|club|league|union"
+              r"|council|board|office|campaign|researchers|authors|scientists|study|report"
+              r"|paper|spokes(?:person|woman|man)|executive|official|officials|source"
+              r"|sources|outlet|publication|newspaper|bank|lender|insurer|retailer"
+              r"|developer|platform|service|school|university|hospital|police|prosecutors"
+              r"|regulator|watchdog|administration|senator|governor|president|minister"
+              r"|mayor|judge|coach|manager|player|band|singer|actor|director|author"
+              r"|journalist|reporter|expert|experts|analyst|analysts|host|hosts|comedian"
+              r"|writer|columnist|creators?|firm))")
+_REFERRING_SPEECH_RE = re.compile(
+    rf"\b{_REFERRING}(?:\s+(?:has|have|had|also|once|later|then|again|long|now|still"
+    rf"|did|does|do|would|will|not|is|are|was|were|n['’]t|[a-z]+ly))*\s+{_CREDIT_VERBS}\b"
+    rf"|(?:[,\"”]\s*){_CREDIT_VERBS}\s+(?:he|she|they|the\s+\w+)\b"
+    rf"|\baccording\s+to\s+(?:him|her|them|it|the\s+\w+)\b"
+    rf"|\b(?:read|reads|said|says)\s+(?:a|the|its|their)\s+(?:\w+\s+)?(?:statement|post"
+    rf"|release|letter|filing|announcement)\b|\b(?:in|from)\s+(?:a|the|its|their)\s+"
+    rf"(?:\w+\s+)?statement\b", re.I)
+_PERSONAL_REFERRING_RE = re.compile(
+    rf"\b(?:he|she)(?:\s+(?:has|have|had|also|once|later|then|again|long|now|still|did"
+    rf"|does|would|will|not|is|was|n['’]t|[a-z]+ly))*\s+{_CREDIT_VERBS}\b"
+    rf"|(?:[,\"”]\s*){_CREDIT_VERBS}\s+(?:he|she)\b|\baccording\s+to\s+(?:him|her)\b", re.I)
+_FIRST_SINGULAR_SPEECH_RE = re.compile(r"\b(?:I|I['’]m|I['’]ve|I['’]d|I['’]ll)\s|\b(?:me|my)\b")
+_FIRST_PERSON_ANY_RE = re.compile(r"\b(?:I|we|We|our|Our|us|me|my|My)\b")
+REFERRING_LOOKBACK = 3
+
+
+# A party described rather than named ("Stanford researchers", "a former
+# Schatz staffer") speaks through its head noun ("the researchers found").
+_ROLE_NOUN_RE = re.compile(r"^[a-z]{3,}(?:ers?|ors?|ists?|ians?|ants?|ents?|ees?|men|man"
+                           r"|people|staff|team|group|officials?)$")
+
+
+def _party_forms(party: str, pairs: list[tuple[str, str]] = ()) -> list[str]:
+    """The ways a source may write the party: each name in it, a multi-word
+    name's last word (a surname, never a first name or a title alone), the
+    other half of an acronym the source defines, the initials of a
+    multi-word organisation, and a described party's role nouns."""
+    whole = re.sub(r"\s*\([^)]*\)", "", party).strip()
+    forms: list[str] = [whole]
+    caps = [t for t in re.findall(r"[A-Za-z][\w&'’-]*", whole)
+            if t[:1].isupper() and t.lower() != "the"]
+    if len(caps) >= 2 and len(caps) == len([t for t in whole.split() if t[:1].isupper()]):
+        forms.append("".join(t[0] for t in caps))
+    for form in names_mod.names_in(party) or [whole]:
+        forms.append(form)
+        toks = form.split()
+        if len(toks) >= 2 and len(toks[-1]) > 2 and toks[-1][0].isupper():
+            forms.append(toks[-1])
+        for short, long_ in pairs:
+            if names_mod._same(form, long_):
+                forms.append(short)
+            elif names_mod.fold(form).strip() == short:
+                forms.append(long_)
+    forms += [t for t in re.findall(r"[A-Za-z]+", party) if _ROLE_NOUN_RE.match(t.lower())]
+    return list(dict.fromkeys(f for f in forms if f.strip()))
+
+
+def _party_mentions(party: str, text: str, pairs: list[tuple[str, str]] = (),
+                    first_names: bool = False) -> list[tuple[int, int]]:
+    """Where `text` writes the party, in any of _party_forms; with
+    first_names, a person's first name too (a customer story names "Will
+    Daney" once and then has "Will estimates")."""
+    out: list[tuple[int, int]] = []
+    folded = names_mod.fold(text)
+    forms = _party_forms(party, pairs)
+    if first_names:
+        toks = party.split()
+        if len(toks) == 2 and all(t[:1].isupper() and t[1:].islower() for t in toks):
+            forms.append(toks[0])
+    for c in forms:
+        words = [t for t in re.split(r"[\s\-]+", names_mod.fold(c).strip()) if t]
+        # Initials and acronyms match by case: "FT", never "ft".
+        flags = 0 if c.isupper() else re.I
+        pat = re.compile(r"(?<![\w-])" + r"[\s\-]+".join(map(re.escape, words))
+                         + r"(?![\w-])", flags)
+        out += [(m.start(), m.end()) for m in pat.finditer(folded)]
+    return out
+
+
+def _named_speaker(party: str, text: str, pairs: list[tuple[str, str]] = (),
+                   first_names: bool = False) -> bool:
+    """Does `text` bind the party, by name, to a verb that credits a claim?"""
+    folded = names_mod.fold(text)
+    for start, end in _party_mentions(party, folded, pairs, first_names):
+        if _SPEAKER_AFTER_RE.match(folded[end:]) or _SPEAKER_WORDS_RE.match(folded[end:]) \
+                or _SPEAKER_BEFORE_RE.search(folded[:start]):
+            return True
+    return False
+
+
+def _unquoted(text: str) -> str:
+    return re.sub(r"[\"\u201c][^\"\u201d]*[\"\u201d]", " ", text)
+
+
+def party_speaks(party: str, spans: dict[int, Span], cited: list[int], *,
+                 first_party: bool = False) -> bool:
+    """Is `party` the one a cited span shows saying, claiming, estimating or
+    believing something? By name, bound to a crediting verb; or by a word
+    referring back ("he said", "the company says", "read a statement") when
+    the party is named in that span or one of the REFERRING_LOOKBACK spans
+    before it; or by a first person singular ("I think") when the article
+    names the party at all, because an interview or a column speaks as its
+    author. In a first-party post only a person may be referred back to:
+    "the company believes" in OpenAI's post about Asana is OpenAI telling
+    the reader what Asana believes, and "Asana says" turned that into a
+    statement Asana never made."""
+    referring = _PERSONAL_REFERRING_RE if first_party else _REFERRING_SPEECH_RE
+    pairs = names_mod.acronym_pairs(s.text for s in spans.values())
+    # A first name speaks for a person only once the article has given the
+    # whole name somewhere.
+    known = any(names_mod.mentions(s.text, party) for k, s in spans.items() if k != 0)
+    for i in sorted(set(cited)):
+        span = spans.get(i)
+        if span is None:
+            continue
+        if _named_speaker(party, span.text, pairs, first_names=known):
+            return True
+        plain = _unquoted(span.text)
+        if referring.search(plain):
+            window = [spans[j].text for j in range(i - REFERRING_LOOKBACK, i + 1)
+                      if j in spans and j != 0]
+            if any(_party_mentions(party, t, pairs) for t in window):
+                return True
+        if first_party:
+            continue
+        # Inside a quotation that runs across spans, or an interview: the
+        # speaker is whoever the nearby text names.
+        window = [spans[j].text for j in range(i - REFERRING_LOOKBACK, i + 1)
+                  if j in spans and j != 0]
+        quoting = _FIRST_PERSON_ANY_RE.search(span.text) or _QUOTE_MARKS_RE.search(span.text)
+        if quoting and any(_party_mentions(party, t, pairs) for t in window):
+            return True
+        if _FIRST_SINGULAR_SPEECH_RE.search(span.text) and any(
+                _party_mentions(party, s.text, pairs) for k, s in spans.items() if k != 0):
+            return True
+    return False
+
+
+def is_publisher(party: str, spans: dict[int, Span]) -> bool:
+    byline = spans.get(0)
+    return bool(byline and party and names_mod.speaker_named(party, byline.text))
+
+
+def voice_problems(fact: Fact, spans: dict[int, Span], *, first_party: bool = False) -> list[str]:
+    """The fact's voice against its attribution and its cited spans.
+
+    Fact-internal consistency first (a voice that credits someone names who;
+    none credits no one; the publisher's voice is credited to the publisher
+    in a first-party post). Then, for speech and quoted voices credited to
+    anyone but the publisher, the party must be the one SPEAKING in the
+    fact's own cited spans: mentioned is not enough, and the +/-1 window the
+    other checks use is not either, because the misattributions baseline 6
+    shipped all had the party named next door."""
+    voice = fact.voice
+    party = (fact.attribution or "").strip()
+    if voice not in VOICES:
+        return [] if not voice else [f"unknown voice {voice!r}"]
+    if voice == "none":
+        return [f"voice none credits no one, yet the attribution is {party!r}"] if party else []
+    if not party:
+        return [f"voice {voice} needs the party it is credited to"]
+    publisher = is_publisher(party, spans)
+    if voice == "publisher":
+        if first_party and not publisher and 0 in spans:
+            return [f"the article's own narration belongs to its publisher "
+                    f"({spans[0].text}), not {party!r}"]
+        return []
+    if publisher:
+        return []
+    cited = list(fact.span_ids)
+    if voice == "quoted" and fact.quote:
+        # The quote check owns a quote: it finds the speaker by the quote
+        # (and blocks the fact when it cannot). The party need only be that
+        # speaker; a party other than the speaker must be shown speaking.
+        quote_check = fact.checks.get("quote") or {}
+        if not quote_check.get("ok", True):
+            return []
+        if fact.speaker and (names_mod.speaker_named(party, fact.speaker)
+                             or names_mod.speaker_named(fact.speaker, party)):
+            return []
+    if party_speaks(party, spans, cited, first_party=first_party):
+        return []
+    how = "quoted" if voice == "quoted" else "saying or believing it"
+    return [f"{party!r} is not the one the cited spans show {how}; credit the claim to "
+            f"whoever the cited sentences give as its speaker, or to the article's own "
+            f"voice when it says the claim itself"]
+
+
+# A fact must stand on its own: the writer sees it without its neighbours.
+# "One of the papers says it builds on two researchers' progress, and that
+# claim was later changed" (ai-math f8) shipped in all three samples reading
+# as the paper's acknowledgement retracted, when the article says OpenAI's
+# own claim was. Each pattern names something only an outside sentence can
+# identify.
+_REFERENCE_RES = (
+    ("a claim referred back to", re.compile(
+        r"\b(?:that|this|these|those)\s+(?:claim|claims|statement|statements"
+        r"|assertion|assertions|remark|remarks|comment|comments|argument|arguments"
+        r"|figure|figures|estimate|estimates|number|numbers|accusation|allegation)\b", re.I)),
+    ("the article itself as an event", re.compile(
+        r"\b(?:the|this)\s+(?:piece|article|post|story|blog\s+post|interview|episode"
+        r"|podcast)\s+(?:was|is|went|had\s+been|has\s+been)\s+(?:first\s+)?(?:published"
+        r"|posted|updated|live|out|released|aired)\b", re.I)),
+    ("a pronoun subject", re.compile(
+        r"^\W*(?:(?:He|She|They)\s+(?:is|was|are|were|has|have|had|said|says|know|knows"
+        r"|did|does|do|will|would|can|could|may|might)|It\s+(?:said|says|added|told)"
+        r"|(?:That|This)\s+(?:is|was)\s+(?:a|an|the|not|why|what|how|because))\b")),
+)
+# Lowercase anywhere; capitalised only where a sentence starts, because a
+# capitalised "My" mid-sentence is a title ("That's My Jam"). "I" only
+# before a lowercase word, so a roman numeral or initial is not a speaker.
+_FIRST_PERSON_RE = re.compile(r"(?:^\W*(?:We|Our|My)\b|\b(?:we|our|us|me|my|ours)\b"
+                              r"|\bI\s+(?=[a-z]))(?!['’-])")
+_SINGLE_QUOTED_RE = re.compile(r"(?<![\w’'])[‘'][^‘’'\n]*(?:[’'](?=[\w])[^‘’'\n]*)*[’'](?![\w])")
+
+
+def reference_problems(fact: Fact) -> list[str]:
+    """Words in the fact's text whose referent lies outside the fact."""
+    text = _SINGLE_QUOTED_RE.sub(" ", _unquoted(fact.text or ""))
+    if fact.quote:
+        text = text.replace(fact.quote, " ")
+    out = [f"{what} ({m.group(0).strip()!r}) whose referent is outside the fact"
+           for what, pattern in _REFERENCE_RES for m in [pattern.search(text)] if m]
+    m = None if (fact.quote or fact.kind == "quote") else _FIRST_PERSON_RE.search(text)
+    if m:
+        out.append(f"first person ({m.group(0)!r}) outside a quotation: name who it is")
+    return out
+
+
 def _comparable_numbers(text: str) -> list[numbers.Number]:
     return [n for n in numbers.numbers_in(text) if n.kind in numbers.SOURCE_FIGURE_KINDS]
 
@@ -197,11 +508,13 @@ def _marketing_only(fact: Fact) -> str | None:
     return None
 
 
-def check_fact(fact: Fact, spans: dict[int, Span]) -> Fact:
+def check_fact(fact: Fact, spans: dict[int, Span], *, first_party: bool = False) -> Fact:
     """Run every deterministic check on `fact` against `spans` (the whole
-    source's spans, by id). Mutates and returns the fact."""
+    source's spans, by id). Mutates and returns the fact. `first_party`: the
+    extractor read the article as its publisher writing about itself."""
     fact.checks = {k: v for k, v in fact.checks.items()
-                   if k not in BLOCKING_FACT_CHECKS + ADVISORY_FACT_CHECKS}
+                   if k not in BLOCKING_FACT_CHECKS + LATER_BLOCKING_FACT_CHECKS
+                   + ADVISORY_FACT_CHECKS}
 
     shape = []
     if not (fact.text or "").strip():
@@ -302,11 +615,18 @@ def check_fact(fact: Fact, spans: dict[int, Span]) -> Fact:
                  "ok" if named else f"{fact.attribution!r} is not named within two "
                                     f"sentences of the cited spans")
 
+        if fact.voice:                          # "" = extracted before voice existed
+            problems = voice_problems(fact, spans, first_party=first_party)
+            _set(fact, "voice", not problems, "; ".join(problems) or "ok")
+
+    refs = reference_problems(fact)
+    _set(fact, "references", not refs, "; ".join(refs) or "ok")
+
     marketing = _marketing_only(fact)
     _set(fact, "marketing", marketing is None, marketing or "ok")
 
     fact.ok = all(fact.checks[name]["ok"] for name in BLOCKING_FACT_CHECKS
-                  if name in fact.checks)
+                  + LATER_BLOCKING_FACT_CHECKS if name in fact.checks)
     return fact
 
 

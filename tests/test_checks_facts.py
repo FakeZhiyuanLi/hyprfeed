@@ -228,3 +228,106 @@ def test_speaker_in_reach_needs_an_attribution_to_reach_back():
     sp = _sp("Lisa Nandy set out the plan.", "The fee is 150 pounds.",
              '"It will not survive a year."')
     assert not speaker_in_reach("Lisa Nandy", sp, 3)
+
+
+# ------------------------------------------------------------- voice
+
+from hyperfeed.checks import facts as fact_checks  # noqa: E402
+
+VOICE_SPANS = {s.id: s for s in [
+    Span(0, "This article was published by Ars Technica."),
+    Span(1, "Today, Apple announced two new chips: the M6, and the M5 Ultra, now the most "
+            "powerful chip in the lineup for most things."),
+    Span(2, "Apple claims the M6 is up to 40 percent faster than the M4."),
+    Span(3, "Bill Sweeney, the chief executive of the RFU, spoke on Monday."),
+    Span(4, "He said the talks would take months."),
+    Span(5, "Prices rose 3.6%, the ONS said."),
+    Span(6, "The Office for National Statistics (ONS) publishes the figures monthly."),
+    Span(7, "The experience changed which projects the company believes are practical."),
+    Span(8, "Asana completed the work in two weeks."),
+    Span(9, "A spokesperson for Meta said the ads were removed."),
+]}
+
+
+def voiced(text, span_ids, voice, attribution, first_party=False, **kw):
+    kw.setdefault("kind", "claim")
+    return check_fact(Fact("f1", text, span_ids=span_ids, voice=voice,
+                           attribution=attribution, **kw), VOICE_SPANS, first_party=first_party)
+
+
+def test_a_party_named_in_the_sentence_but_not_speaking_fails_voice():
+    # Baseline 6 shipped "Apple says" for Ars Technica's own appositive in
+    # every sample: announcing the chips is not ranking them.
+    f = voiced("Apple says the M5 Ultra is the most powerful chip in the lineup.", [1],
+               "speech", "Apple")
+    assert not f.checks["voice"]["ok"]
+    assert f.ok, "voice is advisory: it sends the fact back, it never withholds it"
+
+
+@pytest.mark.parametrize("text, ids, party", [
+    ("Apple claims the M6 is up to 40 percent faster.", [2], "Apple"),
+    ("Bill Sweeney said the talks would take months.", [4], "Bill Sweeney"),   # he said
+    ("The Office for National Statistics says prices rose 3.6%.", [5],
+     "Office for National Statistics"),                                       # acronym
+    ("Meta said the ads were removed.", [9], "Meta"),                         # spokesperson for
+])
+def test_a_party_shown_speaking_passes_voice(text, ids, party):
+    assert voiced(text, ids, "speech", party).checks["voice"]["ok"]
+
+
+def test_in_a_first_party_post_the_company_is_not_a_customer_speaking():
+    # OpenAI's narration of "the company believes" credited to Asana.
+    f = voiced("Asana believes the projects are practical.", [7], "speech", "Asana",
+               first_party=True)
+    assert not f.checks["voice"]["ok"]
+    # In a news article the same words refer back to whoever was named.
+    spans = dict(VOICE_SPANS)
+    spans[6] = Span(6, "Asana completed the work in two weeks.")
+    assert fact_checks.party_speaks("Asana", spans, [7], first_party=False)
+    assert not fact_checks.party_speaks("Asana", spans, [7], first_party=True)
+
+
+def test_voice_must_agree_with_the_attribution():
+    assert not voiced("Prices rose 3.6%.", [5], "none", "ONS").checks["voice"]["ok"]
+    assert not voiced("Prices rose 3.6%.", [5], "speech", "").checks["voice"]["ok"]
+    # The publisher's own voice in a first-party post belongs to the publisher.
+    assert not voiced("Asana completed the work in two weeks.", [8], "publisher", "Asana",
+                      first_party=True).checks["voice"]["ok"]
+    assert voiced("Asana completed the work in two weeks.", [8], "publisher", "Ars Technica",
+                  first_party=True).checks["voice"]["ok"]
+
+
+def test_a_fact_stored_before_voice_existed_is_not_voice_checked():
+    f = voiced("Apple says the M5 Ultra is the most powerful chip in the lineup.", [1], "", "Apple")
+    assert "voice" not in f.checks
+
+
+# ------------------------------------------------------------- references
+
+@pytest.mark.parametrize("text", [
+    "One paper says it builds on two researchers, and that claim was later changed.",
+    "After the piece was published, Higgsfield said the creators were paid.",
+    "At the time the post went live, Grok continued to leak the data.",
+    "They know, but they won't say.",
+    "Trump claimed China was ripping us off.",
+])
+def test_a_fact_that_leans_on_something_outside_it_is_withheld(text):
+    f = fact(text, [8])
+    assert "references" in failed(f) and not f.ok
+
+
+@pytest.mark.parametrize("text, kw", [
+    ("It is unclear how many attempts it took to get the 10 results.", {}),
+    ("Kimmel quoted Trump saying China was 'raping our country'.", {}),
+    ("Ada Moss said: we are shipping it now.", {"quote": "we are shipping it now",
+                                               "kind": "quote"}),
+    ("Universal produced series including That's My Jam.", {}),
+])
+def test_a_fact_that_stands_alone_passes_references(text, kw):
+    assert fact(text, [8], **kw).checks["references"]["ok"]
+
+
+def test_references_is_blocking_but_not_required_of_stored_facts():
+    from hyperfeed.checks.facts import BLOCKING_FACT_CHECKS, LATER_BLOCKING_FACT_CHECKS
+    assert "references" in LATER_BLOCKING_FACT_CHECKS
+    assert "references" not in BLOCKING_FACT_CHECKS

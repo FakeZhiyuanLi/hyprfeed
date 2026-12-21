@@ -653,7 +653,8 @@ def _publisher_voice(plain: str, cited_facts: list[Fact], spans: dict[int, Span]
     cited_texts = [spans[i].text for i in sorted(cited) if i in spans]
     if any(_PRONOUN_SPEECH_RE.search(t) for t in cited_texts):
         return []
-    speaking = [n for t in cited_texts for n in _speech_bound(t)]
+    # A cited fact may itself report who believes what ("OpenAI says Asana believes").
+    speaking = [n for t in cited_texts + [f.text for f in cited_facts] for n in _speech_bound(t)]
     cited_text = " ".join(cited_texts)
     out = []
     for p in _speech_bound(plain):
