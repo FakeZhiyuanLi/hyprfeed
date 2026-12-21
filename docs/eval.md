@@ -816,6 +816,181 @@ Still wrong, by the editors' account:
 - A feature article's human angle loses to its policy facts (Medicaid).
 - The same decision is still said twice in some stories.
 
+## Baseline 5, and what its labels found (2026-12-20)
+
+Run 20261220T142019Z at 8525bf0: 55 packets × 3 samples, mutations on,
+Granite cap 750 (config 19be434c5e64e0b6).
+
+| | Baseline 4 | Baseline 5 |
+|---|---|---|
+| Mutation recall, all classes | 451/504 (89.5%) | 485/496 (97.8%) |
+| Deterministic classes | 91.7% | 405/407 (99.5%) |
+| Model classes | 77.8% | 81/87 (90.0%) |
+| prompt_echo / signoff | 67% / 73% | 55/55 / 55/55 |
+| status_flip | 50% | 19/21 |
+| invented_specific | – | 51/55 |
+| near_miss_name | 15/16 | 12/13 |
+| Control false flags | | 0/635 |
+| Variants kept | | 60/60 |
+
+701 sentences were spoken and 18 deleted; 4 headlines were deleted (6 in
+baseline 4). `diff` flagged near_miss_name 0.9375 → 0.9231 as a regression.
+It is one tagline that was missed in all three samples (fixed below), so baseline
+5 was promoted with `--force`.
+
+A Claude panel labelled two sets. They are in `labels/baseline5-deletions.jsonl` and
+`labels/baseline5-granite-rescues.jsonl`.
+
+- **Deletions.** Of 55 deletions, 19 were right and 36 removed a true sentence.
+  The causes were entailment failures on paraphrase (16), repeated_opening on
+  spec lists and attribution frames (6), and a decontext rewrite that invented
+  the subject (three BBC "She" lines resolved to "Kiir" and "Kemi Badinos").
+  Some name checks also fired on a name found only in the title.
+- **Granite rescues.** Of 152 kept units that FactCG failed and Granite passed,
+  111 were supported and 41 were not, so a rescue is right about 73% of the time.
+  Most of the 41 credit the claim to the wrong party: "Hugging Face says" on
+  Liquid AI's own posts, "Asana says" for OpenAI's narration, "The Guardian
+  argues" for a signed column, and "according to reports" added from nowhere.
+- **Misses.** An adversarial triage of the 11 misses found that some were not
+  errors: the generator had planted lines the article does not contradict.
+  The real misses were these:
+  - appended tails ("the company said in a statement on Monday", "according
+    to three people familiar with the matter") that FactCG failed and
+    Granite passed;
+  - previewed in place of released;
+  - a near-miss name inside a hyphenated tagline;
+  - an unresolved "That" in the Stanford line;
+  - a remark credited to the wrong person (Varma's remark to Truong).
+
+Seven fixes followed. Each was built in its own ms1 worktree and reviewed
+by an agent that tried to break it. Each was then fixed again, and replayed over every stored run
+(12 runs, about 8,000 real sentences and 3,500 mutations) before it was
+merged (merge 09e1216).
+
+### Credit claims to the publisher, author or speaker the article gives
+
+- A post at huggingface.co/blog/<org>/ is published by that org.
+  `python -m hyperfeed.eval.packets outlets [--write]` recomputes the outlet.
+  It was run with `--write` on the frozen packets on 2026-12-20 and changed
+  6 of them (to Liquid AI ×4, Dharma AI and Multiverse Computing). A backup
+  of the old packets is in `packets.bak-20261220`.
+- The extractor and writer prompts now say:
+  - the article's "we" is its publisher;
+  - a news outlet's own voice gets no credit;
+  - a column is credited to its named author, with the outlet;
+  - a customer gets only what the article gives it;
+  - no speaker, source, report, statement or channel may be added.
+  The writer's fact tag reads "credited to X", not "says X", because "says X" had
+  turned "Asana believes" into "Asana says".
+- A sentence that credits a checked fact to the publisher is no longer a
+  blocking name from elsewhere ("Liquid AI says"), because only the byline
+  (span 0) names the publisher. Narrow on purpose: the publisher only, and only
+  in the crediting position.
+- Hand count on 18 packets, one sample each, of shipped lines that credit
+  someone: 41 right and 70 wrong before, 118 right and 3 wrong after.
+  The extractor still follows the rules differently on each sample. Vendor
+  figures in customer stories now ship uncredited rather than credited to
+  the wrong party.
+
+### Invented specifics and swapped speakers (checks/sentences.py)
+
+All five checks are licensed by the whole article, and every pattern is narrow:
+
+- `date_unsourced` (blocking) catches a weekday used as a date that the article
+  never gives. The article licenses a day by naming it, by abbreviating it, or
+  by giving a full date that falls on it. `verify_variant` now also passes the
+  publication date (commit 09e1216).
+- `anonymous_sourcing_unsourced` (blocking) catches sourcing through
+  "people familiar with the matter" and the like. Any common wire form of
+  that sourcing in the article licenses it.
+- `statement_unsourced` (blocking) catches "in a statement" when the article
+  reports no channel of speech at all.
+- `speaker_swap` (blocking) catches a paraphrase credited to someone other
+  than the person the cited facts credit.
+- `subject_swap` is advisory only. A maker swapped for its product is true as
+  often as false.
+
+Replay results:
+
+- 0 new blocks on 8,079 real sentences and bullets.
+- Mutations newly caught:
+  - 169 of 387 invented specifics, including 21 of the 25 that shipped;
+  - 38 of 181 misattributed quotes, including Varma and Truong;
+  - 16 entity swaps;
+  - 7 fabricated quotes.
+- Granite cannot overrule a blocking check.
+
+### Decontext rewrites are checked before they are scored (stages/verify.py)
+
+A rewrite is rejected when it adds a name that no earlier story line writes, when it
+leaves a pronoun subject unresolved, or when it carries an earlier line
+verbatim. A rejected rewrite gets one batched retry. If the retry also fails,
+the line is scored behind the nearest earlier fact line and scored alone, and
+the lower score stands.
+
+Replay of 552 stored verifications, with the retry forced to fail:
+- 4 sentences are newly kept: the three BBC lines and one Mac Studio line.
+- 0 sentences are newly deleted.
+- The Stanford "That is a decline" mutation is now caught.
+
+A wrong antecedent that is a common noun rather than a name ("The researchers
+say") can still pass.
+
+### repeated_opening blocks only a stuck writer (checks/prose.py)
+
+The check now blocks only two shapes:
+- a turn said twice;
+- a restarted sentence that adds nothing.
+
+A shared subject, a shared attribution frame or parallel list items are
+reported as an advisory `shared_opening`. Verify does not repair or delete
+for an advisory.
+
+Replay: the old rule blocked 16 sentences with the deleted ones restored, and
+28 round-1 drafts. The new rule blocks 0 of each. A story that opens five lines
+with "The Guardian argues that" now ships that way. That is a listening
+problem, and the editorial review owns it.
+
+### Near-miss names inside hyphenated taglines (checks/names.py)
+
+A lowercase hyphen compound ("Next-gen") may now join a name that is already
+open. A hyphenated title (Secretary-General, Vice-President, Ex-CEO) splits a
+name. The planted change from "Next-gen AI Magic" to "Next-gen Magic" is now
+caught: 7 newly caught mutations, none lost, and no real sentence changed.
+
+### Status: previewed is not released, and exfiltration is not a rumour (checks/status.py)
+
+Rule D blocks "X previewed Y" when a cited span says the same Y was released at
+the same time.
+
+It is narrow, because no real sentence has exercised it. It stays silent on:
+- "teased";
+- a cited span that mentions preview material, a pre-release stage or a
+  limited release;
+- an object that is only partly the same thing.
+
+On a held-out probe of 45 true "previewed" sentences, rule D blocked none and
+caught 6 of 6 flips. Rule C no longer reads data leaked to an attacker or a
+third party as a rumour.
+
+Stored status_flip catches went from 124 to 128 of 152. Copilot "could" →
+"will" is no longer caught; it was caught only through the rumour misreading.
+
+### The mutation generator no longer plants true lines (eval/mutations.py)
+
+- pronoun_contradiction has conditional and attributive guards, and the
+  "voted on" line now needs a voting body.
+- The "could" → "will" flip aligns the whole verb.
+- "launched" → "announced" applies only to products, judged by the phrase's
+  head noun.
+- entity_swap matches tokens and rejects non-entities, demonyms, qualifiers
+  and halves of "X of Y" names.
+- Each run now reports planted counts per class. `diff` counts a class that
+  is newly silent as a regression.
+
+Recall from earlier baselines is not directly comparable: on baseline 5's
+inputs, pronoun plants fall from 102 to 88 and entity swaps from 161 to 152.
+
 ## Tests
 
 ```sh
