@@ -22,6 +22,18 @@ v1 lessons applied here:
   voice (a news outlet's own voice is no attribution at all), a customer
   gets only what the article gives it, and a column belongs to its author.
 
+- whose VOICE a fact is in, not just who is named in it: baseline 6 still
+  shipped "Asana says" for OpenAI's narration and "Apple says" for Ars
+  Technica's appositive. The reply says what the article is (news, opinion,
+  first_party) and each fact's voice (quoted, speech, publisher, none). In
+  a first_party article a figure or claim left in no voice defaults to the
+  publisher's, deterministically, because the prompt alone left ~72 vendor
+  claims uncredited.
+- one redraft for the facts whose voice or references checks failed
+  (checks.facts), each defect named, sent in the same conversation; a
+  correction replaces its fact only when it clears what it was sent back
+  for, and keeps the fact's id.
+
 prior_facts (an earlier edition of the same story) is used only to number the
 new facts after the old ones, so a recap fact and a new fact never share an
 id inside one edition. Prior facts are not shown to the model: the article is
@@ -30,13 +42,14 @@ the only source this stage may extract from.
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Callable, Iterable
 
 from hyperfeed import config
 from hyperfeed.providers import gateway
-from hyperfeed.records import (FACT_KINDS, FACT_ROLES, STATUS_WORDS, Fact, Figure, Source, Span,
-                               check_spans)
+from hyperfeed.records import (ARTICLE_KINDS, FACT_KINDS, FACT_ROLES, STATUS_WORDS, VOICES, Fact,
+                               Figure, Source, Span, check_spans)
 
 PURPOSE = "extract"
 # Spans shown to the model, by estimated tokens (chars / CHARS_PER_TOKEN).
@@ -81,35 +94,53 @@ Rules:
   about, if. A fact is never more certain or more general than its sentence.
 - Name the subject in full in every fact: no pronoun, and no generic noun
   standing in for a name the article gives.
-- attribution is the person or organisation the article credits with the
-  claim (a forecast, judgment, accusation, estimate, or a company's claim
-  about its own product), written as the article names them; the fact's text
-  then says who says it, with the verb the article uses.
-- Credit a claim only to the one the article credits it to: someone it
-  quotes, or reports as saying, claiming, estimating or believing it. Never
-  add a speaker, a source, a report, a statement or a channel the article
-  does not give, and never credit the article's own narration to a company
-  or person it writes about.
-- The Outlet line names the article's publisher, which is not always the
-  site the article sits on. Where the article speaks in its own voice, its
-  we, us and our are that publisher.
-- What the article says in its own voice belongs to its publisher. When the
-  publisher is a news outlet, leave attribution empty: the article states
-  the fact itself. When the publisher is an organisation writing about
-  itself, its products, its research, its customers or its partners,
-  attribute the fact to the publisher, a customer's results as the
-  publisher tells them included.
+- article says what the article is: news (a news outlet reporting on
+  others), opinion (a column, analysis, review or commentary arguing a
+  view), or first_party (an organisation writing about itself, its
+  products, its research, its customers or its partners). The Outlet line
+  names the article's publisher, which is not always the site the article
+  sits on. Where the article speaks in its own voice, its we, us and our
+  are that publisher.
+- voice says whose claim the fact is, as the article carries it:
+  quoted: the words are in quotation marks and the article gives who said
+  them. speech: the article reports a named party saying, claiming,
+  estimating, finding or believing it, and names that party as the one
+  speaking in the cited sentences. publisher: the article says it in its
+  own voice and its publisher, or an opinion piece's author, is the one
+  making the claim. none: a news outlet states it in its own voice.
+- attribution is the party the voice credits, written as the article names
+  them: the speaker for quoted and speech, the publisher or the author for
+  publisher, and empty for none. For quoted and speech the fact's text says
+  who says it, with the verb the article uses. For publisher the text
+  states the claim itself and does not name the publisher as its speaker:
+  the voice carries the credit.
+- Credit a claim only to the one the article credits it to. Never add a
+  speaker, a source, a report, a statement or a channel the article does
+  not give, and never credit the article's own narration to a company or
+  person it writes about, even one named in the same sentence.
+- In a first_party article the publisher's own claims are publisher voice,
+  credited to the publisher: its figures, benchmark results, comparisons,
+  evaluations and descriptions of its own products, and what it says a
+  customer or partner achieved, found or believes. What it plainly reports
+  doing, releasing or making available is an event in voice none. Speech is
+  only for words the article puts in a named person's mouth.
+- In an opinion article every fact that states its argument has voice
+  publisher, attributed to the author the article names, written with the
+  outlet that published it; to the outlet alone only when it names no
+  author.
 - A fact's text never names the article or the post as a speaker.
 - Never fold the article's own judgment into a fact credited to someone
   else: make the judgment a fact of its own.
-- When the article argues a view rather than reporting news (a column, an
-  analysis, a review, a commentary), every fact that states its argument is
-  attributed to the author the article names, written with the outlet that
-  published it; to the outlet alone only when the article names no author.
+- Every fact stands on its own, read without the article. Resolve every
+  pronoun, every that claim or this figure, every separate team, and every
+  reference to the article itself or its publication to what it means, and
+  cite the sentence that names it as well. When a referent cannot be
+  resolved from the article, leave the fact out.
 - role says why a listener needs the fact: {", ".join(FACT_ROLES)}.
-  event: what happened, the news itself. point: the article's own statement
-  of why it matters, what it changes, or what it concludes; only when the
-  article says so, never your own reading. cause and consequence: only when
+  event: what happened, the news itself. point: what the article itself
+  says is at stake: why it matters, what it changes, what it concludes, or
+  why it is news now; only when the article says so, never your own
+  reading, and always extracted when it does. cause and consequence: only when
   the article itself links the two. next: what is scheduled or expected to
   happen. reaction: someone's response, objection or opposing view. caveat:
   a limit the article puts on another claim. detail: supporting specifics.
@@ -149,21 +180,35 @@ def facts_schema(span_ids: list[int]) -> dict:
             "quote": {"type": ["string", "null"]},
             "speaker": {"type": ["string", "null"]},
             "role": {"type": "string", "enum": list(FACT_ROLES)},
+            "voice": {"type": "string", "enum": list(VOICES)},
             "attribution": {"type": "string"},
         },
         "required": ["text", "kind", "span_ids", "status", "names", "figures",
-                     "quote", "speaker", "role", "attribution"],
+                     "quote", "speaker", "role", "voice", "attribution"],
         "additionalProperties": False,
     }
     return {
         "type": "object",
         "properties": {
+            # First, so every voice is chosen knowing what the article is.
+            "article": {"type": "string", "enum": list(ARTICLE_KINDS)},
             "facts": {"type": "array", "maxItems": config.MAX_FACTS_PER_STORY,
                       "items": fact},
         },
-        "required": ["facts"],
+        "required": ["article", "facts"],
         "additionalProperties": False,
     }
+
+
+def redraft_schema(span_ids: list[int], numbers: list[int]) -> dict:
+    """The redraft shape: corrected facts, each naming the one it replaces."""
+    item = dict(facts_schema(span_ids)["properties"]["facts"]["items"])
+    item["properties"] = dict(item["properties"],
+                              replaces={"type": "integer", "enum": list(numbers)})
+    item["required"] = ["replaces"] + list(item["required"])
+    return {"type": "object",
+            "properties": {"facts": {"type": "array", "maxItems": len(numbers), "items": item}},
+            "required": ["facts"], "additionalProperties": False}
 
 
 def budget_spans(spans: list[Span], budget_tokens: int | None = None) -> list[Span]:
@@ -204,31 +249,72 @@ def _next_number(prior_facts: Iterable[Fact]) -> int:
     return highest + 1
 
 
-def _check_fact(fact: Fact, spans: dict[int, Span]) -> Fact:
+def _check_fact(fact: Fact, spans: dict[int, Span], first_party: bool = False) -> Fact:
     """checks.facts.check_fact, imported at call time (tests patch this hook)."""
     from hyperfeed.checks import facts as fact_checks
-    return fact_checks.check_fact(fact, spans)
+    return fact_checks.check_fact(fact, spans, first_party=first_party)
 
 
-def _fact_from_reply(item: dict, fact_id: str) -> Fact:
+def _credit_dropped(old: Fact, new: Fact, spans: dict[int, Span]) -> str | None:
+    from hyperfeed.checks import facts as fact_checks   # at call time, as _check_fact
+    return fact_checks.credit_dropped(old, new, spans)
+
+
+# Defects a redraft of the one fact can fix, and that send it back once.
+REDRAFT_CHECKS = ("voice", "references")
+
+
+def _redraft_reasons(fact: Fact) -> list[str]:
+    return [f"{name}: {fact.checks[name]['detail']}" for name in REDRAFT_CHECKS
+            if name in fact.checks and not fact.checks[name]["ok"]]
+
+
+def _opens_on(text: str, name: str) -> bool:
+    """Does `text` open on `name` (its subject is the named party)?"""
+    words = [w for w in re.split(r"[\s\-]+", name.strip()) if w]
+    pattern = r"^\W*(?:the\s+)?" + r"[\s\-]+".join(map(re.escape, words)) + r"(?![\w-])"
+    return bool(words) and re.match(pattern, text or "", re.I) is not None
+
+
+def _fact_from_reply(item: dict, fact_id: str, *, outlet: str = "",
+                     first_party: bool = False) -> Fact:
     span_ids: list[int] = []
     for sid in item["span_ids"]:
         if sid not in span_ids:
             span_ids.append(sid)
     quote = item.get("quote") or None
     speaker = item.get("speaker") or None
+    figures = [Figure(f["value"], f["unit"], f["name"]) for f in item["figures"]]
+    voice = item.get("voice") if item.get("voice") in VOICES else ""
+    attribution = (item.get("attribution") or "").strip()
+    kind = item["kind"]
+    if voice == "quoted" and not attribution and speaker:
+        attribution = speaker.strip()
+    # A first-party post's own figures and claims are its own claims. The
+    # extractor is told so and baseline 6's still shipped ~72 of them
+    # uncredited ("Testing found ... roughly 82% cost reduction" on
+    # OpenAI's post): default them to the publisher deterministically. So is
+    # what it says SOMEONE ELSE did: the trial's extractor left "Asana
+    # completed in about two weeks work it had expected to take five years"
+    # in no voice, and it led the story uncredited. Only the publisher's
+    # report of its own doing, a fact that opens on its name, stays plain.
+    if first_party and outlet and voice in ("none", "") and not attribution \
+            and (figures or kind in ("figure", "claim")
+                 or not _opens_on(item["text"], outlet)):
+        voice, attribution = "publisher", outlet
     return Fact(
         id=fact_id,
         text=item["text"].strip(),
-        kind=item["kind"],
+        kind=kind,
         span_ids=span_ids,
         status=item["status"],
         names=[n for n in item["names"] if n.strip()],
-        figures=[Figure(f["value"], f["unit"], f["name"]) for f in item["figures"]],
+        figures=figures,
         quote=quote,
         speaker=speaker,
         role=item.get("role") if item.get("role") in FACT_ROLES else "detail",
-        attribution=(item.get("attribution") or "").strip(),
+        attribution=attribution,
+        voice=voice,
     )
 
 
@@ -263,13 +349,77 @@ def extract(source: Source, *, call: Callable = gateway.json_call,
         budget_note = {"blocking": False, "shown_through": shown[-1].id,
                        "total_spans": len(source.spans),
                        "detail": "article cut at the span token budget"}
+    first_party = reply.get("article") == "first_party"
+    outlet = (source.outlet or "").strip()
     first = _next_number(prior_facts)
     out: list[Fact] = []
     for n, item in enumerate(reply["facts"]):
-        fact = _check_fact(_fact_from_reply(item, f"f{first + n}"), spans_by_id)
+        out.append(_check_fact(_fact_from_reply(item, f"f{first + n}", outlet=outlet,
+                                                first_party=first_party),
+                               spans_by_id, first_party=first_party))
+    out = _redraft(out, reply, messages, shown, spans_by_id, call,
+                   outlet=outlet, first_party=first_party)
+    for fact in out:
         if budget_note is not None:
             fact.checks["span_budget"] = dict(budget_note)
-        out.append(fact)
+    return out
+
+
+def _redraft(facts: list[Fact], reply: dict, messages: list[dict], shown: list[Span],
+             spans: dict[int, Span], call: Callable, *, outlet: str,
+             first_party: bool) -> list[Fact]:
+    """Send the facts whose voice or references failed back ONCE, each with
+    its defect named, and keep a correction only when it clears what it was
+    sent back for. A correction keeps its fact's id. What the extractor
+    cannot correct stays as it was, with its checks: a blocking defect
+    withholds it from the writer, an advisory one is the record. Bad output
+    on the redraft keeps the originals, and so does a transport or provider
+    fault: the first reply is already in hand and the redraft is optional.
+    A correction that drops a credit the source still shows is refused
+    (checks.facts.credit_dropped)."""
+    numbered = {n + 1: f for n, f in enumerate(facts) if _redraft_reasons(f)}
+    if not numbered:
+        return facts
+    lines = [f"{n}: {', '.join(_redraft_reasons(f))}" for n, f in numbered.items()]
+    ask = ("Some facts in your list were rejected, each given as data after its "
+           "number in your list: [" + " | ".join(lines) + "]. Reply with a corrected "
+           "version of each one you can correct, with replaces set to its number: "
+           "credit it to whoever the cited sentences show speaking, or give it the "
+           "voice the article itself speaks in, and make it stand on its own. Leave "
+           "out any you cannot correct.")
+    convo = messages + [{"role": "assistant", "content": json.dumps(reply)},
+                        {"role": "user", "content": ask}]
+    try:
+        fixed = call(PURPOSE, convo, redraft_schema([s.id for s in shown], list(numbered)),
+                     name="extract_redraft")
+    except BAD_OUTPUT:
+        return facts
+    except gateway.ConfigError:
+        raise
+    except gateway.GatewayError as exc:
+        for f in numbered.values():
+            f.checks["redraft"] = {"ok": False, "detail": f"redraft not run "
+                                   f"({getattr(exc, 'kind', 'error')}: {type(exc).__name__})"}
+        return facts
+    out = list(facts)
+    for item in fixed["facts"]:
+        n = item.get("replaces")
+        if n not in numbered:
+            continue
+        old = numbered[n]
+        new = _check_fact(_fact_from_reply(item, old.id, outlet=outlet,
+                                           first_party=first_party), spans,
+                          first_party=first_party)
+        sent_for = [name for name in REDRAFT_CHECKS
+                    if name in old.checks and not old.checks[name]["ok"]]
+        cleared = all(new.checks.get(name, {"ok": True})["ok"] for name in sent_for)
+        if cleared and (new.ok or not old.ok) and not _credit_dropped(old, new, spans):
+            new.checks["redraft"] = {"ok": True, "detail": "replaced after: "
+                                     + "; ".join(_redraft_reasons(old))}
+            out[n - 1] = new
+    for n, f in numbered.items():
+        if out[n - 1] is f:
+            f.checks["redraft"] = {"ok": False, "detail": "kept after a failed redraft"}
     return out
 
 
@@ -298,7 +448,7 @@ if __name__ == "__main__":
                            "names": ["Harbor Robotics", "Tern 3"], "figures": [],
                            "quote": None, "speaker": None}]}
 
-    _check_fact = lambda fact, spans: fact  # noqa: E731  (offline: no checks module needed)
+    _check_fact = lambda fact, spans, first_party=False: fact  # noqa: E731  (offline)
     got = extract(src, call=stub, prior_facts=[Fact("f4", "x", "event", [1])])
     assert [f.id for f in got] == ["f5"] and got[0].span_ids == [1], got
     assert len(budget_spans([Span(i, "word " * 400) for i in range(1, 200)])) < 199

@@ -27,7 +27,7 @@ def source(spans=SPANS):
 def fact_item(text="Harbor Robotics will ship the Tern 3 arm in March.", span_ids=(1,), **kw):
     item = {"text": text, "kind": "event", "span_ids": list(span_ids), "status": "announced",
             "names": ["Harbor Robotics", "Tern 3"], "figures": [], "quote": None, "speaker": None,
-            "role": "event", "attribution": ""}
+            "role": "event", "voice": "none", "attribution": ""}
     item.update(kw)
     return item
 
@@ -42,6 +42,8 @@ class Stub:
         reply = self.replies.pop(0)
         if isinstance(reply, Exception):
             raise reply
+        if name == "extract_facts" and isinstance(reply, dict) and "article" not in reply:
+            reply = {"article": "news", **reply}
         # Every reply a stub hands back must satisfy the schema it was given.
         assert gateway.validate(reply, schema) == [], gateway.validate(reply, schema)
         return reply
@@ -51,7 +53,7 @@ class Stub:
 def passthrough_checks(monkeypatch):
     seen = []
 
-    def check(fact, spans):
+    def check(fact, spans, first_party=False):
         seen.append((fact.id, sorted(spans)))
         if "invented" in fact.text:
             fact.ok = False
@@ -81,9 +83,10 @@ def test_schema_enums_are_the_real_span_ids_and_caps_the_fact_count():
 
 def test_a_span_id_outside_the_enum_is_a_schema_violation():
     schema = ex.facts_schema([1, 2, 3])
-    assert gateway.validate({"facts": [fact_item(span_ids=[4])]}, schema)
-    assert gateway.validate({"facts": [fact_item(span_ids=[])]}, schema)
-    assert gateway.validate({"facts": [fact_item(span_ids=[3])]}, schema) == []
+    assert gateway.validate({"article": "news", "facts": [fact_item(span_ids=[4])]}, schema)
+    assert gateway.validate({"article": "news", "facts": [fact_item(span_ids=[])]}, schema)
+    assert gateway.validate({"article": "news", "facts": [fact_item(span_ids=[3])]},
+                            schema) == []
 
 
 def test_prompt_shows_numbered_spans():
@@ -216,8 +219,193 @@ def test_attribution_rules_name_the_publisher_the_author_and_the_customer():
     # Ars spoke in its own voice.
     system = " ".join(ex.SYSTEM_PROMPT.lower().split())
     assert "we, us and our are that publisher" in system
-    assert "customers or its partners" in system and "attribute the fact to the publisher" in system
+    assert "customers or its partners" in system and "credited to the publisher" in system
     assert "never names the article or the post as a speaker" in system
     assert "never fold the article's own judgment into a fact credited to someone else" in system
     assert "author the article names" in system
     assert "never add a" in system
+
+
+# ------------------------------------------------- voice and the redraft
+
+ARS = [Span(1, "Today, Apple announced two new chips: the M6, and the M5 Ultra, now the "
+               "most powerful chip in the lineup for most things."),
+       Span(2, "Apple claims the M6 is up to 40 percent faster than the M4."),
+       Span(3, "The experience changed which projects the company believes are practical.")]
+
+
+def ars(outlet="Ars Technica"):
+    return Source("https://example.test/mac", "Apple leans into local AI", outlet,
+                  "2026-12-01", " ".join(s.text for s in ARS), list(ARS))
+
+
+@pytest.fixture
+def real_checks(monkeypatch):
+    from hyperfeed.checks import facts as fact_checks
+    monkeypatch.setattr(ex, "_check_fact", lambda f, spans, first_party=False:
+                        fact_checks.check_fact(f, spans, first_party=first_party))
+
+
+def test_schema_asks_for_the_article_kind_first_and_a_voice_on_every_fact():
+    from hyperfeed.records import ARTICLE_KINDS, VOICES
+    schema = ex.facts_schema([1, 2])
+    assert list(schema["properties"])[0] == "article"
+    assert schema["properties"]["article"]["enum"] == list(ARTICLE_KINDS)
+    assert "article" in schema["required"]
+    item = schema["properties"]["facts"]["items"]
+    assert item["properties"]["voice"]["enum"] == list(VOICES) and "voice" in item["required"]
+
+
+def test_a_quote_with_no_attribution_is_credited_to_its_speaker():
+    stub = Stub({"facts": [fact_item("Ada Moss said the arm was built for small shops.", [3],
+                                     kind="quote", quote="built for small shops",
+                                     speaker="Ada Moss", voice="quoted")]})
+    got = ex.extract(source(), call=stub)
+    assert (got[0].voice, got[0].attribution) == ("quoted", "Ada Moss")
+
+
+def test_a_first_party_figure_left_in_no_voice_is_the_publishers():
+    # Baseline 6: "Testing found ... roughly 82% cost reduction" shipped
+    # uncredited from OpenAI's own post in all three samples.
+    figure = fact_item("The Tern 3 arm costs $4,200.", [2], kind="figure",
+                       figures=[{"value": "$4,200", "unit": "USD", "name": "Tern 3"}])
+    claim = fact_item("The arm was built for small shops.", [3], kind="claim")
+    customer = fact_item("Harbor Robotics will ship the Tern 3 arm in March.")
+    own = fact_item("Example.test will ship the Tern 3 arm in March.")
+    stub = Stub({"article": "first_party", "facts": [figure, claim, customer, own]})
+    got = ex.extract(source(), call=stub)
+    # A customer's achievement is the publisher's claim; the publisher's
+    # report of its own doing, opening on its name, stays plain.
+    assert [(f.voice, f.attribution) for f in got] == [
+        ("publisher", "example.test"), ("publisher", "example.test"),
+        ("publisher", "example.test"), ("none", "")]
+    stub = Stub({"article": "news", "facts": [figure]})
+    assert ex.extract(source(), call=stub)[0].voice == "none"
+
+
+def test_a_misattributed_fact_is_sent_back_once_and_the_correction_keeps_its_id(real_checks):
+    # Baseline 6's Mac story: "Apple says the M5 Ultra is now the most
+    # powerful chip", where Ars Technica said it.
+    wrong = fact_item("Apple says the M5 Ultra is now the most powerful chip in the lineup "
+                      "for most things.", [1], kind="claim", names=["Apple", "M5 Ultra"],
+                      status="n/a", voice="speech", attribution="Apple")
+    right = fact_item("Apple claims the M6 is up to 40 percent faster than the M4.", [2],
+                      kind="claim", names=["Apple", "M6", "M4"], status="n/a",
+                      voice="speech", attribution="Apple",
+                      figures=[{"value": "40 percent", "unit": "%", "name": "M6"}])
+    fixed = dict(wrong, text="The M5 Ultra is now the most powerful chip in the lineup for "
+                 "most things.", names=["M5 Ultra"], voice="none", attribution="", replaces=1)
+    stub = Stub({"facts": [wrong, right]}, {"facts": [fixed]})
+    got = ex.extract(ars(), call=stub)
+    assert [c["name"] for c in stub.calls] == ["extract_facts", "extract_redraft"]
+    redraft = stub.calls[1]
+    assert redraft["messages"][-2]["role"] == "assistant"
+    assert "1: voice" in redraft["messages"][-1]["content"]
+    assert redraft["schema"]["properties"]["facts"]["items"]["properties"]["replaces"]["enum"] == [1]
+    assert [f.id for f in got] == ["f1", "f2"]
+    assert (got[0].voice, got[0].attribution) == ("none", "")
+    assert got[0].checks["voice"]["ok"] and got[0].checks["redraft"]["ok"]
+    assert got[1].checks["voice"]["ok"] and "redraft" not in got[1].checks
+
+
+def test_nothing_to_correct_makes_no_redraft_call(real_checks):
+    right = fact_item("Apple claims the M6 is up to 40 percent faster than the M4.", [2],
+                      kind="claim", names=["Apple", "M6", "M4"], status="n/a",
+                      voice="speech", attribution="Apple",
+                      figures=[{"value": "40 percent", "unit": "%", "name": "M6"}])
+    stub = Stub({"facts": [right]})
+    ex.extract(ars(), call=stub)
+    assert len(stub.calls) == 1
+
+
+def test_an_uncorrected_voice_is_kept_and_an_uncorrected_reference_is_withheld(real_checks):
+    wrong = fact_item("Apple says the M5 Ultra is now the most powerful chip in the lineup "
+                      "for most things.", [1], kind="claim", names=["Apple", "M5 Ultra"],
+                      status="n/a", voice="speech", attribution="Apple")
+    orphan = fact_item("That claim was later changed quite quietly.", [3], kind="claim",
+                       names=[], status="n/a")
+    # The redraft repeats the same mistakes: nothing it returns is kept.
+    stub = Stub({"facts": [wrong, orphan]},
+                {"facts": [dict(wrong, replaces=1), dict(orphan, replaces=2)]})
+    got = ex.extract(ars(), call=stub)
+    assert got[0].ok and not got[0].checks["voice"]["ok"]          # advisory: kept
+    assert not got[1].ok and not got[1].checks["references"]["ok"]  # blocking: withheld
+    assert not got[0].checks["redraft"]["ok"] and not got[1].checks["redraft"]["ok"]
+
+
+def test_bad_output_on_the_redraft_keeps_the_originals(real_checks):
+    wrong = fact_item("Apple says the M5 Ultra is now the most powerful chip in the lineup "
+                      "for most things.", [1], kind="claim", names=["Apple", "M5 Ultra"],
+                      status="n/a", voice="speech", attribution="Apple")
+    stub = Stub({"facts": [wrong]}, gateway.Truncated("cut"))
+    got = ex.extract(ars(), call=stub)
+    assert got[0].attribution == "Apple" and len(stub.calls) == 2
+
+
+def test_a_customer_narrated_by_the_publisher_is_not_its_speaker(real_checks):
+    # Baseline 6: "Asana says ..." for "the company believes" in OpenAI's
+    # own customer story.
+    fact = fact_item("Asana believes the projects are practical.", [3], kind="claim",
+                     names=["Asana"], status="n/a", voice="speech", attribution="Asana")
+    stub = Stub({"article": "first_party", "facts": [fact]},
+                {"facts": [dict(fact, voice="publisher", attribution="OpenAI", replaces=1)]})
+    got = ex.extract(ars(outlet="OpenAI"), call=stub)
+    assert (got[0].voice, got[0].attribution) == ("publisher", "OpenAI")
+
+
+def test_the_prompt_defines_the_voices_and_the_stakes():
+    system = " ".join(ex.SYSTEM_PROMPT.lower().split())
+    for v in ("quoted:", "speech:", "publisher:", "none:"):
+        assert v in system
+    assert "even one named in the same sentence" in system
+    assert "stands on its own" in system
+    assert "why it is news now" in system
+
+
+
+def test_a_transport_fault_on_the_redraft_keeps_the_first_reply(real_checks):
+    wrong = fact_item("Apple says the M5 Ultra is now the most powerful chip in the lineup "
+                      "for most things.", [1], kind="claim", names=["Apple", "M5 Ultra"],
+                      status="n/a", voice="speech", attribution="Apple")
+    ok = fact_item("Apple claims the M6 is up to 40 percent faster than the M4.", [2],
+                   kind="claim", names=["Apple", "M6", "M4"], status="n/a",
+                   voice="speech", attribution="Apple",
+                   figures=[{"value": "40 percent", "unit": "%", "name": "M6"}])
+    stub = Stub({"facts": [wrong, ok]}, gateway.TransportFault("connection reset by peer"))
+    got = ex.extract(ars(), call=stub)
+    assert [f.id for f in got] == ["f1", "f2"] and got[1].ok
+    assert "redraft not run (transport" in got[0].checks["redraft"]["detail"]
+
+
+def test_a_correction_that_drops_a_credit_the_source_shows_is_not_used(real_checks):
+    spans = [Span(1, "The piece quotes James Maynard, who has won the Fields Medal, the highest "
+                     "prize in mathematics, who said he has been soul-searching.")]
+    src = Source("https://example.test/math", "AI and maths", "Quanta", "2026-12-01",
+                 spans[0].text, spans)
+    right = fact_item("James Maynard said he has been soul-searching.", [1], kind="claim",
+                      names=["James Maynard"], status="n/a", voice="speech",
+                      attribution="James Maynard")
+    gone = dict(right, text="Fields Medal winner James Maynard has been soul-searching.",
+                voice="none", attribution="", replaces=1)
+    stub = Stub({"facts": [right]}, {"facts": [gone]})
+    got = ex.extract(src, call=stub)
+    # The voice check misfires on the nested appositive and sends it back.
+    assert [c["name"] for c in stub.calls] == ["extract_facts", "extract_redraft"]
+    assert (got[0].voice, got[0].attribution) == ("speech", "James Maynard")
+    assert got[0].checks["redraft"]["detail"] == "kept after a failed redraft"
+
+
+
+def test_the_redraft_ask_has_no_worked_examples_and_no_length_target(real_checks):
+    wrong = fact_item("Apple says the M5 Ultra is now the most powerful chip in the lineup "
+                      "for most things.", [1], kind="claim", names=["Apple", "M5 Ultra"],
+                      status="n/a", voice="speech", attribution="Apple")
+    stub = Stub({"facts": [wrong]}, {"facts": []})
+    ex.extract(ars(), call=stub)
+    ask = stub.calls[1]["messages"][-1]["content"]
+    text = ask[:ask.index("[")] + ask[ask.rindex("]") + 1:]     # minus the data
+    low = text.lower()
+    assert '"' not in text and "\u201c" not in text
+    for marker in ("for example", "e.g.", "such as", "for instance", "like this"):
+        assert marker not in low
+    assert not re.search(r"\b(words?|seconds?|minutes?|at least)\b", low), text

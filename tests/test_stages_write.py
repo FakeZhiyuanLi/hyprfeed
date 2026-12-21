@@ -70,7 +70,9 @@ def test_citing_an_unoffered_fact_is_a_schema_violation():
     assert gateway.validate(bad, schema)
     bad = reply(bullets=[{"text": "x.", "fact_ids": []}])
     assert gateway.validate(bad, schema)  # a bullet must cite
-    assert gateway.validate(reply(headline="x" * 121), schema)
+    # The headline ceiling is checked after the reply, never by the schema.
+    assert gateway.validate(reply(headline="x" * 121), schema) == []
+    assert wr.headline_problem("x" * 121) and not wr.headline_problem("x" * 120)
 
 
 @pytest.mark.parametrize("n,expected", [(1, 4), (3, 8), (6, 14), (12, 14)])
@@ -173,6 +175,17 @@ def test_prompts_have_no_worked_examples_and_no_length_target():
         assert not re.search(r"\b(words?|seconds?|minutes?|at least)\b", low), text
 
 
+
+def test_repair_prompts_have_no_worked_examples_and_no_length_target():
+    # The page and credit repairs are prompts too (review of 344af89).
+    for text in (wr.PAGE_REPAIR, wr.CREDIT_REPAIR):
+        assert QUOTED.findall(text) == [], QUOTED.findall(text)
+        low = text.lower()
+        for marker in ("for example", "e.g.", "such as", "for instance", "like this"):
+            assert marker not in low
+        assert not re.search(r"\b(words?|seconds?|minutes?|at least)\b", low), text
+
+
 def test_spoken_text_is_requested_as_an_array():
     schema = wr.variant_schema(["f1"])
     assert schema["properties"]["sentences"]["type"] == "array"
@@ -206,3 +219,263 @@ def test_writer_may_not_add_or_move_an_attribution():
     # back as "X says" for what the article had X believe or hope.
     f = Fact("f1", "Asana believes it can.", "claim", [1], attribution="Asana")
     assert "credited to Asana" in wr.fact_lines([f], set()) and "says" not in wr.fact_lines([f], set())
+
+
+# ------------------------------------------------------------- the page
+
+CREDITED = [
+    Fact("f1", "Kiro now offers the GPT-5.6 models.", "event", [1], status="available"),
+    Fact("f2", "Testing found GPT-5.6 Terra completed tasks at roughly 82% lower cost.",
+         "figure", [2], voice="publisher", attribution="OpenAI"),
+]
+
+
+def page(headline="Kiro now offers the GPT-5.6 models",
+         bullet="Testing found GPT-5.6 Terra cut costs by roughly 82%."):
+    return reply(headline=headline,
+                 bullets=[{"text": bullet, "fact_ids": ["f2"]}],
+                 sentences=[{"text": "Kiro now offers the GPT-5.6 models.", "type": "fact",
+                             "fact_ids": ["f1"]},
+                            {"text": "OpenAI says its testing found GPT-5.6 Terra completed "
+                                     "tasks at roughly 82% lower cost.", "type": "fact",
+                             "fact_ids": ["f2"]}])
+
+
+def test_the_headline_has_no_length_in_the_schema():
+    # A maxLength made the decoder stop mid-word: "...$500 billion in compute-as-".
+    assert "maxLength" not in wr.variant_schema(["f1"])["properties"]["headline"]
+
+
+def test_a_long_headline_is_repaired_in_place_and_the_story_is_kept():
+    long_ = "Harbor Robotics will ship the Tern 3 arm in March " + "and more " * 12
+    fixed = {"headline": "Harbor ships the Tern 3 in March",
+             "bullets": [{"text": "The Tern 3 ships in March.", "fact_ids": ["f1"]}]}
+    stub = Stub(reply(headline=long_.strip()), fixed)
+    v = wr.write_variant("s1", "full", FACTS, title="Harbor ships Tern 3", call=stub)
+    assert [c["name"] for c in stub.calls] == ["write_full", "write_page"]
+    assert v.headline == "Harbor ships the Tern 3 in March"
+    assert [s.text for s in v.sentences][0] == "Harbor Robotics will ship the Tern 3 arm in March."
+    assert "headline is" in stub.calls[1]["messages"][-1]["content"]
+    assert "sentences" not in stub.calls[1]["schema"]["properties"]
+
+
+def test_a_headline_still_long_after_the_repair_ships_whole_never_cut():
+    long_ = ("Harbor Robotics will ship the Tern 3 arm in March " + "and more " * 12).strip()
+    stub = Stub(reply(headline=long_), {"headline": long_ + " still", "bullets": []})
+    v = wr.write_variant("s1", "full", FACTS, title="Harbor ships Tern 3", call=stub)
+    assert v.headline == long_ and not v.dropped
+    assert v.detail.startswith("page: the headline is")
+
+
+def test_a_bullet_stating_a_credited_claim_must_name_whose_it_is():
+    # Baseline 6, Kiro: "Testing found ... roughly 82% cost reduction" on the
+    # page with no credit while the spoken line said "OpenAI says".
+    fixed = {"headline": "Kiro now offers the GPT-5.6 models",
+             "bullets": [{"text": "OpenAI says its testing found GPT-5.6 Terra cut costs by "
+                                  "roughly 82%.", "fact_ids": ["f2"]}]}
+    stub = Stub(page(), fixed)
+    v = wr.write_variant("s1", "full", CREDITED, title="GPT-5.6 in Kiro", call=stub)
+    assert "bullet 1 states f2 without naming OpenAI" in stub.calls[1]["messages"][-1]["content"]
+    assert v.bullets[0].text.startswith("OpenAI says") and not v.detail
+
+
+def test_a_page_that_credits_its_claims_needs_no_repair():
+    stub = Stub(page(bullet="OpenAI's testing found GPT-5.6 Terra cut costs by roughly 82%."))
+    wr.write_variant("s1", "full", CREDITED, title="GPT-5.6 in Kiro", call=stub)
+    assert len(stub.calls) == 1
+
+
+def test_a_headline_stating_a_credited_figure_must_name_whose_it_is():
+    assert wr.credit_problems("GPT-5.6 Terra cuts costs by roughly 82%", [],
+                              {f.id: f for f in CREDITED})
+    assert not wr.credit_problems("OpenAI says GPT-5.6 Terra cuts costs by roughly 82%", [],
+                                  {f.id: f for f in CREDITED})
+    # An uncredited fact needs no credit.
+    plain = [Fact("f2", "GPT-5.6 Terra completed tasks at roughly 82% lower cost.", "figure", [2])]
+    assert not wr.credit_problems("GPT-5.6 Terra cuts costs by roughly 82%", [],
+                                  {f.id: f for f in plain})
+
+
+def test_a_repair_that_does_not_help_is_not_used():
+    stub = Stub(page(), {"headline": "x", "bullets": [{"text": "Costs fell roughly 82%.",
+                                                       "fact_ids": ["f2"]}]})
+    v = wr.write_variant("s1", "full", CREDITED, title="GPT-5.6 in Kiro", call=stub)
+    assert v.headline == "Kiro now offers the GPT-5.6 models"
+    assert v.detail.startswith("page: bullet 1 states f2")
+
+
+def test_bad_output_on_the_page_repair_keeps_the_draft():
+    stub = Stub(page(), gateway.Truncated("cut"))
+    v = wr.write_variant("s1", "full", CREDITED, title="GPT-5.6 in Kiro", call=stub)
+    assert not v.dropped and v.bullets[0].text.startswith("Testing found")
+
+
+def test_fact_tags_carry_the_voice():
+    lines = wr.fact_lines(CREDITED + [FACTS[3]], set())
+    assert "f2 (role detail; figure; status n/a; voice publisher, credited to OpenAI)" in lines
+    assert "voice quoted, credited to Ada Moss" in lines
+    assert "f1 (role detail; event; status available):" in lines
+
+
+def test_the_writer_is_told_to_credit_by_voice_carry_credit_and_keep_the_stakes():
+    rules = " ".join(wr.RULES.lower().split())
+    assert "credit each fact as its voice says" in rules
+    assert "read alone, without the spoken story" in rules
+    assert "keep every hedge and limit the fact has, in the headline and bullets" in rules
+    assert "never add a stake, a lesson or a significance of your own" in rules
+    assert "never name someone by surname alone" in rules
+
+
+def test_a_run_of_uncredited_vendor_claims_is_credited_in_place():
+    # Trial 2, QAH: eight spoken lines of Multiverse Computing's own results
+    # stated as fact. One credit may carry to the next sentence, no further.
+    facts = [Fact("f1", "Kiro now offers the GPT-5.6 models.", "event", [1], status="available"),
+             Fact("f2", "GPT-5.6 Terra completed tasks at roughly 82% lower cost.", "figure", [2],
+                  voice="publisher", attribution="OpenAI"),
+             Fact("f3", "GPT-5.6 delivers more useful work from every token.", "claim", [3],
+                  voice="publisher", attribution="OpenAI")]
+    sentences = [{"text": "Kiro now offers the GPT-5.6 models.", "type": "fact", "fact_ids": ["f1"]},
+                 {"text": "OpenAI says GPT-5.6 Terra completed tasks at roughly 82% lower cost.",
+                  "type": "fact", "fact_ids": ["f2"]},
+                 {"text": "GPT-5.6 delivers more useful work from every token.", "type": "fact",
+                  "fact_ids": ["f3"]},
+                 {"text": "GPT-5.6 Terra completed tasks at roughly 82% lower cost.", "type": "fact",
+                  "fact_ids": ["f2"]}]
+    draft = reply(headline="Kiro now offers the GPT-5.6 models", bullets=[], sentences=sentences)
+    fixed = {"sentences": [{"index": 3, "text": "OpenAI says Terra did it at roughly 82% lower cost."}]}
+    stub = Stub(draft, fixed)
+    v = wr.write_variant("s1", "full", facts, title="GPT-5.6 in Kiro", call=stub)
+    assert [c["name"] for c in stub.calls] == ["write_full", "write_credit"]
+    enum = stub.calls[1]["schema"]["properties"]["sentences"]["items"]["properties"]["index"]["enum"]
+    assert enum == [3], "sentence 2 rides on sentence 1's credit; sentence 3 does not"
+    assert v.sentences[3].text.startswith("OpenAI says") and v.sentences[2].text.startswith("GPT")
+    assert not v.detail
+
+
+def test_a_credit_rewrite_that_names_no_one_is_not_used():
+    facts = [Fact("f2", "GPT-5.6 Terra completed tasks at roughly 82% lower cost.", "figure", [2],
+                  voice="publisher", attribution="OpenAI")]
+    draft = reply(headline="GPT-5.6 Terra is cheaper", bullets=[], sentences=[
+        {"text": "GPT-5.6 Terra completed tasks at roughly 82% lower cost.", "type": "fact",
+         "fact_ids": ["f2"]}])
+    stub = Stub(draft, {"headline": "OpenAI says GPT-5.6 Terra is cheaper", "bullets": []},
+                {"sentences": [{"index": 0, "text": "Terra was cheaper."}]})
+    v = wr.write_variant("s1", "full", facts, title="GPT-5.6 in Kiro", call=stub)
+    assert v.sentences[0].text.startswith("GPT-5.6 Terra completed")
+    assert "sentence 0 states f2 as fact" in v.detail
+
+
+def test_a_party_inside_a_product_name_is_not_a_credit():
+    # Trial 3: "Asana completed ... using OpenAI Codex" passed as naming OpenAI.
+    assert not wr.names_party("Asana finished the work using OpenAI Codex.", "OpenAI")
+    assert wr.names_party("OpenAI says Asana finished the work.", "OpenAI")
+    assert wr.names_party("According to OpenAI's post, Asana finished.", "OpenAI")
+    assert wr.names_party("The ONS said prices rose.", "Office for National Statistics")
+
+
+def test_a_noun_or_participle_is_not_a_credit():
+    facts = {"f1": Fact("f1", "Asana finished work it had expected to take five years.", "claim",
+                        [1], voice="publisher", attribution="OpenAI")}
+    assert wr.credit_problems("Asana finished work it had expected to take five years", [], facts)
+    assert wr.credit_problems("", [("Costs beat Asana's estimate.", ["f1"])], facts)
+
+
+def test_a_credit_to_the_wrong_party_does_not_satisfy_credit_carry():
+    # Trial 4: the page repair wrote "Asana says ..." over OpenAI's narration.
+    facts = {"f9": Fact("f9", "The experience changed which projects Asana believes are practical.",
+                        "claim", [18], voice="publisher", attribution="OpenAI")}
+    assert wr.credit_problems("", [("Asana says the experience changed which projects are "
+                                    "practical.", ["f9"])], facts)
+    assert not wr.credit_problems("", [("OpenAI says the experience changed which projects "
+                                        "Asana believes are practical.", ["f9"])], facts)
+    # Trial 5: a believer named with an adverb is still not the party.
+    assert wr.credit_problems("", [("Asana now believes different projects are practical.",
+                                    ["f9"])], facts)
+    # Read alone, "the company" names no one; nor does an outlet's credit.
+    assert wr.credit_problems("", [("The company says the experience changed things.",
+                                    ["f9"])], facts)
+    assert wr.credit_problems("", [("The Verge says the experience changed which projects "
+                                    "are practical.", ["f9"])], facts)
+
+
+
+def test_a_referring_credit_in_speech_counts_only_after_the_party_is_named():
+    facts = {"f2": Fact("f2", "Asana finished five years of work in two weeks.", "claim", [2],
+                        voice="publisher", attribution="OpenAI")}
+    after = [("OpenAI published a customer story.", "fact", []),
+             ("The company says Asana finished five years of work in two weeks.", "fact", ["f2"])]
+    assert wr.spoken_credit_problems(after, facts) == {}
+    alone = [("Kiro now offers the models.", "fact", []),
+             ("The company says Asana finished five years of work in two weeks.", "fact", ["f2"])]
+    assert 1 in wr.spoken_credit_problems(alone, facts)
+    later = [("OpenAI published a customer story.", "fact", []),
+             ("Kiro now offers the models.", "fact", []),
+             ("The company says Asana finished five years of work in two weeks.", "fact", ["f2"])]
+    assert wr.spoken_credit_problems(later, facts) == {}
+    # A title or an acronym the facts use is not another party.
+    ft = {"f4": Fact("f4", "The FT reports the team was split up.", "claim", [1],
+                     voice="speech", attribution="FT")}
+    assert not wr.credit_problems("", [("The Financial Times says the team was split up.",
+                                        ["f4"])], ft)
+    faa = {"f9": Fact("f9", "Bryan Bedford said the system must be updated.", "claim", [1],
+                      voice="speech", attribution="Bryan Bedford")}
+    assert not wr.credit_problems("", [("The FAA Administrator told a House committee the "
+                                        "system must be updated.", ["f9"])], faa)
+    ttp = {"f7": Fact("f7", "Katie Paul, director of the Tech Transparency Project, says every "
+                            "ad it saw sexualizes women.", "claim", [1], voice="speech",
+                      attribution="Katie Paul")}
+    assert not wr.credit_problems("", [("The Tech Transparency Project says every ad it saw "
+                                        "sexualizes women.", ["f7"])], ttp)
+    shop = {"f7": Fact("f7", "Javed Shafi hopes nobody tries to destroy the artwork.", "claim",
+                       [1], voice="speech", attribution="Javed Shafi")}
+    assert not wr.credit_problems("", [("The shop owner says he hopes nobody tries to destroy "
+                                        "the artwork.", ["f7"])], shop)
+    verge = [("The Verge says Asana finished five years of work in two weeks.", "fact", ["f2"])]
+    assert 0 in wr.spoken_credit_problems(verge, facts)
+
+
+def test_a_transport_fault_on_a_repair_keeps_the_draft():
+    long_ = ("Harbor Robotics will ship the Tern 3 arm in March " + "and more " * 12).strip()
+    stub = Stub(reply(headline=long_), gateway.TransportFault("connection reset by peer"))
+    v = wr.write_variant("s1", "full", FACTS, title="Harbor ships Tern 3", call=stub)
+    assert not v.dropped and v.headline == long_
+    assert "page repair not run (transport" in v.detail
+    facts = [Fact("f2", "GPT-5.6 Terra completed tasks at roughly 82% lower cost.", "figure", [2],
+                  voice="publisher", attribution="OpenAI")]
+    draft = reply(headline="OpenAI says Terra is cheaper", bullets=[], sentences=[
+        {"text": "GPT-5.6 Terra completed tasks at roughly 82% lower cost.", "type": "fact",
+         "fact_ids": ["f2"]}])
+    stub = Stub(draft, gateway.TransportFault("connection reset by peer"))
+    v = wr.write_variant("s1", "full", facts, title="GPT-5.6 in Kiro", call=stub)
+    assert not v.dropped and "credit repair not run (transport" in v.detail
+    with pytest.raises(gateway.ConfigError):
+        wr.write_variant("s1", "full", facts, title="GPT-5.6 in Kiro",
+                         call=Stub(draft, gateway.ConfigError("no model")))
+
+
+def test_a_page_repair_that_deletes_a_bullet_is_not_used():
+    facts = [Fact("f1", "Kiro now offers the GPT-5.6 models.", "event", [1], status="available"),
+             Fact("f2", "GPT-5.6 Terra completed tasks at roughly 82% lower cost.", "figure", [2],
+                  voice="publisher", attribution="OpenAI")]
+    draft = reply(headline="Kiro now offers the GPT-5.6 models",
+                  bullets=[{"text": "GPT-5.6 Terra cut costs by roughly 82%.", "fact_ids": ["f2"]},
+                           {"text": "Kiro now offers the GPT-5.6 models.", "fact_ids": ["f1"]}],
+                  sentences=[{"text": "Kiro now offers the GPT-5.6 models.", "type": "fact",
+                              "fact_ids": ["f1"]},
+                             {"text": "OpenAI says GPT-5.6 Terra completed tasks at roughly 82% "
+                                      "lower cost.", "type": "fact", "fact_ids": ["f2"]}])
+    stub = Stub(draft, {"headline": "Kiro now offers the GPT-5.6 models", "bullets": []})
+    v = wr.write_variant("s1", "full", facts, title="GPT-5.6 in Kiro", call=stub)
+    assert [b.text for b in v.bullets] == ["GPT-5.6 Terra cut costs by roughly 82%.",
+                                           "Kiro now offers the GPT-5.6 models."]
+
+
+
+def test_a_sentence_that_is_not_one_earns_the_redraft():
+    # Trial 5, Mac: one spoken "sentence" reading "type", citing eight facts.
+    bad = reply(sentences=[{"text": "type", "type": "fact", "fact_ids": ["f1"]}])
+    stub = Stub(bad, reply())
+    v = wr.write_variant("s1", "full", FACTS, title="Harbor ships Tern 3", call=stub)
+    assert [c["name"] for c in stub.calls] == ["write_full", "write_full"]
+    assert "not a spoken sentence" in stub.calls[1]["messages"][-1]["content"]
+    assert not v.dropped and v.sentences[0].text != "type"

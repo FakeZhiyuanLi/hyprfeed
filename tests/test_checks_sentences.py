@@ -1337,3 +1337,34 @@ def test_sourcing_refused_names_the_reporter_not_the_actor():
                            "to people familiar with the plans.", ["f1"]), checked, spans)
     [d] = [d for d in out if d.check == "anonymous_sourcing_unsourced"]
     assert d.blocking and "'Bloomberg'" in d.detail, d
+# --- fix6/extract-write: a publisher-voice fact may report a customer belief
+
+def test_a_publisher_credited_fact_may_say_who_believes_it():
+    """OpenAI's post says "the company believes", the company being Asana.
+    The fact credits OpenAI and has Asana believe it, so a sentence saying
+    the same is not a swapped speaker. A sentence that has a customer SAY
+    what the cited fact never has it say is still one."""
+    spans = {0: Span(0, "This article was published by OpenAI."),
+             1: Span(1, "Asana removed Enzyme in two weeks."),
+             2: Span(2, "The experience changed which projects the company believes are practical."),
+             3: Span(3, "Stampli trimmed its launch to six weeks.")}
+    f = check_fact(Fact("f1", "The experience changed which projects Asana believes are practical.",
+                        "claim", [2], names=["Asana"], attribution="OpenAI", voice="publisher"),
+                   spans, first_party=True)
+    ok = Sentence(0, "OpenAI says the experience changed which projects Asana believes are "
+                     "practical.", "fact", ["f1"])
+    assert not [d for d in check_sentence(ok, {"f1": f}, spans) if d.check == "speaker_swap"]
+    g = check_fact(Fact("f2", "The experience changed which projects are practical.", "claim", [2],
+                        attribution="OpenAI", voice="publisher"), spans, first_party=True)
+    bad = Sentence(1, "Stampli says the experience changed which projects are practical.",
+                   "fact", ["f2"])
+    assert [d for d in check_sentence(bad, {"f2": g}, spans) if d.check == "speaker_swap"]
+    # The fact's believer may speak only beside the publisher's credit: "Asana
+    # says" alone over OpenAI's narration is the audit's top wrong credit,
+    # and trial 4 shipped it as a bullet when this hunk allowed it.
+    for text in ("Asana says the experience changed which projects are practical.",
+                 "Asana believes the experience changed which projects are practical.",
+                 "Asana says the experience changed which projects it believes are practical."):
+        swap = Sentence(2, text, "fact", ["f1"])
+        assert [d for d in check_sentence(swap, {"f1": f}, spans)
+                if d.check == "speaker_swap" and d.blocking], text
