@@ -454,3 +454,57 @@ def test_signoff_clause_allowed_closing_the_episode():
     story = _story("Apple shipped the M5.", "Diesel fell 4.1p a litre, and see you tomorrow.")
     assert not any(d.check == "signoff" for d in story_problems(story, episode_end=True))
     assert any(d.check == "signoff" for d in story_problems(story))
+
+
+# Baseline 6 deleted twelve true lines of one story for first person inside
+# quotes in straight single marks, credited to the speaker.
+_KIMMEL = ("Or, in other words, \u201cto protect us from them, basically\u201d, said Kimmel. "
+           "He showed footage of Trump claiming that China was \u201craping our country\u201d. "
+           "Trump praised the room as full of \u201cgenerally speaking, great people \u2026 a few "
+           "of them I don\u2019t like, I must be honest.\u201d")
+
+
+@pytest.mark.parametrize("text", [
+    "Kimmel said the AI companies' lobbying is 'to protect us from them, basically.'",
+    "Kimmel showed Trump saying China was 'raping our country.'",
+    "Trump praised the room as full of 'generally speaking, great people \u2026 a few of them "
+    "I don't like, I must be honest.'",
+    "Kimmel said the lobbying is \u2018to protect us from them, basically\u2019.",
+    "Kimmel said the lobbying is 'to protect us from them, basically.",   # closing mark lost
+])
+def test_first_person_in_a_verbatim_quote_is_not_the_narrator(text):
+    found = {d.check for d in sentence_problems(text, source_text=_KIMMEL)}
+    assert not found & {"first_person_plural", "first_person_singular"}, found
+
+
+@pytest.mark.parametrize("text", [
+    # Not the source's words: the narrator's "we" behind a quotation mark.
+    "Kimmel said it is 'to protect us all from ourselves.'",
+    # Apostrophes are not quotation marks.
+    "The companies' plan, as we know, is 'ambitious'.",
+    "In the '90s we built the companies' first datacenters.",
+    # The marks dropped: v1 told listeners "some members told us".
+    "Kimmel said the lobbying is to protect us from them, basically.",
+])
+def test_the_narrators_own_first_person_still_fires(text):
+    found = {d.check for d in sentence_problems(text, source_text=_KIMMEL)}
+    assert found & {"first_person_plural", "first_person_singular"}, found
+
+
+def test_a_straight_quote_needs_the_source_to_be_speech():
+    """With no source to check it against, a straight-quoted 'we' stays the
+    narrator's: only a verbatim quote exempts it."""
+    assert "first_person_plural" in checks(
+        "Kimmel said the lobbying is 'to protect us from them, basically.'")
+
+
+def test_one_misquote_in_straight_marks_exempts_none_of_them():
+    """A stored line credited Trump with 'taking advantage of the country'
+    (the source: 'raping our country') beside a verbatim 'ripping us off so
+    badly'; its 'us' is the only check that caught it."""
+    source = "Trump claimed China was \u201craping our country\u201d and \u201cripping us off so badly\u201d."
+    ok = "Trump claimed China was 'raping our country' and 'ripping us off so badly'."
+    bad = "Trump claimed China was 'taking advantage of the country' and 'ripping us off so badly'."
+    assert not {d.check for d in sentence_problems(ok, source_text=source)} \
+        & {"first_person_plural"}
+    assert "first_person_plural" in {d.check for d in sentence_problems(bad, source_text=source)}

@@ -13,10 +13,15 @@ For a "fact" sentence:
     only within +/- `window` spans: a NON-blocking right_claim_wrong_citation.
     Found only further away: blocking for figures and quotes (the citation
     no longer supports the claim); for names, advisory only when a cited
-    fact carries the name (resolved from an earlier paragraph), or the
-    sentence credits a cited fact to the publisher the byline names, as the
-    fact's checked attribution does; blocking otherwise (a name borrowed
-    from elsewhere in the article). Found
+    fact carries the name (resolved from an earlier paragraph, or as the
+    acronym the source defines), or the sentence credits a cited fact to the
+    publisher the byline names, as the fact's checked attribution does, or
+    the name is the publisher narrating its own post, the credited speaker's
+    affiliation as the source gives it, or a quoted "we" or a pronoun of the
+    cited span resolved to a name just before it (_resolved_elsewhere);
+    blocking otherwise (a name borrowed from elsewhere in the article). A
+    name the source writes in two parts ("Susannah Streeter, chief
+    investment strategist, Wealth Club") is found where it does so. Found
     nowhere: blocking. A year found nowhere in the source is blocking too;
   * a quote is attributed to its fact's speaker when the sentence names
     anyone at all (a pronoun is left to the model-based step);
@@ -33,8 +38,10 @@ in a story about Grok was a fabricated fact read aloud).
 Every sentence, of every type, is also checked for details appended from
 nowhere, against the whole article: a weekday given as a date
 (date_unsourced), anonymous sourcing (anonymous_sourcing_unsourced) and "in
-a statement" (statement_unsourced), all blocking. And every sentence gets
-prose.sentence_problems.
+a statement" (statement_unsourced), all blocking. Anonymous sourcing in a
+sentence that cites facts is judged against the cited spans (+/- the
+window) instead, and never licensed when the cited spans credit the claim
+to someone named. And every sentence gets prose.sentence_problems.
 """
 
 from __future__ import annotations
@@ -152,18 +159,24 @@ def _fact_defects(sentence: Sentence, facts: dict[str, Fact],
     fact_names = _carried(cited_facts)
     cited_texts = [spans[i].text for i in sorted(cited)]
     pairs = names_mod.acronym_pairs(s.text for s in all_spans)
+    window_texts = [s.text for s in window_spans]
     for name in names_mod.name_spans(text):
         found = {s.id for s in all_spans if _mentioned(name.text, s.text, known)}
         if not found:
             found = _straddling(name.text, spans, known)
+        if not found:
+            found = _found_in_parts(name, text, spans, known)
         where = _where(found, cited, window_ids)
         if where == "cited":
             continue
         if where in ("elsewhere", "nowhere"):
-            if any(names_mod.written_as_acronym(name.text, t, pairs) for t in cited_texts):
+            # The cited span, or its neighbour (as a name found there would
+            # be), writes it as the acronym the source defines: "They argued"
+            # beside "the AFA wrote".
+            if any(names_mod.written_as_acronym(name.text, t, pairs) for t in window_texts):
                 out.append(Defect("name_written_otherwise", False,
-                                  f"{name.text!r}: the cited span writes it as the "
-                                  f"acronym the source defines for it"))
+                                  f"{name.text!r}: the cited span or its neighbour writes "
+                                  f"it as the acronym the source defines for it"))
                 continue
         if where == "window":
             out.append(Defect("right_claim_wrong_citation", False,
@@ -178,7 +191,15 @@ def _fact_defects(sentence: Sentence, facts: dict[str, Fact],
             # from elsewhere in the article and hung this claim on it, which
             # neither the near-miss test nor the binding can see.
             carried = _mentioned(name.text, fact_names, known) \
+                or names_mod.written_as_acronym(name.text, fact_names, pairs) \
                 or _credited_publisher(name.text, text, cited_facts, spans, known)
+            why = None if carried else _resolved_elsewhere(name, text, cited_facts, spans,
+                                                          cited, found, known)
+            if why:
+                out.append(Defect("name_from_elsewhere", False,
+                                  f"{name.text!r} is named only in span {sorted(found)[:3]}, "
+                                  f"outside the citation; {why}"))
+                continue
             if carried:
                 # Carried is about presence, not role: the cited span may
                 # put another name before what this sentence says it did.
@@ -220,7 +241,7 @@ def _fact_defects(sentence: Sentence, facts: dict[str, Fact],
     sentence_names = names_mod.names_in(text)
     for n in numbers.figures_in(text):
         for name in sentence_names:
-            p = names_mod.figure_binding(n, name, window_spans)
+            p = names_mod.figure_binding(n, name, window_spans, pairs=pairs)
             if p:
                 out.append(Defect("figure_binding", True, p))
 
@@ -312,6 +333,247 @@ def _carried(cited_facts: list[Fact]) -> str:
                     + [n for f in cited_facts for n in f.names]
                     + [f.speaker or "" for f in cited_facts]
                     + [g.name for f in cited_facts for g in f.figures])
+
+
+# --------------------------------------------- names written another way
+# Baseline 6 deleted true lines for names it could not find, or found only
+# outside the citation, when the source gives the same name another way.
+# Each rule below is narrow: it only says where the name IS, or makes
+# name_from_elsewhere advisory, so FactCG (with the name's span anchored by
+# anchor_span_ids) still judges the claim.
+
+# "Ing" and "ed" only, never "ly": Kelly, Emily and Billy are first names.
+# Fred, Ted, Sterling and Reed still match, so the source must ALSO use the
+# word as a word before the surname (_participle_before).
+_PARTICIPLE_RE = re.compile(r"^[A-Z][a-z]+(?:ing|ed)$")
+_PART_GAP_RE = re.compile(r"^\s*,\s*(?:[a-z][\w’'-]*,?\s+){0,6}?(?:(?:of|at|for)\s+)?,?\s*$")
+# An appositive gives a CURRENT title; a relative clause or a "former" gives
+# history. "Ilya Sutskever, who co-founded OpenAI" is not "Ilya Sutskever of
+# OpenAI", and "Mira Murati, OpenAI's former CTO" is not either. A gap (or
+# the title after a possessive affiliation) holding one of these words, or a
+# past-tense verb, is not an affiliation.
+_NOT_AFFILIATION = frozenset("""who whom whose which that where when former formerly ex
+previously once onetime one-time erstwhile late until then later now since left quit
+departed joined founded co-founded cofounded ran led was were is are has had have been
+being having worked served""".split())
+
+
+def _current_title(words: Sequence[str]) -> bool:
+    for w in words:
+        w = w.strip(",").lower()
+        if w in _NOT_AFFILIATION or (len(w) > 4 and w.endswith("ed")):
+            return False
+    return True
+
+
+def _occurrences(part: str, text: str) -> list[tuple[int, int]]:
+    words = [re.escape(w) for w in names_mod.fold(part).split()]
+    if not words:
+        return []
+    pattern = r"(?<![\w-])" + r"[\s\-]+".join(words) + r"(?:['’]s)?(?![\w-])"
+    return [(m.start(), m.end()) for m in re.finditer(pattern, names_mod.fold(text), re.I)]
+
+
+def _together(a: str, b: str, text: str) -> bool:
+    """Does `text` write person-or-body `a` with `b` as its affiliation:
+    "A, chief investment strategist, B", "A, the director general of B",
+    "head of A, B", or "B's A"?"""
+    t = names_mod.fold(text)
+    for a0, a1 in _occurrences(a, t):
+        for b0, b1 in _occurrences(b, t):
+            if b0 >= a1 and _PART_GAP_RE.match(t[a1:b0]) \
+                    and _current_title(t[a1:b0].split()) \
+                    and (not re.search(r"['’]s$", t[b0:b1])
+                         or _current_title(re.findall(r"[\w’'-]+", t[b1:])[:3])):
+                return True
+            if a0 >= b1 and not t[b1:a0].strip() and re.search(r"['’]s$", t[b0:b1]):
+                return True
+    return False
+
+
+# Words that join two names, so "Sterling and Peters" is two people.
+_JOINING = frozenset("and or nor with but plus versus vs".split())
+
+
+def _participle_before(word: str, rest: str, body: Sequence[Span]) -> bool:
+    """Does a span write `word` as a WORD before `rest`: "Assuming that
+    Steinberg", one or two lowercase words between and none joining two
+    people? A first name shaped like a participle ("Fred Ortberg" over
+    "Robert Ortberg") is never written that way."""
+    surname = r"[\s\-]+".join(re.escape(w) for w in rest.split())
+    pat = re.compile(rf"\b{re.escape(word)}\s+((?:[a-z]+\s+){{1,2}}){surname}\b")
+    for s in body:
+        for m in pat.finditer(s.text):
+            if not set(m.group(1).split()) & _JOINING:
+                return True
+    return False
+
+
+def _found_in_parts(name, text: str, spans: dict[int, Span], known: list[str]) -> set[int]:
+    return _name_parts(name, text, spans, known)[1]
+
+
+def _name_parts(name, text: str, spans: dict[int, Span],
+                known: list[str]) -> tuple[list[str], set[int]]:
+    """Spans that write `name` in two parts. A run of capitals can join two
+    names the source writes apart: "Susannah Streeter of Wealth Club" over
+    "Susannah Streeter, chief investment strategist, Wealth Club", "head of
+    Firefox Ajit Varma" over "head of Firefox, Ajit Varma". Each part must be
+    a name, and the source must give the second as the first's affiliation
+    in one span (an appositive or a possessive): two halves found
+    anywhere would pass a near miss ("Unleash Next-gen Magic"). And a
+    sentence-initial participle is not part of a name: "Assuming Steinberg"
+    over "Assuming that Steinberg", when the source never capitalises the
+    word mid-sentence. Returns the parts and the spans."""
+    toks = name.text.split()
+    body = [spans[k] for k in sorted(spans) if k != BYLINE_SPAN_ID]
+    if len(toks) >= 2 and not text[:name.start].strip(" \"“‘'(") \
+            and _PARTICIPLE_RE.match(toks[0]) \
+            and not any(re.search(rf"[a-z,]\s+{toks[0]}\b", s.text) for s in body):
+        rest = " ".join(toks[1:])
+        if names_mod.names_in(rest) and _participle_before(toks[0], rest, body):
+            hit = {s.id for s in body if _mentioned(rest, s.text, known)}
+            if hit:
+                return [rest], hit
+    for i in range(1, len(toks)):
+        a, b = toks[:i], toks[i:]
+        if b and b[0].lower() in ("of", "at"):
+            b = b[1:]
+        if not a or not b or a[-1].lower() in names_mod._CONNECTORS:
+            continue
+        a_s, b_s = " ".join(a), " ".join(b)
+        if names_mod.names_in(a_s) != [a_s] or names_mod.names_in(b_s) != [b_s]:
+            continue
+        hit = {s.id for s in body if _together(a_s, b_s, s.text)}
+        if hit:
+            return [a_s, b_s], hit
+    return [], set()
+
+
+_SUBJECT_PRONOUNS = frozenset("we they he she it".split())
+_SPAN_QUOTE_RE = re.compile(r"[“\"][^”\"]*(?:[”\"]|$)")
+# How many spans before the citation an antecedent may sit.
+ANTECEDENT_SPANS = 3
+
+
+def _loose(word: str) -> str:
+    return re.sub(r"(?:ing|ed|es|s)$", "", word) if len(word) > 3 else word
+
+
+def _resolves_pronoun(name, text: str, cited: set[int], spans: dict[int, Span],
+                      found: set[int]) -> bool:
+    """The sentence writes `name` where a cited span has a subject pronoun
+    ("if Europe stands still" over "If we stand still", Aschbacher speaking
+    for Europe one span earlier): the same two words follow both, and the
+    name is in one of the ANTECEDENT_SPANS spans before the citation, where
+    an antecedent sits. Which antecedent is right is FactCG's to judge with
+    the name's span anchored; it is not a name from nowhere. A "we" counts
+    only inside a quote: the publisher's own "We built ..." is the
+    publisher, and resolving it to any earlier name ("GPU Management built")
+    is how an entity swap would pass."""
+    first = min(cited)
+    near = [i for i in found if first - ANTECEDENT_SPANS <= i < first]
+    if not near:
+        return False
+    after = [_loose(w) for w, _, _ in _toks(text[name.end:])[:2]]
+    if len(after) < 2:
+        return False
+    for i in sorted(cited):
+        t = spans[i].text
+        quoted = [(m.start(), m.end()) for m in _SPAN_QUOTE_RE.finditer(t)]
+        toks = _toks(t)
+        for k, (w, a, _) in enumerate(toks):
+            if w in _SUBJECT_PRONOUNS and [_loose(x[0]) for x in toks[k + 1:k + 3]] == after \
+                    and (w != "we" or any(q0 < a < q1 for q0, q1 in quoted)) \
+                    and (w == "we" or not _named_between(name.text, max(near), i, a, spans)):
+                return True
+    return False
+
+
+def _named_between(name: str, j: int, i: int, at: int, spans: dict[int, Span]) -> bool:
+    """Does anyone other than `name` get named between its last mention in
+    span `j` and offset `at` of span `i`? Then "he" (or she, they, it) more
+    likely means that nearer name: "Alice Smith praised the merger. Bob
+    Jones criticised it. He resigned." A quoted "we" is the speaker's side,
+    and the speaker is named between by design, so it is not asked this."""
+    last = spans[j].text
+    cut = max((m.end() for m in re.finditer(
+        r"[\s\-]+".join(re.escape(w) for w in name.split()), last, re.I)), default=0)
+    between = [last[cut:]] + [spans[k].text for k in range(j + 1, i) if k in spans] \
+        + [spans[i].text[:at]]
+    return any(not names_mod.mentions(name, n) for n in names_mod.names_in(" ".join(between)))
+
+
+def _affiliation_of_credited(name, text: str, cited_facts: list[Fact],
+                             spans: dict[int, Span]) -> bool:
+    """`name` is the affiliation in a title the sentence gives the person a
+    cited fact credits ("Esa director general Josef Aschbacher", "Esa's
+    director general warned") and one source span gives that person the
+    same title with that name ("Josef Aschbacher, the director general of
+    Esa")."""
+    m = re.match(r"(?:['’]s)?((?:\s+[a-z][a-z-]*){1,5})", text[name.end:])
+    if not m:
+        return False
+    words = m.group(1).split()
+    last = max((i for i, w in enumerate(words) if w in names_mod._JOINERS), default=None)
+    if last is None:
+        return False
+    title = words[last]
+    people = [w for f in cited_facts for w in (f.speaker, f.attribution)
+              if w and w.strip() and w.strip().lower() not in names_mod._PRONOUNS]
+    after = text[name.end + m.start(1):]
+    nxt = next(iter(names_mod.name_spans(after)), None)
+    if nxt is not None and not after[:nxt.start].strip(" ,") \
+            and " ".join(words[:last + 1]) in after[:nxt.start]:
+        people.append(nxt.text)
+    for s in spans.values():
+        if s.id == BYLINE_SPAN_ID or not re.search(rf"\b{re.escape(title)}\b", s.text, re.I):
+            continue
+        if not names_mod.mentions(s.text, name.text):
+            continue
+        if any(names_mod.speaker_named(p, s.text) for p in people):
+            return True
+    return False
+
+
+def _publisher_subject(name: str, cited_facts: list[Fact], spans: dict[int, Span],
+                       cited: set[int], text: str, known: list[str]) -> bool:
+    """The publisher the byline names, made the subject of its own post's
+    narration ("Mistral AI has launched Agentic Search" over Mistral's
+    "Agentic Search builds on your existing search index"): a cited fact's
+    checked attribution is the publisher, and the cited spans name nobody
+    the sentence leaves out. A customer story names its customer there
+    ("Asana removed Enzyme"), so "OpenAI removed Enzyme" stays blocked."""
+    byline = spans.get(BYLINE_SPAN_ID)
+    if byline is None or not _mentioned(name, byline.text, known):
+        return False
+    if not any(f.attribution and isinstance(f.checks.get("attribution"), dict)
+               and f.checks["attribution"].get("ok") and _mentioned(name, f.attribution, known)
+               for f in cited_facts):
+        return False
+    for i in cited:
+        for n in names_mod.names_in(spans[i].text):
+            if not _mentioned(n, text, known) and not _mentioned(n, byline.text, known):
+                return False
+    return True
+
+
+def _resolved_elsewhere(name, text: str, cited_facts: list[Fact], spans: dict[int, Span],
+                        cited: set[int], found: set[int], known: list[str]) -> str | None:
+    """Why a name found only outside the citation, and carried by no cited
+    fact, is still not a name borrowed from elsewhere; None when it is."""
+    whole = any(_mentioned(name.text, s.text, known) for s in spans.values())
+    parts, _ = ([], set()) if whole else _name_parts(name, text, spans, known)
+    if len(parts) == 2 and any(_mentioned(p, _carried(cited_facts), known) for p in parts):
+        return (f"the source writes {parts[0]!r} and {parts[1]!r} together, and a cited "
+                f"fact carries one")
+    if _publisher_subject(name.text, cited_facts, spans, cited, text, known):
+        return "the publisher, narrating its own post"
+    if _affiliation_of_credited(name, text, cited_facts, spans):
+        return "the source gives it as the credited speaker's affiliation"
+    if _resolves_pronoun(name, text, cited, spans, found):
+        return "it resolves the cited span's pronoun"
+    return None
 
 
 # ------------------------------------------------------- invented specifics
@@ -476,22 +738,76 @@ def _governed(text: str):
     return None
 
 
-def sourcing_defects(text: str, source_texts: Sequence[str]) -> list[Defect]:
+def _anonymous(text: str) -> bool:
+    return bool(_SOURCING_RE.search(text) or _GOVERNED_RE.search(text)
+                or _SOURCING_LICENSE_RE.search(text))
+
+
+# A claim the cited span credits to someone NAMED: "..., the Financial Times
+# reported last month", "according to Reuters".
+_NAMED_CREDIT_AFTER_RE = re.compile(
+    r"^(?:\s*,[^,.;:]{1,90},)?(?:\s+(?:has|have|had|also|first|previously|earlier))*"
+    r"\s+(?:reported|reports|revealed|reveals|said|says|wrote|writes|found)\b")
+_NAMED_CREDIT_BEFORE_RE = re.compile(
+    r"\b(?:according\s+to|citing|reported\s+by)\s+(?:the\s+)?$", re.I)
+# The credit a reporter appends to a claim: ", Bloomberg reported." Preferred
+# over a name at the head of the clause, which is usually the claim's own
+# actor ("Apple has told suppliers ..., Bloomberg reported").
+_TRAILING_CREDIT_BEFORE_RE = re.compile(r"[,;]\s*(?:the\s+)?$", re.I)
+
+
+def _named_credit(text: str) -> str | None:
+    found = None
+    for n in names_mod.name_spans(text):
+        if _NAMED_CREDIT_BEFORE_RE.search(text[:n.start]):
+            return n.text
+        if _NAMED_CREDIT_AFTER_RE.match(text[n.end:]):
+            if _TRAILING_CREDIT_BEFORE_RE.search(text[:n.start]):
+                return n.text
+            found = found or n.text
+    return found
+
+
+def sourcing_defects(text: str, source_texts: Sequence[str],
+                     cited_texts: Sequence[str] | None = None,
+                     window_texts: Sequence[str] | None = None) -> list[Defect]:
     """Anonymous sourcing the source never uses ("according to three people
     familiar with the matter" over a company's own blog post). Licensed only
     by anonymous sourcing in the source, in any of its usual forms; single
     words are not enough ("an unnamed internal model", "familiar file-system
-    operations")."""
+    operations").
+
+    A sentence that cites facts is licensed only by the cited spans (+/- the
+    citation window), not by the whole article: baseline 6 shipped "The
+    Financial Times reported ... a prototype of super sensing AI glasses,
+    according to three people familiar with the matter", licensed by "sources
+    familiar with Meta's thinking" one span later, about another claim. And
+    when the cited spans themselves credit the claim to someone named ("the
+    Financial Times reported") and carry no anonymous sourcing, the sourcing
+    in the window belongs to the neighbouring claim, not this one."""
     plain = _unquoted(text)
     m = _SOURCING_RE.search(plain) or _governed(plain)
     if not m:
         return []
-    source = " ".join(source_texts)
-    if _SOURCING_RE.search(source) or _GOVERNED_RE.search(source) \
-            or _SOURCING_LICENSE_RE.search(source):
+    frame = m.group(0).strip()
+    if cited_texts is None:
+        if _anonymous(" ".join(source_texts)):
+            return []
+        return [Defect("anonymous_sourcing_unsourced", True,
+                       f"{frame!r}: the source cites no anonymous or unnamed "
+                       f"sources: leave the sourcing out")]
+    cited_text = " ".join(cited_texts)
+    if _anonymous(cited_text):
+        return []
+    named = _named_credit(cited_text)
+    if named:
+        return [Defect("anonymous_sourcing_unsourced", True,
+                       f"{frame!r}: the cited source credits this to {named!r}, not to "
+                       f"anonymous sources: leave the sourcing out")]
+    if _anonymous(" ".join(window_texts or ())):
         return []
     return [Defect("anonymous_sourcing_unsourced", True,
-                   f"{m.group(0).strip()!r}: the source cites no anonymous or unnamed "
+                   f"{frame!r}: the cited source cites no anonymous or unnamed "
                    f"sources: leave the sourcing out")]
 
 
@@ -550,11 +866,18 @@ def statement_defects(text: str, source_texts: Sequence[str]) -> list[Defect]:
 
 
 def sourcing_frame_defects(text: str, spans: dict[int, Span],
-                           published: str = "") -> list[Defect]:
+                           published: str = "", cited: set[int] | None = None,
+                           window: int = config.CITATION_WINDOW) -> list[Defect]:
     """date_unsourced, anonymous_sourcing_unsourced and statement_unsourced
-    for one sentence, against the whole source."""
+    for one sentence, against the whole source; anonymous sourcing against
+    the `cited` spans (+/- `window`) when the sentence cites any."""
     texts = [spans[k].text for k in sorted(spans)]
-    return (date_defects(text, texts, published) + sourcing_defects(text, texts)
+    cited_texts = window_texts = None
+    if cited:
+        cited_texts = [spans[i].text for i in sorted(cited)]
+        window_texts = [spans[i].text for i in sorted(_window_ids(cited, spans, window))]
+    return (date_defects(text, texts, published)
+            + sourcing_defects(text, texts, cited_texts, window_texts)
             + statement_defects(text, texts))
 
 
@@ -595,9 +918,21 @@ def _content(text: str, drop: Sequence[str] = ()) -> set[str]:
     return {w for w in _WORD_RE.findall(text.lower()) if w not in _STOP and len(w) > 2}
 
 
-def _speech_bound(text: str) -> list[str]:
+# Right after a speech verb a name is what was SAID, not who said it: "The
+# company says DSpark adds a speculative decoding path" has DSpark adding a
+# path, and baseline 6 deleted it as DSpark speaking. There it counts as a
+# speaker only before a verb that is nothing but speech.
+_REPORTED_BEFORE_RE = re.compile(rf"\b{_SPEECH_VERBS}\s+(?:that\s+)?$", re.I)
+_PURE_SPEECH_AFTER_RE = re.compile(
+    r"(?:\s+(?:has|have|had|also|once|later|then|again|[a-z]+ly))*\s+(?:said|says|say|told"
+    r"|tells|argued|argues|warned|warns|insisted|insists|claimed|claims|explained|explains)\b")
+
+
+def _speech_bound(text: str, *, claim: bool = False) -> list[str]:
     """Names `text` binds to a speech verb: "P said", "P, the CTO, said",
-    ", said P", "according to P", "per P", "in P's words"."""
+    ", said P", "according to P", "per P", "in P's words". In a `claim`
+    (the sentence, not the source), a name right after a speech verb is the
+    reported clause's subject unless a pure speech verb follows it."""
     out = []
     for n in names_mod.name_spans(text):
         before, after = text[:n.start], text[n.end:]
@@ -605,6 +940,12 @@ def _speech_bound(text: str) -> list[str]:
             bound = bool(re.search(r"\bin\s+$", before, re.I))
         elif re.match(r"['’]s\b", after):
             bound = False       # "Varma's team said": the team spoke
+        elif claim and _REPORTED_BEFORE_RE.search(before) \
+                and not _SPEECH_BEFORE_RE.search(before):
+            # ", said P" (a comma or quote before the verb) is P speaking,
+            # the inverted attribution _SPEECH_BEFORE_RE binds; only "The
+            # company says P adds ..." makes P the reported clause's subject.
+            bound = bool(_PURE_SPEECH_AFTER_RE.match(after))
         else:
             bound = bool(_SPEECH_AFTER_RE.match(after) or _SPEECH_BEFORE_RE.search(before))
         if bound:
@@ -656,7 +997,7 @@ def _publisher_voice(plain: str, cited_facts: list[Fact], spans: dict[int, Span]
     speaking = [n for t in cited_texts for n in _speech_bound(t)]
     cited_text = " ".join(cited_texts)
     out = []
-    for p in _speech_bound(plain):
+    for p in _speech_bound(plain, claim=True):
         if any(_same_person(p, n) for n in speaking) \
                 or names_mod.mentions(cited_text, p) \
                 or names_mod.mentions(byline.text, p) or any(
@@ -751,7 +1092,7 @@ def speaker_swap_defects(text: str, cited_facts: list[Fact], spans: dict[int, Sp
     carried = _carried(cited_facts)
     cited_text = " ".join(spans[i].text for i in sorted(cited) if i in spans)
     out = []
-    for p in _speech_bound(plain):
+    for p in _speech_bound(plain, claim=True):
         if len(p.split()) >= 2:
             matches = [n for n in speakers if _same_person(p, n)]
         else:
@@ -926,14 +1267,20 @@ def anchor_span_ids(claims: Sequence[str], fact_ids: Sequence[str], facts: dict[
     all_spans = [spans[k] for k in sorted(spans)]
     known = [n for s in all_spans for n in names_mod.names_in(s.text)]
     carried = _carried(cited_facts)
+    pairs = names_mod.acronym_pairs(s.text for s in all_spans)
     out: set[int] = set()
     for claim in claims:
         for name in names_mod.name_spans(claim or ""):
             found = {s.id for s in all_spans if _mentioned(name.text, s.text, known)}
+            if not found:
+                found = _found_in_parts(name, claim or "", spans, known)
             if _where(found, cited, window_ids) == "elsewhere" \
                     and (_mentioned(name.text, carried, known)
+                         or names_mod.written_as_acronym(name.text, carried, pairs)
                          or _credited_publisher(name.text, claim or "", cited_facts,
-                                                spans, known)):
+                                                spans, known)
+                         or _resolved_elsewhere(name, claim or "", cited_facts, spans,
+                                                cited, found, known)):
                 out.add(min(found))
     return out
 
@@ -1026,7 +1373,9 @@ def check_sentence(sentence: Sentence, facts: dict[str, Fact],
                                   examples=examples)
     if any(d.check in ("blank", "punctuation_only") for d in out):
         return out
-    out.extend(sourcing_frame_defects(sentence.text, spans, published))
+    cited = {i for fid in sentence.fact_ids if fid in facts
+             for i in facts[fid].span_ids if i in spans} if sentence.type == "fact" else set()
+    out.extend(sourcing_frame_defects(sentence.text, spans, published, cited, window))
     if sentence.type == "fact":
         out.extend(_fact_defects(sentence, facts, spans, window, offered))
     else:

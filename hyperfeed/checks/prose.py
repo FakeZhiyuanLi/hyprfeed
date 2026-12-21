@@ -19,6 +19,17 @@ Every pattern is a v1 failure that shipped (HYPERFEED-AUDIT.md, run56):
 A pattern is only applied to the writer's own words: quoted speech is
 removed first (a CEO may say "we"), and a meta pattern is exempt when the
 same phrase is in the source (a story about JSON may say "JSON").
+
+Quoted speech, for the first-person checks, includes a quote in STRAIGHT
+single marks. Baseline 6 deleted twelve true lines of one story for "we",
+"us", "our" and "I" inside 'raping our country', 'to protect us from them,
+basically' and the like: Kimmel's and Trump's words, credited to them, which
+the double-quote pattern never saw. A straight single mark is also an
+apostrophe, so it counts as a quotation mark only at a word's edge, and a
+quote in it (or one whose closing mark is missing) exempts its first person
+only when the quoted words are in the source verbatim. A line that drops the
+marks is the narrator speaking: v1 told listeners "some members told us this
+post seems like AI".
 """
 
 from __future__ import annotations
@@ -28,6 +39,7 @@ import re
 from collections.abc import Iterable, Sequence
 from dataclasses import asdict, dataclass
 
+from hyperfeed.checks import quotes
 from hyperfeed.records import Sentence
 
 
@@ -167,6 +179,55 @@ def _unquoted(text: str) -> str:
     return _QUOTED_RE.sub(" ", text or "")
 
 
+# A straight single mark opens a quote only at the start of a word and closes
+# one only at the end of a word: "don't" and "companies' lobbying" are
+# apostrophes. Non-greedy, so 'raping our country' and 'ripping us off' are
+# two quotes, not one.
+_STRAIGHT_SINGLE_RE = re.compile(r"(?<![\w'’])'(?=[^\s'])(.*?[^\s'])'(?!\w)")
+# An opening mark with no closing mark after it: the quote runs to the end.
+_UNCLOSED_RE = re.compile(r"(?<![\w'’])['‘“\"](?=\w)(?!.*['’”\"](?!\w))(.+)$")
+
+
+def _misquoted(text: str, source_text: str) -> list[str]:
+    """Passages in straight single marks that are not in the source
+    verbatim."""
+    return [m.group(1) for m in _STRAIGHT_SINGLE_RE.finditer(text or "")
+            if not quotes.quote_in_text(m.group(1), source_text)]
+
+
+def _speech_unquoted(text: str, source_text: str) -> str:
+    """`text` with quoted speech blanked out (offsets kept), for the first
+    person checks. A double-quoted or curly single-quoted passage is speech,
+    as it always was (a misquote there is quote_unsourced's to block). A
+    passage in straight single marks, or one whose closing mark is missing,
+    is speech only when its words are in the source verbatim, and only when
+    EVERY passage in straight single marks in the line is: those marks are
+    also apostrophes, and the narrator's own "we" must not hide behind
+    one."""
+    out = list(text or "")
+
+    def blank(a: int, b: int) -> None:
+        out[a:b] = " " * (b - a)
+
+    for m in _QUOTED_RE.finditer(text or ""):
+        blank(m.start(), m.end())
+    rest = "".join(out)
+    if not source_text or _misquoted(rest, source_text):
+        # One quote in these marks that the source never says makes every
+        # such quote in the line suspect: a run line credited Trump with
+        # 'taking advantage of the country' (the source: 'raping our
+        # country') beside a verbatim 'ripping us off so badly', and only
+        # the first person caught it.
+        return rest
+    for m in _STRAIGHT_SINGLE_RE.finditer(rest):
+        blank(m.start(), m.end())
+    rest = "".join(out)
+    m = _UNCLOSED_RE.search(rest)
+    if m and source_text and quotes.quote_in_text(m.group(1), source_text):
+        blank(m.start(), m.end())
+    return "".join(out)
+
+
 def _words(text: str) -> list[str]:
     return re.findall(r"[a-z0-9]+(?:'[a-z]+)?", (text or "").lower().replace("’", "'"))
 
@@ -254,15 +315,16 @@ def sentence_problems(text: str, *, source_text: str = "",
         return [Defect("punctuation_only", True,
                        f"the sentence is only punctuation: {raw.strip()!r}")]
     own = _unquoted(raw).replace("’", "'")
+    spoken = _speech_unquoted(raw, source_text).replace("’", "'")
     source_low = (source_text or "").lower().replace("’", "'")
     for name, pattern, blocking in BANNED_FORMS:
         # The narrator never says "we"; anything else the source itself says
         # (a story about a draft bill, about release notes) is not an echo.
         # Every match is judged: an exempt "Per the fact sheet" must not hide
         # a real echo later in the same sentence.
-        for m in re.finditer(pattern, own):
-            if name in ("first_person_plural", "first_person_singular") \
-                    or not _in_source(m.group(0), source_low):
+        first_person = name in ("first_person_plural", "first_person_singular")
+        for m in re.finditer(pattern, spoken if first_person else own):
+            if first_person or not _in_source(m.group(0), source_low):
                 out.append(Defect(name, blocking,
                                   f"the narrator says {m.group(0)!r}"))
                 break
@@ -472,6 +534,18 @@ if __name__ == "__main__":
     assert any(d.check == "first_person_plural" for d in
                sentence_problems("Today we look at three chips."))
     assert not sentence_problems('Huang said "we will ship it" in March.')
+    kimmel = "Kimmel said the lobbying is 'to protect us from them, basically.'"
+    said = 'Or, in other words, “to protect us from them, basically”, said Kimmel.'
+    assert not sentence_problems(kimmel, source_text=said)
+    assert any(d.check == "first_person_plural" for d in sentence_problems(kimmel))
+    assert any(d.check == "first_person_plural" for d in sentence_problems(
+        "The companies' plan, as we know, is 'ambitious'.", source_text="an ambitious plan"))
+    trump = "He said 'ripping us off so badly' and 'raping our country.'"
+    assert not sentence_problems(trump, source_text="They're ripping us off so badly. "
+                                 "They're raping our country.")
+    assert any(d.check == "first_person_plural" for d in sentence_problems(
+        "He said 'ripping us off so badly' and 'taking advantage of the country.'",
+        source_text="They're ripping us off so badly. They're raping our country."))
     assert not sentence_problems("Prices in the US fell 5%.")
     assert any(d.check == "first_person_singular" for d in
                sentence_problems("I think this matters."))

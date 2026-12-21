@@ -607,6 +607,68 @@ def _hedged_modal(v: str, source: str) -> bool:
     return False
 
 
+_SENT_SPLIT_RE = re.compile(r"(?<=[.!?;])\s+")
+_HEDGE_NEAR_RE = re.compile(rf"\b(?:{_HEDGE_ADV}|{_HEDGE_MODALS}|would|may|reported\w*|"
+                            r"alleg\w*|said|says|according)\b", re.I)
+_SUBJECT_STOP = frozenset("""have has had been being begun began begin that this these those
+with from they their them will would also some more most than then into about after over
+which where while there here what when were does done""".split())
+
+
+def _root(word: str) -> str:
+    """banned / banning / bans -> ban: _stem, then a doubled final consonant."""
+    r = _stem(word)
+    return r[:-1] if len(r) > 3 and r[-1] == r[-2] and r[-1] not in "aeiou" else r
+
+
+def _content_words(text: str, verb_root: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z]{4,}", text.lower())
+            if w not in _SUBJECT_STOP and not w.startswith(verb_root)}
+
+
+def _said_plainly(v: str, claim: str, subject: str, hedged: str,
+                  span_texts: Iterable[str]) -> bool:
+    """Do the spans also say VERB with no hedge, in a sentence that shares a
+    content word with the claim's words before its verb AND shares more of
+    the claim's content words than the hedged sentence does? Then the claim
+    rests on that sentence, not the hedged one. Baseline 6 deleted "Schools,
+    courts, restaurants and entertainment venues have begun banning Meta AI
+    glasses", which the source says outright ("...schools, courts,
+    restaurants, and entertainment venues, have begun to ban them"), because
+    the NEXT span says the DEF CON hackers "reportedly banned" smart glasses.
+    The same verb about the same company and a DIFFERENT event licenses
+    nothing: "Apple acquired Beats in 2014" beside "Apple reportedly
+    acquired the AI startup" shares only "Apple" with "Apple acquired the AI
+    startup", where the hedged sentence shares all of it."""
+    root = _root(v).lower()
+    words = _content_words(subject, root)
+    if not words:
+        return False
+    claim_words = _content_words(claim, root)
+    bar = max(2, len(claim_words & _content_words(hedged, root)) + 1)
+    verb = re.compile(rf"\b{re.escape(_root(v))}\w*\b", re.I)
+    for text in span_texts:
+        for sent in _SENT_SPLIT_RE.split(_plain(text)):
+            sent_words = _content_words(sent, root)
+            if not words & sent_words or len(claim_words & sent_words) < bar:
+                continue
+            for m in verb.finditer(sent):
+                before = " ".join(re.findall(r"\S+", sent[:m.start()])[-3:])
+                if not _HEDGE_NEAR_RE.search(before):
+                    return True
+    return False
+
+
+def _sentence_at(text: str, pos: int) -> str:
+    """The sentence of `text` around offset `pos`."""
+    start = 0
+    for m in _SENT_SPLIT_RE.finditer(text):
+        if m.start() >= pos:
+            return text[start:m.start()]
+        start = m.end()
+    return text[start:]
+
+
 def hedge_upgrade(claimed_text: str, span_texts: Iterable[str]) -> str | None:
     """Why the claim asserts what its source only hedges, or None.
 
@@ -617,6 +679,7 @@ def hedge_upgrade(claimed_text: str, span_texts: Iterable[str]) -> str | None:
        attribution at all;
     4. "already" where the source only plans to VERB.
     """
+    span_texts = list(span_texts)
     t = _plain(claimed_text)
     src = _plain(" ".join(span_texts))
     if not t.strip() or not src.strip():
@@ -638,7 +701,9 @@ def hedge_upgrade(claimed_text: str, span_texts: Iterable[str]) -> str | None:
             v = m.group(2)
             if v.lower() in _NOT_A_VERB:
                 continue
-            if re.search(rf"\b{_verb_re(v)}\b", t, re.I):
+            c = re.search(rf"\b{_verb_re(v)}\b", t, re.I)
+            if c and not _said_plainly(v, t, t[:c.start()], _sentence_at(src, m.start()),
+                                       span_texts):
                 return (f"the source says {m.group(0)!r}; the sentence drops "
                         f"{m.group(1).lower()!r} and states it as fact")
     if re.search(r"\balready\b", t, re.I) and not re.search(r"\balready\b", src, re.I):

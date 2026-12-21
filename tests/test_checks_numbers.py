@@ -253,3 +253,25 @@ def test_a_lowercase_size_after_a_capitalised_head_stays_a_figure():
     name check would not stop a swapped size; the figure check must."""
     assert "32b" in [n.raw for n in figures_in("Qwen3-32b leads the chart.")]
     assert figures_in("Qwen3-235B leads the chart.") == []
+
+
+
+def test_a_bare_number_before_a_singular_improvement_is_a_multiplier():
+    """Liquid AI: 'up to 3.18 throughput improvement' licenses '3.18x'."""
+    from hyperfeed.checks.numbers import figures_in, licensed_by
+    [n] = figures_in("up to 3.18 throughput improvement on a GPU")
+    assert (n.value, n.unit) == (3.18, "x")
+    assert licensed_by("3.18x", n)
+    assert [m.unit for m in figures_in("3 improvements shipped")] == [""]
+    assert not licensed_by("38%", figures_in("38 labs applied")[0])
+
+
+@pytest.mark.parametrize("text", [
+    "The model delivered a 2.5 point improvement on MMLU.",
+    "Gemini 3 shows a 12 point improvement on GPQA.",
+    "Version 2 improvement notes were published.",
+    "a 12 throughput improvement",
+])
+def test_points_and_versions_before_improvement_are_not_multipliers(text):
+    from hyperfeed.checks.numbers import figures_in
+    assert all(n.unit != "x" for n in figures_in(text)), figures_in(text)
