@@ -991,6 +991,81 @@ Stored status_flip catches went from 124 to 128 of 152. Copilot "could" →
 Recall from earlier baselines is not directly comparable: on baseline 5's
 inputs, pronoun plants fall from 102 to 88 and entity swaps from 161 to 152.
 
+## Baseline 6: the seven fixes together (2026-12-21)
+
+Run 20261221T021655Z at 09e1216: 55 packets × 3 samples, mutations on, Granite
+cap 750 (config cb54d7842fb00575). This is the first run with corrected publishers
+on the six Hugging Face-hosted packets. `diff` against baseline 5 reported
+"PASS: promotable", and the run was promoted as golden.
+
+| | Baseline 5 | Baseline 6 |
+|---|---|---|
+| Mutation recall | 485/496 | 483/485 |
+| Deterministic classes | 405/407 | 416/416 |
+| Model classes | 81/87 | 69/70 |
+| Control false flags | 0/635 | 2/628 |
+| Sentences spoken / deleted | 701 / 18 | 687 / 15 |
+| Headlines deleted | 4 | 2 |
+| Variants kept | 60/60 | 60/60 |
+| Granite checks used | | 513 of 750 |
+
+The mutation set changed with the generator fixes, so per-class recall is not
+directly comparable with baseline 5. No class fell below the planting floor.
+The three misses:
+- an entity swap ("Oakland Roots argues" for the columnist's argument), which
+  FactCG failed at 0.25 and Granite rescued;
+- a pronoun line whose decontext rewrite changed the predicate;
+- an invented "according to three people familiar with the matter", which
+  sourcing elsewhere in the article licensed.
+
+### Labels (Claude panel)
+
+The labels are in `labels/baseline6-deletions.jsonl`,
+`labels/baseline6-granite-rescues.jsonl` and `labels/baseline6-review.json`
+(audit, blind pairs, triage, synthesis).
+
+- **Deletions: 19 of 61 right (31%).** Of the 42 wrong deletions:
+  - 24 were deterministic misfires. These include 12 first-person fires on
+    "we", "us" and "I" inside quotes credited to Kimmel and Trump, a "3.18x"
+    against a source's bare "3.18", and speaker_swap firing on a claim's
+    subject.
+  - 18 were FactCG or Granite failing on paraphrase.
+  - Baseline 5's deletion count was lower, but that run had fewer
+    first-person lines.
+- **Granite rescues: 138 of 146 supported (94.5%)**, up from 73% in baseline 5.
+  All 8 unsupported rescues credit the claim to the wrong party, or change its
+  scope:
+  - "Mark Rubinstein reckons … $1 trillion", where the estimate is
+    Blackstone's;
+  - "approached the Prem", where it was the RFU.
+- **Attribution audit**, of every shipped line that credits someone (55
+  stories × 3 samples):
+  - Credits: 1,112 right and 54 wrong (95.4% right). 36 of the 54 trace to the
+    extractor's attribution field, for example OpenAI's narration credited to
+    Asana, or Ars Technica's own voice credited to Apple.
+  - 102 lines state a party's own claim as plain fact. About 72 of them come
+    from first-party posts, and about 54 appear only in a headline or bullet.
+  - About 20 lines drop a hedge, and about 18 leave a reference orphaned (a
+    surname that is never introduced).
+- **Blind editorial A/B against baseline 5 (55 pairs)**: baseline 6 was
+  preferred 29 to 26. Accuracy was 3.60 against 3.36, and stories scoring 2 or
+  lower for accuracy fell from 10 to 3. The four Hugging Face-hosted posts went
+  from 1 to 4. The other scores:
+
+  | | Baseline 5 | Baseline 6 |
+  |---|---|---|
+  | Listenability | 2.51 | 2.58 |
+  | Interest | 3.00 | 2.91 |
+  | Insight | 2.56 | 2.47 |
+  | Opening leads on the news | 41/55 | 45/55 |
+  | Says why it matters | 31/55 | 28/55 |
+
+  The differences in interest and insight are within noise. Insight is still the
+  weakest score.
+
+The fixes for these findings are on branches `fix6/*`, described in the next
+section once merged.
+
 ## Tests
 
 ```sh
