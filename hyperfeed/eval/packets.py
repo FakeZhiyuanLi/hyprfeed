@@ -103,9 +103,10 @@ def _site_owner(url: str) -> str:
 # AI's own release posts on huggingface.co/blog/LiquidAI/, because the outlet
 # was taken from the domain and the extractor credited every claim to it.
 HOSTED_SECTIONS = {"huggingface.co": "blog"}
-# Translations of the site's own posts sit at /blog/<language>/<slug>: a
-# language code in the org position is the site's own post, not an org's.
-_LANGUAGE_SEGMENTS = frozenset("zh zh-cn zh-tw cn ko ja fr de es pt it ru ar hi tr vi id".split())
+# Translations of the site's own posts sit at /blog/<language>/<slug> (zh,
+# en, pt-br), and the site writes itself as /blog/hf/: a lower-case two-letter
+# code in the org position, with an optional region, is the site's own post.
+_SITE_OWN_SEGMENT_RE = re.compile(r"[a-z]{2}(?:[-_][a-z]{2,4})?")
 
 
 def _fold(text: str) -> str:
@@ -119,7 +120,7 @@ def hosted_org(url: str) -> str:
         if host == domain or host.endswith("." + domain):
             parts = [p for p in urlsplit(url).path.split("/") if p]
             if len(parts) >= 3 and parts[0] == section \
-                    and parts[1].lower() not in _LANGUAGE_SEGMENTS \
+                    and not _SITE_OWN_SEGMENT_RE.fullmatch(parts[1]) \
                     and _fold(parts[1]) != _fold(_site_owner(url)):
                 return parts[1]
     return ""
@@ -136,20 +137,37 @@ def _org_words(segment: str) -> list[str]:
 
 
 def org_display_name(segment: str, text: str = "") -> str:
-    """How the article itself writes the org in `segment`, else the segment
-    spelled out. Tries the whole name, then shorter leading runs of it (never
-    a single word of a longer name: "Liquid" alone names nothing), and takes
-    the article's own spelling, so "MultiverseComputingCAI" is the
-    "Multiverse Computing" the post names in its own text."""
+    """How the article itself writes the org in `segment`. Tries the whole
+    name, then shorter leading runs of it, and takes the article's own
+    spelling, so "MultiverseComputingCAI" is the "Multiverse Computing" the
+    post names in its own text.
+
+    Only a spelling that names the org in prose counts. Words of a longer name
+    must be written apart: "LiquidAI/LFM2.5-1.2B" is a Hub repo id, which
+    spells the org the way the path does, and repo ids can outnumber the
+    name. A single word stands for a longer name only for a lower-case handle
+    ("meta-llama", "ibm-granite") and only where the article capitalises it
+    ("Meta", "IBM"); "Liquid" of "LiquidAI" names nothing. A capitalised
+    spelling beats a lower-case one.
+
+    With no spelling in the text: a camel-case segment is spelled out
+    ("Liquid AI"), because its capitals say where the words break; a
+    lower-case handle is kept as the site writes it ("deepseek-ai",
+    "mlabonne") rather than guessed into a name the article never gives."""
     words = _org_words(segment)
     if not words:
         return segment
-    for k in range(len(words), 0 if len(words) == 1 else 1, -1):
-        pattern = r"(?<![\w-])" + r"[\s-]*".join(re.escape(w) for w in words[:k]) + r"(?![\w-])"
+    handle = segment == segment.lower()
+    last = 1 if len(words) == 1 or handle else 2
+    for k in range(len(words), last - 1, -1):
+        pattern = (r"(?<![\w/-])" + r"[\s-]+".join(re.escape(w) for w in words[:k])
+                   + r"(?![\w/-])")
         found = Counter(m.group(0) for m in re.finditer(pattern, text or "", re.I))
+        if k == 1 and len(words) > 1:
+            found = Counter({w: n for w, n in found.items() if w != w.lower()})
         if found:
-            return found.most_common(1)[0][0]
-    return " ".join(words)
+            return max(found.items(), key=lambda kv: (kv[0] != kv[0].lower(), kv[1]))[0]
+    return segment if handle else " ".join(words)
 
 
 def outlet_of(url: str, text: str = "") -> str:
@@ -710,6 +728,16 @@ def save_packets(packets: list[Packet], *, force: bool = False) -> tuple[list[st
     return written, skipped
 
 
+def _rewrite_outlet(packet_id: str, outlet: str) -> None:
+    """Change source.outlet in a saved packet and nothing else: the packet
+    is edited as saved, not rebuilt through to_dict, which would also fill
+    every default a saved field left out (prior facts' role, attribution)."""
+    path = _packets_dir() / f"{packet_id}.json"
+    raw = files.read_json(path)
+    raw["source"]["outlet"] = outlet
+    files.write_json(path, raw)
+
+
 def load_packets(tags: list[str] | None = None) -> list[Packet]:
     """Every saved packet, sorted by id; with ``tags``, only packets carrying
     ALL of them (["v1", "update"] is the v1 update twins)."""
@@ -754,11 +782,11 @@ def main(argv: list[str] | None = None) -> int:
             new = recomputed_outlet(p)
             if new is not None:
                 print(f"{p.id}: {p.source.outlet!r} -> {new!r}  ({p.source.url})")
-                p.source.outlet = new
-                changed.append(p)
+                changed.append((p.id, new))
         if args.write and changed:
-            written, _ = save_packets(changed, force=True)
-            print(f"rewrote {len(written)} packet(s) in {_packets_dir()}")
+            for pid, new in changed:
+                _rewrite_outlet(pid, new)
+            print(f"rewrote the outlet of {len(changed)} packet(s) in {_packets_dir()}")
         else:
             print(f"{len(changed)} packet(s) would change"
                   + ("" if args.write else "; nothing written (use --write)"))

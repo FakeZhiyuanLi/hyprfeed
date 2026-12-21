@@ -452,3 +452,48 @@ def test_outlets_command_reports_and_writes_only_with_write(dirs, capsys):
     assert P.main(["outlets", "--write"]) == 0
     assert P.load_packets()[0].source.outlet == "Liquid AI"
     assert P.main(["outlets"]) == 0 and "0 packet(s) would change" in capsys.readouterr().out
+
+
+def test_the_org_name_comes_from_prose_never_a_repo_id():
+    # Repo ids spell the org as the path does, and can outnumber the name.
+    text = ("Today Liquid AI releases LFM2.5. Download LiquidAI/LFM2.5-1.2B-Instruct "
+            "or LiquidAI/LFM2.5-1.2B-GGUF, or LiquidAI/LFM2.5-VL.")
+    assert P.outlet_of(LIQUID, text) == "Liquid AI"
+    assert P.outlet_of("https://huggingface.co/blog/MultiverseComputingCAI/qah",
+                       "Multiverse Computing ships it. See MultiverseComputingCAI/a and "
+                       "MultiverseComputingCAI/b.") == "Multiverse Computing"
+    # A capitalised spelling beats a lower-case one, however often.
+    assert P.outlet_of(LIQUID, "liquid ai, liquid ai, Liquid AI") == "Liquid AI"
+
+
+def test_a_lower_case_handle_is_named_as_the_article_names_it_or_kept():
+    url = "https://huggingface.co/blog/{}/post"
+    assert P.outlet_of(url.format("meta-llama"), "Meta releases Llama 4 today.") == "Meta"
+    assert P.outlet_of(url.format("ibm-granite"), "IBM released Granite.") == "IBM"
+    # Never lower-case path words made to look like a name.
+    assert P.outlet_of(url.format("deepseek-ai"), "The model is out.") == "deepseek-ai"
+    assert P.outlet_of(url.format("meta-llama"), "the meta data") == "meta-llama"
+    assert P.outlet_of(url.format("mlabonne"), "By Maxime Labonne.") == "mlabonne"
+    # A camel-case segment still spells out where its capitals break.
+    assert P.outlet_of(LIQUID, "We release QAD.") == "Liquid AI"
+    assert P.outlet_of(LIQUID, "Liquid cooling helps.") == "Liquid AI"
+
+
+def test_language_and_site_handles_are_the_sites_own_posts():
+    for seg in ("en", "pt-br", "zh-cn", "zh", "hf", "ko"):
+        assert P.outlet_of(f"https://huggingface.co/blog/{seg}/smollm3") == "Hugging Face", seg
+
+
+def test_outlets_write_changes_only_the_outlet(dirs):
+    _, ev = dirs
+    from hyperfeed.storage import files
+    P.save_packets([_hosted_packet("Hugging Face")])
+    path = ev / "packets" / "v1-qad.json"
+    raw = files.read_json(path)
+    raw["prior_facts"] = [{"id": "f1", "text": "QAD ships.", "kind": "event", "span_ids": [1]}]
+    files.write_json(path, raw)
+    assert P.main(["outlets", "--write"]) == 0
+    after = files.read_json(path)
+    assert after["source"]["outlet"] == "Liquid AI"
+    raw["source"]["outlet"] = "Liquid AI"
+    assert after == raw                       # no defaults filled in

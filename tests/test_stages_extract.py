@@ -217,5 +217,7 @@ def test_attribution_rules_name_the_publisher_the_author_and_the_customer():
     system = " ".join(ex.SYSTEM_PROMPT.lower().split())
     assert "we, us and our are that publisher" in system
     assert "customers or its partners" in system and "attribute the fact to the publisher" in system
+    assert "never names the article or the post as a speaker" in system
+    assert "never fold the article's own judgment into a fact credited to someone else" in system
     assert "author the article names" in system
     assert "never add a" in system

@@ -162,6 +162,62 @@ def test_a_name_from_elsewhere_that_a_cited_fact_carries_is_advisory():
     assert not [x for x in d if x[1]], d
 
 
+PUB_SPANS = {0: Span(0, "This article was published by Liquid AI."),
+             1: Span(1, "We release the DSpark draft checkpoints."),
+             2: Span(2, "They are available as Safetensors and in GGUF format."),
+             3: Span(3, "The release follows LFM2.5."),
+             4: Span(4, "Google hosts a mirror."),
+             5: Span(5, "Training took a week.")}
+
+
+def _pub_fact(attribution: str = "Liquid AI", ok: bool = True) -> dict:
+    fact = check_fact(Fact("f1", "The DSpark draft checkpoints are available as "
+                                 "Safetensors and in GGUF format.", "event", [2],
+                           attribution=attribution), PUB_SPANS)
+    fact.checks["attribution"] = {"ok": ok, "detail": "ok" if ok else "not named"}
+    assert fact.ok, fact.checks
+    return {"f1": fact}
+
+
+def _pub_defects(text: str, facts: dict) -> set:
+    return {(x.check, x.blocking) for x in check_sentence(s(text, ["f1"]), facts,
+                                                          PUB_SPANS, window=0)}
+
+
+def test_crediting_the_publisher_the_byline_names_is_advisory():
+    """A post whose text never names its publisher (only the byline, span 0,
+    does) gave the true "Liquid AI says ..." a blocking name from elsewhere,
+    because the fact's text left the name out. The entailment premise then
+    gains the byline."""
+    said = "Liquid AI says the DSpark draft checkpoints are available in GGUF format."
+    d = _pub_defects(said, _pub_fact())
+    assert ("name_from_elsewhere", False) in d and not [x for x in d if x[1]], d
+    assert 0 in sentences.anchor_span_ids([said], ["f1"], _pub_fact(), PUB_SPANS, window=0)
+    d = _pub_defects("According to Liquid AI, the DSpark draft checkpoints are "
+                     "available in GGUF format.", _pub_fact())
+    assert not [x for x in d if x[1]], d
+
+
+def test_the_publisher_licenses_only_a_credit_it_was_checked_to_give():
+    # Not in the crediting position: the name became the subject.
+    d = _pub_defects("In Liquid AI, the DSpark draft checkpoints are available in GGUF "
+                     "format.", _pub_fact())
+    assert ("name_from_elsewhere", True) in d, d
+    # An attribution check_fact could not find is the extractor's guess.
+    d = _pub_defects("Liquid AI says the DSpark draft checkpoints are available in GGUF "
+                     "format.", _pub_fact(ok=False))
+    assert ("name_from_elsewhere", True) in d, d
+    # Not the publisher: a name the article's text gives is checked against
+    # that text, however the fact is credited.
+    d = _pub_defects("Google says the DSpark draft checkpoints are available in GGUF "
+                     "format.", _pub_fact("Google"))
+    assert ("name_from_elsewhere", True) in d, d
+    # (DSpark, which the fact carries, still anchors its first mention.)
+    assert sentences.anchor_span_ids(
+        ["Google says the DSpark draft checkpoints are in GGUF format."], ["f1"],
+        _pub_fact("Google"), PUB_SPANS, window=0) == {1}
+
+
 def test_a_name_absent_from_the_source_is_blocking():
     d = found(s("Microsoft's macOS 26.2 speeds up local inference by 30%.", ["f1", "f2"]))
     assert ("name_unsourced", True) in d

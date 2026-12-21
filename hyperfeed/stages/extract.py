@@ -99,6 +99,9 @@ Rules:
   itself, its products, its research, its customers or its partners,
   attribute the fact to the publisher, a customer's results as the
   publisher tells them included.
+- A fact's text never names the article or the post as a speaker.
+- Never fold the article's own judgment into a fact credited to someone
+  else: make the judgment a fact of its own.
 - When the article argues a view rather than reporting news (a column, an
   analysis, a review, a commentary), every fact that states its argument is
   attributed to the author the article names, written with the outlet that
