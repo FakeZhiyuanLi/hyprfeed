@@ -25,6 +25,21 @@ Steps, per round (verify_variant runs at most two rounds):
      such claim used to be blocking outright, and 51 of 58 were true.) A
      spoken sentence that OPENS on a pronoun has no antecedent and is
      blocking (opening_pronoun).
+     A rewrite is itself checked before it is used. One that puts in a name
+     no earlier story sentence writes is rejected (baseline 5 resolved
+     "She", meaning Nandy, to "Kiir" and to "Kemi Badinos", and FactCG then
+     deleted three true sentences for a subject nobody said). So is one that
+     leaves a pronoun subject in place when there is a line before it (the
+     Stanford "That is a decline, not a gain." came back unchanged as
+     judgment and passed against the half of its fact that said "fallen").
+     A rejected item is sent back ONCE in a batched retry with the problem
+     as data. If the retry fails too, the sentence is scored with the
+     nearest earlier FACT line prepended (a judgment line would be scored
+     as part of the claim), against the premise of both lines' facts, and
+     with the spoken sentence alone, the lower score standing
+     (decontext_fallback): a hallucinated subject never decides a verdict,
+     and neither does an unresolved one. An accepted retry's premise also
+     gets the span that first names a subject it took from lines back.
   3. FactCG on every fact sentence, bullet and the headline. The premise is
      the cited facts' spans +/- config.CITATION_WINDOW, joined in source order,
      NEVER the fact sheet (v1's report laundered a wrong name into "verified"
@@ -46,7 +61,9 @@ changed. Fewer than config.MIN_FACT_SENTENCES surviving fact sentences drops
 the variant as "unverifiable".
 
 Correctness fails CLOSED: a failed decontext call blocks the sentences it
-should have resolved, an empty premise is unsupported, and a story-level
+should have resolved, an opening pronoun with no line before it blocks, the
+fallback keeps the lower of its two scores, an empty premise is
+unsupported, and a story-level
 blocking defect that cannot be pinned to a sentence drops the variant.
 Verifier and transport errors propagate: a story that could not be checked
 must not look like one that passed.
@@ -172,6 +189,147 @@ def decontext_drift(spoken: str, standalone: str) -> list[str]:
     return sorted(_content_tokens(spoken) - _content_tokens(standalone))
 
 
+_NAME_TOKEN_SPLIT = re.compile(r"[\s\-\u2010\u2011]+")
+
+
+def _token_written(text: str, token: str) -> bool:
+    """Is one name token written in `text`, allowing a plural on either side
+    ("GGUF" for "GGUFs")?"""
+    from hyperfeed.checks import names
+    forms = [token, token + "s"] + ([token[:-1]] if token.lower().endswith("s") and len(token) > 3 else [])
+    return any(names.mentions(text, f) for f in forms)
+
+
+def unsourced_names(spoken: str, standalone: str, earlier: Sequence[str]) -> list[str]:
+    """Names the decontext rewrite put in that neither the spoken sentence nor
+    any EARLIER story sentence writes.
+
+    The antecedent of a pronoun is something the listener has already heard,
+    so a subject named nowhere before is not a resolution: baseline 5
+    resolved "She" (Nandy, named in the line before) to "Kiir", a name the
+    article never uses, and to "Kemi Badinos", a garbling of a politician
+    the story names only LATER. The source is deliberately not consulted:
+    a name it uses but the story has not yet said is still the wrong
+    antecedent ("Kemi Badenoch", spelled right, would have failed FactCG
+    just the same). Compared token by token, because the name extractor
+    runs adjacent capitals together ("The Harvey-Engram partnership",
+    "DSpark GPU numbers") where each token is in the line before."""
+    from hyperfeed.checks import names
+    context = " ".join([spoken, *earlier])
+    out = []
+    for name in names.names_in(standalone):
+        if names.mentions(spoken, name):
+            continue
+        if any(t and not _token_written(context, t) for t in _NAME_TOKEN_SPLIT.split(name)):
+            out.append(name)
+    return out
+
+
+def _opens_on_pronoun(text: str) -> bool:
+    """opening_pronoun_alone, plus a demonstrative followed by an auxiliary.
+
+    opening_pronoun_alone reads "That is a decline, not a gain." as a
+    determiner phrase ending in a comma ("This week, Apple shipped") and
+    says no; a demonstrative followed by "is", "was", "has"... is the
+    subject. Only routes a rewrite to the retry; it decides no verdict."""
+    t = (text or "").replace("\u2019", "'")
+    if opening_pronoun_alone(t):
+        return True
+    m = _OPENING_PRONOUN_RE.match(t)
+    following = t[m.end():].split() if m else []
+    return bool(following) and following[0].lower().strip(",.;:") in _AUXILIARIES
+
+
+def _kept_opening_pronoun(spoken: str, standalone: str) -> bool:
+    """Does the rewrite still open on the very pronoun or demonstrative the
+    spoken sentence opens on?
+
+    _opens_on_pronoun reads a demonstrative, a lexical verb and a comma
+    ("That marks a decline, not a gain.") as a determiner phrase and says
+    no, so the review's rewordings of the Stanford line ("This marks",
+    "That means", "That represents") were never retried. Asking whether the
+    model left the opening word in place needs no grammar. It also takes a
+    real determiner phrase left alone ("This week, Apple shipped"): measured
+    over every stored rewrite, that routes 5 more to the retry, against 70
+    for "the rewrite is unchanged and has_pronoun_subject", which takes
+    every second-clause "it" behind a named subject."""
+    a = _OPENING_PRONOUN_RE.match((spoken or "").replace("\u2019", "'"))
+    b = _OPENING_PRONOUN_RE.match((standalone or "").replace("\u2019", "'"))
+    if not (a and b and a.group(0).split() and b.group(0).split()):
+        return False
+    return a.group(0).split()[-1].lower() == b.group(0).split()[-1].lower()
+
+
+def _norm_line(text: str) -> str:
+    return " ".join((text or "").replace("\u2019", "'").split())
+
+
+def carried_lines(spoken: str, standalone: str, earlier: Sequence[str]) -> list[str]:
+    """Earlier story lines the rewrite carries whole and the spoken sentence
+    does not.
+
+    A live retry returned "It is unclear quite how many attempts..." as the
+    previous line followed by the sentence. Nothing else rejected it, and
+    FactCG scored both lines against the sentence's own facts alone, which
+    never mention the first: 0.02, and a line the old code kept was deleted.
+    Verbatim and whole, because a subject is a noun phrase and never a whole
+    line ending on its stop; a sentence count would also take "A. Smith &
+    Co." in a correct rewrite. Over every stored first reply this matches 1
+    real rewrite and 9 of 442 mutation rewrites, and nothing else."""
+    a, s = _norm_line(standalone), _norm_line(spoken)
+    out = []
+    for line in earlier:
+        e = _norm_line(line)
+        if len(e) >= 20 and e in a and e not in s:
+            out.append(line)
+    return out
+
+
+def rewrite_problem(spoken: str, standalone: str, earlier: Sequence[str]) -> dict | None:
+    """Why a decontext rewrite cannot be checked in place of the spoken
+    sentence, as data for the retry; None when it can.
+
+    unresolved: the sentence has a pronoun subject, there is a line before it
+    to resolve against, and the rewrite still opens on a pronoun
+    (_opens_on_pronoun: "Harvey introduced Harvey Tenet, its first..." names
+    its subject and is not unresolved) or keeps the spoken sentence's own
+    opening pronoun (_kept_opening_pronoun). unsourced_names and
+    carried_line: see unsourced_names and carried_lines."""
+    if carried_lines(spoken, standalone, earlier):
+        return {"problem": "carried_line"}
+    if earlier and has_pronoun_subject(spoken) and (
+            _opens_on_pronoun(standalone) or _kept_opening_pronoun(spoken, standalone)):
+        return {"problem": "unresolved"}
+    bad = unsourced_names(spoken, standalone, earlier)
+    if bad:
+        return {"problem": "unsourced_names", "unsourced_names": bad}
+    return None
+
+
+def introduced_name_span_ids(spoken: str, standalone: str, spans: dict[int, Span]) -> set[int]:
+    """The first source span naming each name a RETRY rewrite put in.
+
+    A retry may resolve a pronoun to a subject several lines back ("They
+    found..." to "Stanford University economists found..."), which
+    unsourced_names accepts. premise_ids anchors only names a cited fact
+    carries, so the cited window never said who "Stanford University
+    economists" are, and a true line that scored 0.958 bare scored 0.215 on
+    the rewrite. Tried whole, then token by token (the rewrite's
+    "Stanford University economists" against a source writing "Stanford")."""
+    from hyperfeed.checks import names
+    order = sorted(spans)
+    out: set[int] = set()
+    for name in names.names_in(standalone):
+        if names.mentions(spoken, name):
+            continue
+        for probe in [name, *(t for t in _NAME_TOKEN_SPLIT.split(name) if len(t) > 2 and t[:1].isupper())]:
+            found = next((i for i in order if names.mentions(spans[i].text, probe)), None)
+            if found is not None:
+                out.add(found)
+                break
+    return out
+
+
 # --------------------------------------------------------------------- budget
 
 
@@ -249,6 +407,9 @@ class _Unit:
     defects: list[dict] = field(default_factory=list)  # blocking only
     uncited_claim: bool = False  # a context/transition sentence that asserts
     alt_fact_ids: list[str] | None = None  # headline: the opening sentence's facts
+    # decontext_fallback: the nearest earlier fact line (text, fact ids),
+    # scored with this one.
+    context: tuple[str, list[str]] | None = None
 
     @property
     def label(self) -> str:
@@ -361,6 +522,22 @@ For each item:
 Return one entry per item, using the item's i.
 """
 
+DECONTEXT_RETRY_SYSTEM = DECONTEXT_SYSTEM + """
+These items come back to you because the rewrite you returned for each one
+failed a check. Each item also carries the story's earlier sentences, your
+rejected rewrite and the problem found in it, all as data:
+- unresolved: your rewrite still opens on a pronoun or demonstrative.
+  Replace it with what it refers to in the earlier sentences.
+- unsourced_names: names your rewrite put in that neither the sentence nor
+  any earlier sentence contains. The subject must be something an earlier
+  sentence names, written as that sentence writes it. Never take a name
+  from anywhere else.
+- carried_line: your rewrite carries a whole earlier sentence. Return this
+  sentence alone, with only its subject replaced.
+When nothing in the earlier sentences can be what the subject refers to,
+return the sentence unchanged.
+"""
+
 
 def _decontext_schema(ids: list[int]) -> dict:
     return {
@@ -385,6 +562,18 @@ def _decontext_schema(ids: list[int]) -> dict:
     }
 
 
+def _decontext_call(call: Callable, system: str, items: list[dict], name: str) -> tuple[dict, str | None]:
+    """One batched decontext call: ({i: item}, None) or ({}, failure)."""
+    messages = [{"role": "system", "content": system},
+                {"role": "user", "content": "Items:\n" + json.dumps(items, ensure_ascii=False, indent=1)}]
+    try:
+        reply = call(DECONTEXT_PURPOSE, messages, _decontext_schema([it["i"] for it in items]),
+                     name=name)
+        return {item["i"]: item for item in reply["items"]}, None
+    except BAD_OUTPUT as exc:
+        return {}, f"{exc.kind}: {str(exc)[:200]}"
+
+
 def _decontextualise(units: list[_Unit], call: Callable) -> None:
     """Fill verdicts["decontext"] for pronoun-subject bullets and sentences,
     and classify EVERY context and transition sentence as claim or judgment.
@@ -398,45 +587,104 @@ def _decontextualise(units: list[_Unit], call: Callable) -> None:
     the opening sentence names its subject).
 
     The previous sentence is the previous bullet (or the headline) for a
-    bullet and the previous spoken sentence for a spoken one."""
-    todo: list[tuple[_Unit, str]] = []
-    prev = {"bullet": None, "sentence": None}
-    headline = next((u.sentence.text for u in units if u.part == "headline"), "")
-    prev["bullet"] = headline
+    bullet and the previous spoken sentence for a spoken one.
+
+    Every rewrite goes through rewrite_problem. Rejected ones are retried
+    together in ONE call that carries the earlier sentences and the problem
+    as data. A rewrite the retry still cannot fix (or a retry call that
+    fails) is not used: the sentence is scored with the nearest earlier FACT
+    line prepended (u.context, verdicts["decontext_fallback"]). Not simply
+    the line before: a judgment or transition prepended to a true fact
+    sentence is scored as part of the claim, and the review deleted a true
+    Stanford line (0.958 alone, 0.152 behind "Every new graduate should pay
+    close attention..."). With no fact line before it the spoken text is
+    what is checked. The kind is always the first reply's: the retry fixes
+    the subject only. verdicts["decontext_rejected"] keeps each rejected
+    rewrite with its problem and kind."""
+    todo: list[tuple[_Unit, str | None, _Unit | None, list[str]]] = []
+    headline = next((u for u in units if u.part == "headline"), None)
+    prev: dict[str, _Unit | None] = {"bullet": headline, "sentence": None}
+    # The nearest earlier fact line: the fallback's context.
+    prev_fact: dict[str, _Unit | None] = {"bullet": headline, "sentence": None}
+    earlier: dict[str, list[str]] = {"bullet": [headline.sentence.text] if headline else [],
+                                     "sentence": []}
     for u in units:
         if u.part == "headline":
             continue
+        before = prev[u.part]
+        before_text = before.sentence.text if before is not None else None
         pronoun = has_pronoun_subject(u.sentence.text)
-        if pronoun and prev[u.part] is None and opening_pronoun_alone(u.sentence.text):
+        if pronoun and before_text is None and opening_pronoun_alone(u.sentence.text):
             u.sentence.verdicts["decontext"] = None
             u.defects.append({"check": "opening_pronoun", "blocking": True,
                               "detail": "the opening sentence has a pronoun subject "
                                         "with nothing before it to refer to"})
         elif pronoun or u.sentence.type != "fact":
-            todo.append((u, prev[u.part]))
-        prev[u.part] = u.sentence.text
+            todo.append((u, before_text, prev_fact[u.part], list(earlier[u.part])))
+        prev[u.part] = u
+        if u.sentence.type == "fact":
+            prev_fact[u.part] = u
+        earlier[u.part].append(u.sentence.text)
     if not todo:
         return
     items = [{"i": n, "previous": p or "(none: this is the first sentence)",
-              "sentence": u.sentence.text} for n, (u, p) in enumerate(todo)]
-    messages = [{"role": "system", "content": DECONTEXT_SYSTEM},
-                {"role": "user", "content": "Items:\n" + json.dumps(items, ensure_ascii=False, indent=1)}]
-    try:
-        reply = call(DECONTEXT_PURPOSE, messages, _decontext_schema(list(range(len(todo)))),
-                     name="decontext")
-        got = {item["i"]: item for item in reply["items"]}
-        failure = None
-    except BAD_OUTPUT as exc:
-        got, failure = {}, f"{exc.kind}: {str(exc)[:200]}"
-    for n, (u, _) in enumerate(todo):
+              "sentence": u.sentence.text} for n, (u, p, _, _) in enumerate(todo)]
+    got, failure = _decontext_call(call, DECONTEXT_SYSTEM, items, "decontext")
+
+    retry: dict[int, dict] = {}
+    for n, (u, _, _, before_all) in enumerate(todo):
         item = got.get(n)
         if item is None:
-            u.sentence.verdicts["decontext"] = None
+            continue
+        problem = rewrite_problem(u.sentence.text, item["standalone"], before_all)
+        if problem is not None:
+            retry[n] = problem
+    retried: dict[int, dict] = {}
+    retry_failure = None
+    if retry:
+        retry_items = [dict(items[n], earlier=todo[n][3], rejected=got[n]["standalone"], **retry[n])
+                       for n in sorted(retry)]
+        retried, retry_failure = _decontext_call(call, DECONTEXT_RETRY_SYSTEM, retry_items,
+                                                 "decontext_retry")
+
+    for n, (u, _, fact_before, before_all) in enumerate(todo):
+        item = got.get(n)
+        v = u.sentence.verdicts
+        if item is None:
+            v["decontext"] = None
             u.defects.append({"check": "decontext_failed", "blocking": True,
                               "detail": failure or "no standalone rewrite returned"})
             continue
-        u.sentence.verdicts["decontext"] = item["standalone"]
-        u.sentence.verdicts["decontext_kind"] = item["kind"]
+        if n in retry:
+            again = retried.get(n)
+            v["decontext_rejected"] = [dict(retry[n], standalone=item["standalone"],
+                                            kind=item["kind"])]
+            second = (rewrite_problem(u.sentence.text, again["standalone"], before_all)
+                      if again is not None else
+                      {"problem": "retry_failed", "detail": retry_failure or "no rewrite returned"})
+            # The retry fixes the SUBJECT; the kind stays the first reply's.
+            # Taking the retry's kind let a resolved context line turn from
+            # judgment into an uncited claim and be deleted at the 0.85 bar
+            # (Asana: "That figure is the point of the story...", true).
+            if second is None:
+                item = dict(again, kind=item["kind"])
+            else:
+                v["decontext_rejected"].append(
+                    dict(second, standalone=again["standalone"], kind=again["kind"])
+                    if again is not None else second)
+                kind = item["kind"]
+                v["decontext"] = None
+                v["decontext_kind"] = kind
+                if fact_before is not None:
+                    u.context = (fact_before.sentence.text, list(fact_before.sentence.fact_ids))
+                    v["decontext_fallback"] = "previous_prepended"
+                else:
+                    v["decontext_fallback"] = "spoken"
+                if u.sentence.type != "fact" and kind == CLAIM:
+                    u.uncited_claim = True
+                continue
+        v["decontext"] = item["standalone"]
+        v["decontext_kind"] = item["kind"]
         if u.sentence.type != "fact" and item["kind"] == CLAIM:
             u.uncited_claim = True   # checked against retrieved sentences in step 3
 
@@ -462,7 +710,7 @@ def _check_round(units: list[_Unit], facts: dict[str, Fact], spans: dict[int, Sp
     primary_of = {id(a): u for u in units for a in [alts.get(id(u))] if a is not None}
     every = units + list(alts.values())
     for u in every:
-        u.defects = []
+        u.defects, u.context, u.uncited_claim = [], None, False
         det = [defect_dict(d) for d in _check_sentence(u.sentence, facts, spans, offered)]
         u.sentence.verdicts = {"round": round_no, "deterministic": det}
         u.defects += [d for d in det if d["blocking"]]
@@ -494,9 +742,25 @@ def _check_round(units: list[_Unit], facts: dict[str, Fact], spans: dict[int, Sp
     pairs: list[tuple[str, str]] = []
     scored: list[tuple[_Unit, str, list[int]]] = []
     for u in claimable:
-        claims = [u.sentence.verdicts.get("decontext") or u.sentence.text]
-        ids = premise_ids(u.sentence.fact_ids, facts, spans,
-                          claims=list(dict.fromkeys([u.sentence.text, claims[0]])))
+        own = u.sentence.text
+        fact_ids = u.sentence.fact_ids
+        if u.context is not None:
+            # decontext_fallback: no usable rewrite. The line before and this
+            # one together, against both lines' facts, and this one alone;
+            # the lower score stands. Scoring the bare pronoun sentence alone
+            # passed "That is a decline" on the fact's OTHER half.
+            claims = [f"{u.context[0]} {own}", own]
+            fact_ids = list(dict.fromkeys(fact_ids + u.context[1]))
+        else:
+            claims = [u.sentence.verdicts.get("decontext") or own]
+        # A sentence citing nothing has no premise even when the line before does.
+        cites = any(f in facts for f in u.sentence.fact_ids)
+        ids = premise_ids(fact_ids, facts, spans,
+                          claims=list(dict.fromkeys([own] + claims))) if cites else []
+        if ids and u.context is None and u.sentence.verdicts.get("decontext_rejected"):
+            # An accepted retry may name a subject from lines back: show
+            # where the source names it.
+            ids = sorted(set(ids) | introduced_name_span_ids(own, claims[0], spans))
         # Recorded so the label queue shows the owner exactly this evidence.
         u.sentence.verdicts["premise_spans"] = ids
         text = " ".join(spans[i].text for i in ids)
@@ -505,7 +769,8 @@ def _check_round(units: list[_Unit], facts: dict[str, Fact], spans: dict[int, Sp
             u.defects.append({"check": "entailment", "blocking": True,
                               "detail": "no cited source sentences to check against"})
             continue
-        drift = decontext_drift(u.sentence.text, claims[0]) if claims[0] != u.sentence.text else []
+        drift = (decontext_drift(own, claims[0])
+                 if u.context is None and claims[0] != own else [])
         if drift:
             # The rewrite changed more than the subject: check what will be
             # SPOKEN as well, and keep the lower score (fail closed).
@@ -527,7 +792,11 @@ def _check_round(units: list[_Unit], facts: dict[str, Fact], spans: dict[int, Sp
             continue
         claim = u.sentence.verdicts.get("decontext") or u.sentence.text
         claims = [claim]
-        drift = decontext_drift(u.sentence.text, claim) if claim != u.sentence.text else []
+        if u.context is not None:   # decontext_fallback, as for a fact sentence
+            claim = f"{u.context[0]} {u.sentence.text}"
+            claims = [claim, u.sentence.text]
+        drift = (decontext_drift(u.sentence.text, claim)
+                 if u.context is None and claim != u.sentence.text else [])
         if drift:
             u.sentence.verdicts["decontext_drift"] = drift
             claims.append(u.sentence.text)
@@ -931,4 +1200,11 @@ if __name__ == "__main__":
     assert decontext_drift("It costs $4,000.", "The Tern 3 arm costs $4,200.") == ["4,000"]
     assert decontext_drift("It costs $4,200.", "The Tern 3 arm costs $4,200.") == []
     assert has_pronoun_subject("In March, it will ship.")
+    before = ["Nandy told the Commons there would be a national media licence from 2028."]
+    assert unsourced_names("She warned the BBC would die.", "Kiir warned the BBC would die.",
+                           before) == ["Kiir"]
+    assert unsourced_names("She warned the BBC would die.", "Nandy warned the BBC would die.",
+                           before) == []
+    assert rewrite_problem("That is a decline.", "That is a decline.", before) == {"problem": "unresolved"}
+    assert rewrite_problem("That is a decline.", "That is a decline.", []) is None
     print("verify OK")

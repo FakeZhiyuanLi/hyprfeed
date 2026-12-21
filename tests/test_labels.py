@@ -109,6 +109,18 @@ def test_deleted_claims_are_queued_separately_with_full_weight(tmp_path):
     assert {(i["stratum"], i["weight"]) for i in added} == {("deleted", 1.0)}
 
 
+def test_an_item_shows_the_claim_factcg_actually_scored():
+    # decontext_fallback scores "<earlier fact line> <claim>"; a labeller shown
+    # only the claim would judge something the score was not computed on.
+    p = packet("p1", [sentence(0, "Kept one.", ["f2"], score=0.9),
+                      sentence(1, "It was kept.", ["f3"], score=0.9)])
+    p["variant"]["sentences"][1]["verdicts"].update(
+        decontext=None, decontext_fallback="previous_prepended", factcg_claim="Kept one. It was kept.")
+    a, b = labels.candidates_from_packet(p)
+    assert a["scored_claim"] is None and a["decontext_fallback"] is None
+    assert b["scored_claim"] == "Kept one. It was kept." and b["decontext_fallback"] == "previous_prepended"
+
+
 def test_a_claim_with_incomplete_evidence_is_left_out():
     # Showing part of a claim's evidence invites an "unsupported" label for a
     # claim whose support simply was not shown; it would skew the threshold.
