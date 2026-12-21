@@ -1012,12 +1012,17 @@ def test_failing_headline_is_removed(clean_checks):
     clean_checks["bad"]["Harbor ships the Tern 3 in March"] = "names_subset"
     out, *_ = run(model=Model(repair=[gateway.BadJSON("x", "{")]))
     # Removed, and replaced by the first bullet that passed: a page needs one.
-    # That bullet then leaves the list, so the page does not say it twice.
-    assert out.headline == "The Tern 3 ships in March." and out.bullets == []
+    # It is the only verified bullet, so it stays on the list (a page keeps
+    # one); the duplicate is recorded with its citations and verdicts.
+    assert out.headline == "The Tern 3 ships in March."
+    assert [b.text for b in out.bullets] == ["The Tern 3 ships in March."]
     d = json.loads(out.detail)
     assert d["headline_deleted"] == "Harbor ships the Tern 3 in March"
     assert d["headline_fallback"] == "first verified bullet"
-    assert d["bullet_is_headline"] == ["The Tern 3 ships in March."]
+    [moved] = d["bullet_is_headline"]
+    assert moved["text"] == "The Tern 3 ships in March." and moved["fact_ids"] == ["f1"]
+    assert moved["verdicts"]["final"] == "pass"
+    assert d["bullet_is_headline_kept"] == "the only verified bullet"
 
 
 def test_failing_headline_with_no_passing_bullet_stays_empty(clean_checks):
@@ -1470,6 +1475,19 @@ def test_the_publication_date_reaches_the_sentence_checks(monkeypatch):
     ("It costs $4,200.", "It costs $4,200 in Europe.", ["+in", "+europe"]),
     # A reorder: rejected (a retry, then at worst the faithful fallback).
     ("Those models are Sol, Terra and Luna.", "Sol, Terra and Luna are the DSpark models.", None),
+    # A demonstrative subject whose predicate the rewrite reverses: every
+    # word kept, the order not (the review's probes).
+    ("That beat Google's Pixel in every test.", "Google's Pixel beat the iPhone 17 in every test.",
+     None),
+    ("In March, that outsold the iPhone by 2 million units.",
+     "In March, the iPhone outsold the Pixel 10 by 2 million units.", None),
+    ("This trails Google's Pixel on battery life.",
+     "Google's Pixel trails the iPhone 17 on battery life.", None),
+    ("That cost Apple $2 billion.", "Apple cost the Pixel 10 $2 billion.", None),
+    ("Those costs outpaced sales.", "Sales outpaced those costs.", None),
+    # The same noun phrase kept in order stays accepted.
+    ("That gap widened in 2025.", "The gap in employment for workers aged 22 to 25 widened in 2025.",
+     []),
 ])
 def test_changed_beyond_subject(spoken, standalone, changed):
     got = vf.changed_beyond_subject(spoken, standalone)
@@ -1606,4 +1624,64 @@ def test_a_headline_the_writer_repeated_as_a_bullet_leaves_the_bullet_list():
     assert out.headline == "The Tern 3 ships in March"
     assert [b.text for b in out.bullets] == ["The arm costs $4,200."]
     assert not any(b.deleted for b in out.bullets)
-    assert json.loads(out.detail)["bullet_is_headline"] == ["The Tern 3 ships in March."]
+    [moved] = json.loads(out.detail)["bullet_is_headline"]
+    # The line the page shows as the headline keeps the record it passed with.
+    assert moved["text"] == "The Tern 3 ships in March." and moved["fact_ids"] == ["f1"]
+    assert moved["verdicts"]["final"] == "pass"
+    assert "bullet_is_headline_kept" not in json.loads(out.detail)
+
+
+# Every headline stored that ended mid-phrase (all cut at the limit), and
+# whole ones that end on a word a cut one could.
+CUT_HEADLINES = [
+    "Apollo, BlackRock, Blackstone, Brookfield, Goldman Sachs and KKR are working with Nvidia on "
+    "$500 billion in compute-as-\u00ad",
+    "Apollo, BlackRock, Blackstone, Brookfield, Goldman Sachs and KKR are working with Nvidia on "
+    "$500 billion in financing to",
+    "Multiverse Computing's Quantization-Aware Healing produces a 4-bit model that beats its "
+    "full-precision original on 7 of",
+    "Firefox's Smart Window AI browsing mode can now pull current web info and show source links "
+    "through a partnership with a",
+    "Mistral Agentic Search introduces a multi-step retrieval loop for finding, inspecting, and "
+    "verifying information across",
+    "OpenAI banned accounts that very likely originated in Russia and promoted a self-described "
+    "expert community based in the",
+]
+WHOLE_HEADLINES = [
+    "Multiverse Computing's Quantization-Aware Healing beats the full-precision model it was "
+    "quantized from",
+    "More than 343,000 people in Indiana lost Medicaid coverage, as federal cuts threaten millions more",
+    "The Verge reports DOGE's FAA overhaul ended up paving the way for Palantir to take over",
+    "A new arm from Harbor Robotics ships in March at $4,200, and the company says small shops are "
+    "the market it is built for",
+]
+
+
+@pytest.mark.parametrize("head", CUT_HEADLINES)
+def test_a_headline_cut_at_the_limit_is_found(head):
+    assert vf.headline_cut(head)
+
+
+@pytest.mark.parametrize("head", WHOLE_HEADLINES)
+def test_a_whole_headline_is_not_cut(head):
+    assert vf.headline_cut(head) is None
+
+
+def test_a_writer_headline_cut_at_the_limit_is_repaired(clean_checks):
+    """Baseline 6's writer path: the writer schema still has a maxLength,
+    and 20261218T101508Z shipped "...on 7 of" with no repair at all."""
+    cut = CUT_HEADLINES[2]
+    whole = "Multiverse Computing's Quantization-Aware Healing beats its full-precision original"
+    fixed = repaired_reply([("Harbor Robotics will ship its Tern 3 arm in March.", "fact", ["f1"]),
+                            ("The arm costs $4,200.", "fact", ["f2"])], headline=whole)
+    out, *_ = run(variant(headline=cut), model=Model(repair=[fixed]))
+    problems = json.loads(out.detail)["repair"]["problems"]
+    assert ("headline", "headline_cut") in {(p["where"], p["check"]) for p in problems}
+    assert out.headline == whole
+
+
+def test_a_cut_headline_whose_repair_fails_falls_back_to_a_bullet(clean_checks):
+    out, *_ = run(variant(headline=CUT_HEADLINES[0]), model=Model(repair=[gateway.BadJSON("x", "{")]))
+    d = json.loads(out.detail)
+    assert d["headline_deleted"] == CUT_HEADLINES[0] and "headline_cut" in d["headline"]["blocking"]
+    assert out.headline == "The Tern 3 ships in March."

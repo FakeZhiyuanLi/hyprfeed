@@ -137,3 +137,99 @@ def test_credit_bound():
         ("Blackstone", None)]
     assert credit.credit_bound("Blackstone's analysts said the market will grow.") == []
     assert credit.credit_bound("LinkedIn announced a button.") == []
+    # A think tank thinks nothing.
+    assert credit.credit_bound("A campaign posed as an Israeli think tank.") == []
+
+
+# ------------------------------------------------- review of the first cut
+
+ASANA = spans_of(
+    "The experience changed which long-running software projects the company believes are "
+    "practical to take on.",
+    "With this migration complete, Asana can test agents on other migrations.", byline="OpenAI")
+
+
+def test_a_nominal_subject_the_fact_resolves_does_not_fire():
+    """Six stored rescues of one true line lost to the first cut: the span
+    says the company believes, the fact text says which company."""
+    f9 = fact("f9", "The experience changed which long-running software projects Asana believes "
+                    "are practical to take on.", [1], attribution="OpenAI")
+    assert credit.credit_swap("OpenAI says the experience changed which long-running software "
+                              "projects Asana believes are practical to take on.", [f9], ASANA) == []
+    # A different verb is not resolved: Asana did not SAY it, OpenAI wrote it.
+    assert credit.credit_swap("Asana says the experience changed which long-running software "
+                              "projects it believes are practical to take on.", [f9], ASANA)
+
+
+@pytest.mark.parametrize("text, spans, facts", [
+    # A company credited with guidance its executive gives for it.
+    ("Nvidia expects revenue of about $65 billion next quarter.",
+     spans_of("Jensen Huang said the company expects revenue of about $65 billion next quarter."),
+     [fact("f1", "Nvidia expects revenue of about $65 billion.", [1], attribution="Nvidia")]),
+    ("Jefferies expects Apple to ship 80 million phones.",
+     spans_of("Jefferies analyst Edison Lee expects Apple to ship 80 million phones."),
+     [fact("f1", "Apple will ship 80 million phones.", [1], attribution="Jefferies")]),
+    ("Goldman Sachs expects the Fed to cut rates twice.",
+     spans_of("Economists at Goldman Sachs led by Jan Hatzius expect the Fed to cut rates twice."),
+     [fact("f1", "The Fed will cut rates twice.", [1], attribution="Goldman Sachs")]),
+    # A first name and a surname of one full name the source writes.
+    ("Daney estimates that manual analysis took 40% of his time.",
+     spans_of("Will Daney leads sales analytics.", "Will estimates that manual analysis took 40% "
+                                                   "of his time."),
+     [fact("f1", "Manual analysis took 40% of his time.", [2], attribution="Will Daney")]),
+    # A win, not a claim.
+    ("Christian Perez claimed a shock 3-1 victory over Sebastian Bialecki.",
+     spans_of("The session saw Christian Perez claim a shock 3-1 victory over Sebastian Bialecki."),
+     [fact("f1", "Christian Perez won 3-1.", [1])]),
+    # A speaker introduced by a verb outside the shared list, one span away.
+    ("Kimmel said the G20 was a very Trumpy affair.",
+     spans_of("Kimmel quipped.", "\u201cThis G20 was a very Trumpy affair.\u201d"),
+     [fact("f1", "Kimmel said the G20 was a very Trumpy affair.", [2], speaker="Kimmel")]),
+    # A surname in the cited span for the full name the fact credits.
+    ("James Maynard warned that the challenge is the AI of four years from now.",
+     spans_of("You have a quote from Maynard here saying \u201cthe challenge is the AI of four "
+              "years from now.\u201d"),
+     [fact("f1", "The challenge is the AI of four years from now.", [1], speaker="James Maynard")]),
+    # The same body under another name.
+    ("The Pentagon says the strike killed 12 fighters.",
+     spans_of("A Defense Department spokesperson said the strike killed 12 fighters."),
+     [fact("f1", "The strike killed 12 fighters.", [1], attribution="Defense Department")]),
+    ("The European Commission says the fine is 500 million euros.",
+     spans_of("The fine is 500 million euros, EU competition chief Teresa Ribera said."),
+     [fact("f1", "The fine is 500 million euros.", [1], attribution="European Commission")]),
+    # "according to the P".
+    ("The Financial Times reported that the team was disbanded.",
+     spans_of("According to the Financial Times , the team was disbanded."),
+     [fact("f1", "The Financial Times reported the team was disbanded.", [1])]),
+    # A first-person span the fact text credits.
+    ("Gorman says he worked on more than 50 projects.",
+     spans_of("I got to be part of more than 50 projects."),
+     [fact("f1", "Gorman says he worked on more than 50 projects.", [1])]),
+])
+def test_true_credits_from_the_review_do_not_fire(text, spans, facts):
+    assert credit.credit_swap(text, facts, spans) == []
+
+
+def test_us_the_country_is_not_first_person_speech():
+    """The extractor credited the outlet's own voice to Google; "US" in the
+    cited span made it read as reported speech."""
+    spans = spans_of("Google unveiled the model on Tuesday.",
+                     "Data centers in the US will use 9% of the power by 2030.", byline="Ars Technica")
+    f1 = fact("f1", "Data centers will use 9% of the power.", [2], attribution="Google")
+    assert credit.credit_swap("Google says data centers will use 9% of the power by 2030.", [f1], spans)
+    assert credit._first_person("We will ship it.") and credit._first_person("I think so.")
+    assert not credit._first_person("World War I ended.") and not credit._first_person("The US grew.")
+
+
+def test_a_quote_that_names_its_own_speaker_borrows_no_neighbour():
+    spans = spans_of("Jensen Huang said Rubin ships next year.",
+                     "\u201cDemand is insane,\u201d said Colette Kress, the CFO.")
+    f1 = fact("f1", "Demand is insane.", [2], speaker="Colette Kress")
+    assert credit.credit_swap("Jensen Huang says demand is insane.", [f1], spans)
+    assert credit.credit_swap("Colette Kress says demand is insane.", [f1], spans) == []
+
+
+def test_saying_what_the_reporter_gives_as_anothers_view_fires():
+    why = credit.credit_swap("Mark Rubinstein says the market for stabilized data centers could "
+                             "grow to $1 trillion.", [RUBINSTEIN_FACT], RUBINSTEIN)
+    assert why and "Blackstone" in why[0]

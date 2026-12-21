@@ -68,8 +68,12 @@ The headline. The repair schema sets no length limit: a schema maxLength
 makes the model stop AT the limit, mid-word (baseline 6 shipped "...on $500
 billion in compute-as-"). An over-long repaired headline is a failed repair
 of that field and the previous headline is kept (and re-checked). A headline
-the page would show twice, because a bullet says the same, takes that bullet
-off the list: nothing is deleted, the line is still on the page once.
+that stops mid-phrase at the length limit (headline_cut, from any path: the
+writer's schema still sets one) is a blocking defect, repaired or replaced
+like any other. A headline the page would show twice, because a bullet says
+the same, takes that bullet off the list (its record kept in detail, and
+never the last verified bullet): nothing is deleted, the line is still on
+the page once.
 
 Then ONE informed repair: every blocking defect is sent to the model as DATA
 next to the draft (never phrased as text to copy), the reply must survive a
@@ -255,8 +259,8 @@ def _one_subject_phrase(a: list[str], b: list[str]) -> bool:
     after the subject may change its agreement: "That suggests" -> "The
     similarities suggest"), what is left of the spoken sentence is one
     pronoun, or a demonstrative and up to three words of its noun phrase
-    that the rewrite keeps ("That gap" -> "The gap in employment for
-    workers aged 22 to 25"), after any determiner or connective."""
+    that the rewrite keeps, in order ("That gap" -> "The gap in employment
+    for workers aged 22 to 25"), after any determiner or connective."""
     n = min(len(a), len(b))
     p = 0
     while p < n and a[p] == b[p]:
@@ -277,9 +281,14 @@ def _one_subject_phrase(a: list[str], b: list[str]) -> bool:
     if k == len(ra) or ra[k] not in _SUBJECT_WORDS:
         return False
     rest = ra[k + 1:]
+    # The kept noun phrase must also keep its ORDER in the rewrite: "That beat
+    # Google's Pixel" -> "Google's Pixel beat the iPhone 17" has every word
+    # and reverses who beat whom.
+    kept = [t for t in rest if t not in _FILLER_WORDS | _CONNECTIVES]
+    it = iter(rb)
     return not rest or (ra[k] in _DEMONSTRATIVES and len(rest) <= 3 and all(
         t not in _PREDICATE_WORDS and (t in rb or t in _FILLER_WORDS | _CONNECTIVES)
-        for t in rest))
+        for t in rest) and all(t in it for t in kept))
 
 
 def changed_beyond_subject(spoken: str, standalone: str) -> list[str]:
@@ -860,6 +869,11 @@ def _check_round(units: list[_Unit], facts: dict[str, Fact], spans: dict[int, Sp
         # when known, so a hook patched without it still works.
         pub = {"published": published} if published else {}
         det = [defect_dict(d) for d in _check_sentence(u.sentence, facts, spans, offered, **pub)]
+        cut = headline_cut(u.sentence.text) if u.part == "headline" else None
+        if cut:
+            det.append({"check": "headline_cut", "blocking": True,
+                        "detail": f"the headline stops mid-phrase at the length limit, ending on "
+                                  f"{cut}: it needs to be a whole headline within the limit"})
         u.sentence.verdicts = {"round": round_no, "deterministic": det}
         u.defects += [d for d in det if d["blocking"]]
 
@@ -1239,6 +1253,32 @@ def _snapshot(units: list[_Unit]) -> list[dict]:
             for u in units]
 
 
+# Words a whole headline never ends on: an article, a possessive determiner,
+# a conjunction, or a preposition that cannot close a phrase ("with", "on",
+# "over" can: "signed on", "taken over"). Measured over all 797 stored
+# headlines: at HEADLINE_MAX_CHARS - 10 or longer this and a trailing hyphen
+# fire on 6, every one cut at the limit, and on no whole headline.
+_DANGLING_END = frozenset("""a an the its their his her our your of to and or but nor across
+between among via per including than whose into onto toward towards amid against within""".split())
+_CUT_HYPHEN_RE = re.compile(r"[-\u00ad\u2010\u2011\u2013\u2014]\s*$")
+
+
+def headline_cut(text: str) -> str | None:
+    """The headline stops mid-phrase at the length limit: what it ends on,
+    or None. A schema maxLength makes a model stop AT the limit (baseline 6
+    shipped "...on $500 billion in compute-as-" from the repair and "...beats
+    its full-precision original on 7 of" from the writer). Blocking: it is
+    measured to be right every time on stored data, and the repair writes a
+    whole headline (or the first verified bullet replaces it)."""
+    t = (text or "").rstrip()
+    if len(t) < HEADLINE_MAX_CHARS - 10:
+        return None
+    if _CUT_HYPHEN_RE.search(t):
+        return "a hyphen"
+    last = re.findall(r"[A-Za-z]+$", t)
+    return last[0] if last and last[0].lower() in _DANGLING_END else None
+
+
 def _same_line(text: str) -> str:
     """A line as the page reads it: case, punctuation and a final stop
     ignored."""
@@ -1290,19 +1330,27 @@ def verify_variant(variant: Variant, facts: dict[str, Fact], spans: dict[int, Sp
     # that passed: it was verified as a sentence in its own right, and it
     # states one of the story's facts. Baseline 4 shipped six empty ones.
     if not current.headline:
-        fallback = next((b.text for b in current.bullets
-                         if not b.deleted and len(b.text) <= HEADLINE_MAX_CHARS), "")
-        if fallback:
-            current.headline = fallback
+        fallback = next((b for b in current.bullets
+                         if not b.deleted and len(b.text) <= HEADLINE_MAX_CHARS), None)
+        if fallback is not None:
+            current.headline = fallback.text
             detail["headline_fallback"] = "first verified bullet"
     # The page shows the headline above the bullets: a bullet saying the same
     # wastes a line (16 of the 17 stored cases were the fallback above). It
-    # leaves the list, NOT deleted: it was verified, and it is on the page.
+    # leaves the list, NOT deleted: it was verified, and it is on the page as
+    # the headline. Its verification record (citations and verdicts) moves to
+    # detail, since the line the page shows as the headline passed as this
+    # bullet. Never the last verified bullet: a page keeps one.
     same = _same_line(current.headline)
     moved = [b for b in current.bullets if same and not b.deleted and _same_line(b.text) == same]
     if moved:
-        detail["bullet_is_headline"] = [b.text for b in moved]
-        current.bullets = [b for b in current.bullets if all(b is not m for m in moved)]
+        detail["bullet_is_headline"] = [{"text": b.text, "fact_ids": list(b.fact_ids),
+                                         "verdicts": copy.deepcopy(b.verdicts)} for b in moved]
+        rest = [b for b in current.bullets if not b.deleted and all(b is not m for m in moved)]
+        if rest:
+            current.bullets = [b for b in current.bullets if all(b is not m for m in moved)]
+        else:
+            detail["bullet_is_headline_kept"] = "the only verified bullet"
     # A pronoun subject whose antecedent was deleted now points at something
     # else when spoken: delete it too (cascades in order).
     previous: Sentence | None = None
