@@ -19,11 +19,20 @@ For a "fact" sentence:
   * a quote is attributed to its fact's speaker when the sentence names
     anyone at all (a pronoun is left to the model-based step);
   * a figure is bound to the name the source attaches it to;
+  * a paraphrase is credited to whom the cited facts credit (speaker_swap,
+    blocking, gated narrowly: see speaker_swap_defects), and a name a cited
+    fact merely carries is not put in another name's role in the cited span
+    (subject_swap, advisory: a maker and its product, or a parent and its
+    subsidiary, swap truthfully as often as falsely);
   * its status and tense agree with the source and with the cited facts.
 For "transition" and "context" sentences: no figures, no quotes, and no name
 the story's facts do not already carry ("Then, to the breach at Microsoft."
 in a story about Grok was a fabricated fact read aloud).
-Every sentence also gets prose.sentence_problems.
+Every sentence, of every type, is also checked for details appended from
+nowhere, against the whole article: a weekday given as a date
+(date_unsourced), anonymous sourcing (anonymous_sourcing_unsourced) and "in
+a statement" (statement_unsourced), all blocking. And every sentence gets
+prose.sentence_problems.
 """
 
 from __future__ import annotations
@@ -36,7 +45,7 @@ from hyperfeed.checks import names as names_mod
 from hyperfeed.checks import numbers, prose, quotes, status
 from hyperfeed.checks.facts import BLOCKING_FACT_CHECKS
 from hyperfeed.checks.prose import Defect
-from hyperfeed.records import SENTENCE_TYPES, Fact, Sentence, Span
+from hyperfeed.records import BYLINE_SPAN_ID, SENTENCE_TYPES, Fact, Sentence, Span
 
 __all__ = ["Defect", "anchor_span_ids", "check_sentence", "quoted_in"]
 
@@ -167,6 +176,16 @@ def _fact_defects(sentence: Sentence, facts: dict[str, Fact],
             # from elsewhere in the article and hung this claim on it, which
             # neither the near-miss test nor the binding can see.
             carried = _mentioned(name.text, fact_names, known)
+            if carried:
+                # Carried is about presence, not role: the cited span may
+                # put another name before what this sentence says it did.
+                other = subject_swap(name.text, name.end, text, cited_texts,
+                                     [s.text for s in window_spans]
+                                     + [f.text for f in cited_facts], known, pairs)
+                if other:
+                    out.append(Defect("subject_swap", False,
+                                      f"the cited source says {other!r} does what this "
+                                      f"sentence says {name.text!r} does: name {other!r}"))
             # Say WHICH facts give the name: the repair sees facts, never
             # spans, so "span [9]" told it nothing it could act on.
             givers = [] if carried else [
@@ -230,6 +249,10 @@ def _fact_defects(sentence: Sentence, facts: dict[str, Fact],
                               "not verbatim in the source: "
                               + quotes.explain_miss(q, " ".join(s.text for s in window_spans))))
 
+    # A paraphrase credited to the wrong person (quote_speaker needs quote marks).
+    if not any(d.check == "quote_speaker" for d in out):
+        out.extend(speaker_swap_defects(text, cited_facts, spans, cited))
+
     # Status and tense: against the CITED source, then against the cited
     # facts. Cues are words, not parses, so the source's cue only counts in
     # the spans the claim rests on: judged against the window, "prosecutors
@@ -286,6 +309,560 @@ def _carried(cited_facts: list[Fact]) -> str:
                     + [n for f in cited_facts for n in f.names]
                     + [f.speaker or "" for f in cited_facts]
                     + [g.name for f in cited_facts for g in f.figures])
+
+
+# ------------------------------------------------------- invented specifics
+# Details a writer appends that the model step waves through: Granite reads
+# "..., the company said in a statement on Monday." as grounded whenever the
+# body is, and baseline 5 shipped 13 such tails over FactCG's failure. Each
+# check below is licensed by the WHOLE article (attribution usually sits in
+# another paragraph from the fact it covers), and each claim pattern is
+# narrow on purpose: these veto without a model, so every real sentence in
+# every stored run was replayed against them before they were made blocking.
+
+_WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+_WEEKDAY_RE = re.compile(r"(?<![\w-])(" + "|".join(_WEEKDAYS) + r")(?![\w-])", re.I)
+# A weekday is a date only after one of these, or before a time of day:
+# "a Monday-morning problem", "Cyber Monday" and "Saturday Night Live" are not.
+# A reporting verb counts too: "Google said Monday it will ship".
+_DATE_BEFORE = frozenset("on last this next by until till since from through early late "
+                         "every said says announced confirmed reported revealed unveiled "
+                         "launched released told".split())
+_DATE_AFTER_RE = re.compile(r"\s+(?:morning|afternoon|evening|night)\b(?!-)")
+_DAY_ALT = "Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday"
+# Proper names that carry a weekday and say nothing about a date. Masked in
+# the source before it licenses a day ("Saturday Night Live" in the Variety
+# article must not license an invented "on Saturday") and skipped in the claim.
+# A LIST, never "a weekday before a capitalised word": that masked the dated
+# day of "On Tuesday Google announced", "Late Friday OpenAI said" and
+# "Thursday ET", so the source licensed nothing and a true sentence that kept
+# the day was blocked; and it hid "On Monday Apple released" in a claim.
+_WEEKDAY_NAMES_RE = re.compile(
+    r"\b(?:Mail|Independent|Scotland|Wales|Observer|Sunday) on Sunday\b"
+    r"|\b(?:Black|Cyber|Super|Good|Ash|Fat|Giving|Easter|Palm|Holy|Maundy|Bloody|Blue"
+    rf"|Manic|Shrove|Low|Whit|Trinity|Super Bowl|Girl|Man|Joe) (?:{_DAY_ALT})\b"
+    rf"|\b(?:{_DAY_ALT}) (?:Night (?:Live|Football|Baseball|Basketball|Raw|Lights|Smackdown"
+    r"|Fights|Night)|Evening Post|Business Post|Times|Telegraph|Mirror|Express|Post|Herald"
+    r"|Tribune|Independent|Mail|People|World|Star|Sport|Age|Ticket|School|Service)\b"
+    rf"|\bMonday\.com\b")
+# "Tue.", "Thurs.": an abbreviated day in the source licenses the full name.
+_DAY_ABBREV_RE = re.compile(r"(?<!The )\b(Mon|Tues?|Wed|Thu(?:rs?)?|Fri|Sat|Sun)\.")
+_ABBREV_DAY = {"mon": "monday", "tue": "tuesday", "tues": "tuesday", "wed": "wednesday",
+               "thu": "thursday", "thur": "thursday", "thurs": "thursday", "fri": "friday",
+               "sat": "saturday", "sun": "sunday"}
+_MONTH_NUM = {m: i for i, m in enumerate(
+    "january february march april may june july august september october november "
+    "december".split(), 1)}
+_MONTH_NUM.update({m[:3]: i for m, i in list(_MONTH_NUM.items())})
+_MONTH_NUM["sept"] = 9
+_MONTH_ALT = "|".join(sorted(_MONTH_NUM, key=len, reverse=True))
+# Full dates only (day, month AND year): "16 December 2026", "December 16,
+# 2026", "Dec. 16, 2026", "2026-12-16".
+_FULL_DATE_RES = (
+    re.compile(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+({_MONTH_ALT})\.?,?\s+(\d{{4}})\b", re.I),
+    re.compile(rf"\b({_MONTH_ALT})\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?,?\s+(\d{{4}})\b", re.I),
+    re.compile(r"(?<![\d-])(\d{4})-(\d{2})-(\d{2})(?!\d)"),
+)
+
+
+def _derived_weekdays(texts: Sequence[str]) -> set[str]:
+    """The weekdays of every full date the texts give."""
+    import datetime
+    out: set[str] = set()
+    for t in texts:
+        for i, pattern in enumerate(_FULL_DATE_RES):
+            for m in pattern.finditer(t or ""):
+                g = m.groups()
+                try:
+                    if i == 0:
+                        y, mo, d = int(g[2]), _MONTH_NUM[g[1].lower()], int(g[0])
+                    elif i == 1:
+                        y, mo, d = int(g[2]), _MONTH_NUM[g[0].lower()], int(g[1])
+                    else:
+                        y, mo, d = int(g[0]), int(g[1]), int(g[2])
+                    out.add(_WEEKDAYS[datetime.date(y, mo, d).weekday()])
+                except (ValueError, KeyError):
+                    continue
+    return out
+
+
+def _dated_weekdays(text: str) -> list[str]:
+    """Weekdays `text` uses as a date ("on Monday", "last Friday", "Tuesday
+    evening"), outside quotes and outside names that carry one."""
+    text = _unquoted(text)
+    masked = _WEEKDAY_NAMES_RE.sub(lambda m: "x" * len(m.group(0)), text)
+    out = []
+    for m in _WEEKDAY_RE.finditer(masked):
+        before = re.findall(r"[A-Za-z]+", masked[max(0, m.start() - 20):m.start()])
+        dated = bool(before and before[-1].lower() in _DATE_BEFORE) \
+            or bool(_DATE_AFTER_RE.match(masked, m.end()))
+        if dated:
+            out.append(m.group(1).lower())
+    return out
+
+
+def date_defects(text: str, source_texts: Sequence[str], published: str = "") -> list[Defect]:
+    """A weekday given as a date that the source never gives: the weekday
+    counterpart of year_unsourced. names.py splits names on calendar words,
+    so an invented "on Monday" reached no other check. Licensed by the day's
+    full name anywhere in the source (after masking names that carry one), or
+    by the weekday of a full date in the source or its publication date."""
+    days = _dated_weekdays(text)
+    if not days:
+        return []
+    source = _WEEKDAY_NAMES_RE.sub(" ", " ".join(source_texts))
+    named = {m.group(1).lower() for m in _WEEKDAY_RE.finditer(source)}
+    named |= {d for d in _WEEKDAYS if re.search(rf"\b{d}s\b|\b{d}['’]s\b", source, re.I)}
+    named |= {_ABBREV_DAY[m.group(1).lower()] for m in _DAY_ABBREV_RE.finditer(source)}
+    named |= _derived_weekdays(list(source_texts) + [published or ""])
+    return [Defect("date_unsourced", True,
+                   f"{day.capitalize()!r} is not a day the source gives: leave the day out")
+            for day in dict.fromkeys(days) if day not in named]
+
+
+_SOURCING_NOUNS = (r"(?:people|persons?|person|sources?|officials?|executives?|employees?"
+                   r"|insiders?|staffers?|individuals?|aides?)")
+_COUNT = r"(?:(?:two|three|four|five|six|seven|eight|nine|ten|several|multiple|many|\d+)\s+)?"
+# "people familiar with" is sourcing only when someone is quoted through it:
+# "About 2,000 people close to the fire were told to evacuate" and "Employees
+# familiar with AI tools saved two hours per week" are not.
+_SOURCING_GOVERNED = (
+    rf"\b{_COUNT}{_SOURCING_NOUNS}\s+(?:who\s+(?:are|were|is|was)\s+)?"
+    r"(?:familiar\s+with|briefed\s+on|with\s+(?:direct\s+)?knowledge\s+of|close\s+to"
+    r"|not\s+authori[sz]ed\s+to)\b")
+# These say anonymity outright and need no frame.
+_SOURCING_FRAMES = (
+    rf"\b{_SOURCING_NOUNS}\s+who\s+(?:spoke|asked|requested|declined)\s+"
+    r"(?:on\s+(?:the\s+)?condition|not\s+to\s+be|anonymity|to\s+be\s+(?:named|identified)"
+    r"|to\s+remain\s+anonymous)",
+    r"\bon\s+(?:the\s+)?condition\s+of\s+anonymity\b",
+    r"\bspeaking\s+anonymously\b",
+    r"\bwho\s+asked\s+not\s+to\s+be\s+(?:named|identified)\b",
+    r"\b(?:unnamed|anonymous)\s+sources?\b",
+)
+_GOVERNED_RE = re.compile(_SOURCING_GOVERNED, re.I)
+_SOURCING_RE = re.compile("|".join(f"(?:{p})" for p in _SOURCING_FRAMES), re.I)
+# The frame that makes "people familiar with" a source: directly after
+# "according to", "citing", "per" or a speech verb, or as the subject of an
+# active speech verb later in the same clause ("..., two people familiar with
+# the plans said"; never the passive "were told").
+_GOVERN_BEFORE_RE = re.compile(
+    r"\b(?:according\s+to|citing|per|said|says|say|told\s+(?:[A-Z][\w.&'’-]*\s+){1,4}"
+    r"|reported|reports)\s+(?:(?:a|an|the)\s+)?$", re.I)
+_GOVERN_AFTER_RE = re.compile(
+    r"^[^.;:!?]{0,100}?(?<!\bwere)(?<!\bwas)(?<!\bare)(?<!\bis)(?<!\bbe)(?<!\bbeen)"
+    r"\s+(?:said|say|says|told|confirmed|cautioned|warned|added)\b", re.I)
+# What licenses anonymous sourcing in the source: any frame above, governed
+# or not, and the plainer ways news copy cites someone it does not name.
+_SOURCING_LICENSE_RE = re.compile(
+    rf"\b(?:sources?|people|persons?|officials?|insiders?|executives?|employees?|staffers?"
+    r"|aides?)\s+(?:said|say|says|told)\b"
+    rf"|\b(?:unnamed|anonymous|unidentified)\s+(?:[\w-]+\s+)?{_SOURCING_NOUNS}"
+    rf"|\b(?:according\s+to|citing|per)\s+(?:(?:a|an|one|the)\s+)?{_COUNT}(?:[\w-]+\s+){{0,2}}?"
+    rf"{_SOURCING_NOUNS}\b"
+    rf"|\b{_SOURCING_NOUNS}\s+(?:involved\s+in|knowledgeable|in\s+the\s+know|privy\s+to"
+    r"|briefed|with\s+(?:direct\s+)?knowledge)", re.I)
+
+
+def _governed(text: str):
+    """The first "people familiar with" frame through which `text` quotes
+    someone, or None."""
+    for m in _GOVERNED_RE.finditer(text):
+        if _GOVERN_BEFORE_RE.search(text[:m.start()]) or _GOVERN_AFTER_RE.match(text[m.end():]):
+            return m
+    return None
+
+
+def sourcing_defects(text: str, source_texts: Sequence[str]) -> list[Defect]:
+    """Anonymous sourcing the source never uses ("according to three people
+    familiar with the matter" over a company's own blog post). Licensed only
+    by anonymous sourcing in the source, in any of its usual forms; single
+    words are not enough ("an unnamed internal model", "familiar file-system
+    operations")."""
+    plain = _unquoted(text)
+    m = _SOURCING_RE.search(plain) or _governed(plain)
+    if not m:
+        return []
+    source = " ".join(source_texts)
+    if _SOURCING_RE.search(source) or _GOVERNED_RE.search(source) \
+            or _SOURCING_LICENSE_RE.search(source):
+        return []
+    return [Defect("anonymous_sourcing_unsourced", True,
+                   f"{m.group(0).strip()!r}: the source cites no anonymous or unnamed "
+                   f"sources: leave the sourcing out")]
+
+
+# Only a statement as a channel of speech: "in its opening statement" in a
+# trial is a phase of argument, so the claim may modify "statement" with
+# these words and no others.
+_STATEMENT_MOD = (r"(?:(?:brief|short|written|separate|joint|official|public|prepared"
+                  r"|emailed|e-mailed|later|subsequent|new|follow-up|lengthy|terse|formal"
+                  r"|shared|statement)\s+)?")
+_STATEMENT_CLAIM_RE = re.compile(
+    rf"\b(?:in|via|through)\s+(?:a|an|its|his|her|their|the)\s+{_STATEMENT_MOD}statements?\b"
+    r"|\b(?:issued|released|put\s+out|published|sent)\s+(?:a|an|its|his|her|their)\s+"
+    rf"{_STATEMENT_MOD}statements?\b", re.I)
+_STATEMENT_SOURCE_RE = re.compile(r"\b(?<!-)statements?\b", re.I)
+# "Financial statements" and their kin are documents, not something said.
+_NOT_SAID_BEFORE = frozenset("financial income bank mission vision cash-flow flow balance "
+                             "problem fashion earnings account".split())
+# Any other written or relayed channel licenses "in a statement" too: a press
+# release, an emailed comment, a spokesperson's reply, a company telling a
+# publication. What the check exists for is a channel added to a bare "X
+# said". Constructions, never bare nouns: "the 1.6 release", "user comments"
+# and "launch emails" are not channels of speech.
+_CHANNELS = (r"(?:press\s+release|news\s+release|release|e-?mail|comment|response|reply"
+             r"|letter|memo|blog(?:\s+post)?|post|filing|note|remarks|announcement|interview"
+             r"|speech|testimony|message|update|tweet|video|press\s+conference"
+             r"|(?:conference|earnings|investor)\s+call)s?")
+_CHANNEL_RE = re.compile(
+    r"(?i:\b(?:press|news)\s+release\b"
+    rf"|\b(?:in|via|through|from)\s+(?:a|an|its|his|her|their|the)\s+(?:[\w’'-]+\s+){{0,2}}?"
+    rf"{_CHANNELS}\b"
+    r"|\be-?mailed\s+(?:comment|statement|response|reply|remarks)"
+    r"|\bannouncement\s+(?:said|says|stated|states)\b"
+    r"|\bspokes(?:person|man|woman|people)\b[^.]{0,60}?\b(?:said|says|told)\b"
+    r"|\b(?:said|says|told)\b[^.]{0,30}?\bspokes(?:person|man|woman)\b)"
+    r"|\btold\s+(?:The\s+)?[A-Z]")
+
+
+def statement_defects(text: str, source_texts: Sequence[str]) -> list[Defect]:
+    """Said "in a statement" where the article reports no statement, and no
+    other written or relayed channel either, only that someone said it."""
+    plain = _unquoted(text)
+    m = next((x for x in _STATEMENT_CLAIM_RE.finditer(plain)
+              if not set(re.findall(r"[a-z-]+", x.group(0).lower())) & _NOT_SAID_BEFORE), None)
+    if not m:
+        return []
+    source = " ".join(source_texts)
+    for s in _STATEMENT_SOURCE_RE.finditer(source):
+        before = re.findall(r"[A-Za-z-]+", source[max(0, s.start() - 25):s.start()])
+        if not before or before[-1].lower() not in _NOT_SAID_BEFORE:
+            return []
+    if _CHANNEL_RE.search(source):
+        return []
+    return [Defect("statement_unsourced", True,
+                   f"{m.group(0).strip()!r}: the source reports no statement: say only "
+                   f"who said it")]
+
+
+def sourcing_frame_defects(text: str, spans: dict[int, Span],
+                           published: str = "") -> list[Defect]:
+    """date_unsourced, anonymous_sourcing_unsourced and statement_unsourced
+    for one sentence, against the whole source."""
+    texts = [spans[k].text for k in sorted(spans)]
+    return (date_defects(text, texts, published) + sourcing_defects(text, texts)
+            + statement_defects(text, texts))
+
+
+# --------------------------------------------------------------- speakers
+# Who said it. quote_speaker binds a QUOTE to its speaker; a paraphrase has no
+# quote marks, so "Steve Truong said Mozilla is looking at digital
+# sovereignty" (Ajit Varma's remark, Truong speaking in the next span) passed
+# every check, and FactCG scored it 0.76 because the premise held both men.
+
+_SPEECH_VERBS = (r"(?:said|says|say|told|tells|added|adds|noted|notes|argued|argues|warned"
+                 r"|warns|wrote|writes|explained|explains|claimed|claims|acknowledged"
+                 r"|acknowledges|stated|states|insisted|insists|believes|believed"
+                 r"|pointed\s+out|points\s+out|suggested|suggests|cautioned|cautions"
+                 r"|admitted|admits|predicted|predicts|recalled|recalls|thinks|thought)")
+# "P has said", "P also said", "P previously said" are P speaking too.
+_SPEECH_AFTER_RE = re.compile(
+    rf"(?:\s*,[^,.;:]{{1,90}},)?(?:\s+(?:has|have|had|also|once|later|then|again|long"
+    rf"|[a-z]+ly))*\s+{_SPEECH_VERBS}\b")
+# ", said P" (never "Mozilla said Truong will...": there Truong is the news),
+# "according to P", "per P".
+_SPEECH_BEFORE_RE = re.compile(
+    rf"(?:[,\"”]\s*{_SPEECH_VERBS}|\baccording\s+to|\bper)\s+$", re.I)
+_WORD_RE = re.compile(r"[a-z0-9]+(?:['’][a-z]+)?")
+_STOP = frozenset("""
+a an the and or but of to in on for with at by from as is are was were be been
+being it its this that these those he she they his her their them we our you
+your i not no so if than then there here which who whom whose what when where
+why how all any some more most also just very can could will would should may
+might must has have had do does did said says say told added according per
+about into over after before while only even still such own same other s
+""".split())
+
+
+def _content(text: str, drop: Sequence[str] = ()) -> set[str]:
+    text = text or ""
+    for n in drop:
+        text = re.sub(re.escape(n), " ", text, flags=re.I)
+    return {w for w in _WORD_RE.findall(text.lower()) if w not in _STOP and len(w) > 2}
+
+
+def _speech_bound(text: str) -> list[str]:
+    """Names `text` binds to a speech verb: "P said", "P, the CTO, said",
+    ", said P", "according to P", "per P", "in P's words"."""
+    out = []
+    for n in names_mod.name_spans(text):
+        before, after = text[:n.start], text[n.end:]
+        if re.match(r"['’]s\s+words\b", after):
+            bound = bool(re.search(r"\bin\s+$", before, re.I))
+        elif re.match(r"['’]s\b", after):
+            bound = False       # "Varma's team said": the team spoke
+        else:
+            bound = bool(_SPEECH_AFTER_RE.match(after) or _SPEECH_BEFORE_RE.search(before))
+        if bound:
+            out.append(n.text)
+    return out
+
+
+_PRONOUN_SPEECH_RE = re.compile(
+    rf"\b(?:he|she|they|we|i)\s+{_SPEECH_VERBS}\b|\b{_SPEECH_VERBS}\s+(?:he|she)\b"
+    r"|\baccording\s+to\s+(?:him|her|them)\b", re.I)
+
+
+# Who wrote the publisher's words: "Posted by Sundar Pichai, CEO of Google,
+# who wrote this update" on Google's own blog.
+_AUTHOR_BEFORE_RE = re.compile(r"(?:\b(?:posted|written|authored|published)\s+by|^\W*by)\s+$",
+                               re.I)
+_AUTHOR_AFTER_RE = re.compile(r"^(?:\s*,[^.;:]{1,90}?,)?\s+(?:who\s+)?(?:wrote|writes"
+                              r"|has\s+written)\b", re.I)
+
+
+def _authored(p: str, spans: Sequence[Span]) -> bool:
+    """The source shows `p` as an author of its own text."""
+    for s in spans:
+        for n in names_mod.name_spans(s.text):
+            if _same_person(n.text, p) and (_AUTHOR_BEFORE_RE.search(s.text[:n.start])
+                                            or _AUTHOR_AFTER_RE.match(s.text[n.end:])):
+                return True
+    return False
+
+
+def _publisher_voice(plain: str, cited_facts: list[Fact], spans: dict[int, Span],
+                     cited: set[int]) -> list[Defect]:
+    """The cited facts are the publisher's own words (every one is
+    attributed to the byline's outlet and none has a speaker), yet the
+    sentence has someone else say it: "LinkedIn says it sounds as if the
+    changes may be making a difference" over The Verge's own hedge. A name
+    the cited spans mention at all is left alone (the outlet attribution may
+    be the extractor's misreading of "P has said"), and so is an author the
+    source names ("Posted by P"), and so is everything when the cited spans
+    report speech by a pronoun ("..., he said")."""
+    byline = spans.get(BYLINE_SPAN_ID)
+    if byline is None or any(f.speaker for f in cited_facts) or not all(
+            f.attribution and names_mod.speaker_named(f.attribution, byline.text)
+            for f in cited_facts):
+        return []
+    cited_texts = [spans[i].text for i in sorted(cited) if i in spans]
+    if any(_PRONOUN_SPEECH_RE.search(t) for t in cited_texts):
+        return []
+    speaking = [n for t in cited_texts for n in _speech_bound(t)]
+    cited_text = " ".join(cited_texts)
+    out = []
+    for p in _speech_bound(plain):
+        if any(_same_person(p, n) for n in speaking) \
+                or names_mod.mentions(cited_text, p) \
+                or names_mod.mentions(byline.text, p) or any(
+                names_mod.speaker_named(f.attribution, p) for f in cited_facts) \
+                or _authored(p, [spans[k] for k in sorted(spans)]):
+            continue
+        out.append(Defect("speaker_swap", True,
+                          f"the cited source says this in the publisher's own voice "
+                          f"({cited_facts[0].attribution}); the sentence has {p!r} say "
+                          f"it: say it without crediting {p!r}"))
+    return out
+
+
+def _surname(name: str) -> str:
+    toks = [t for t in re.split(r"\s+", name.strip()) if t]
+    while len(toks) > 1 and toks[-1].rstrip(".").lower() in ("jr", "sr", "ii", "iii", "iv"):
+        toks = toks[:-1]
+    return toks[-1] if toks else ""
+
+
+def _same_person(a: str, b: str) -> bool:
+    if names_mod._same(a, b):
+        return True
+    sa, sb = _surname(a), _surname(b)
+    return bool(sa) and len(sa) > 2 and sa.lower() == sb.lower() \
+        and (len(a.split()) == 1 or len(b.split()) == 1 or a.split()[0].lower() == b.split()[0].lower())
+
+
+def _bare(text: str) -> set[str]:
+    return {re.sub(r"['’]s$", "", w) for w in _content(text)}
+
+
+def _affiliated(credited: str, p: str, spans: Sequence[Span]) -> bool:
+    """`credited` (an organisation or a title, not a person) is said of `p`
+    in some span: "Sam Altman, OpenAI's chief executive, said" makes a later
+    "the OpenAI chief executive said" or "He said", credited to OpenAI, a
+    thing Altman may have said."""
+    need = _bare(credited)
+    if not need:
+        return False
+    sur = _surname(p)
+    for s in spans:
+        if s.id == BYLINE_SPAN_ID:
+            continue
+        if names_mod.mentions(s.text, p) or (
+                len(sur) > 2 and re.search(rf"\b{re.escape(sur)}\b", s.text)):
+            if need <= _bare(s.text):
+                return True
+    return False
+
+
+def speaker_swap_defects(text: str, cited_facts: list[Fact], spans: dict[int, Span],
+                         cited: set[int]) -> list[Defect]:
+    """A paraphrase credited to someone the cited facts do not credit, who is
+    shown speaking elsewhere in the source. Fires only when every gate holds:
+    the cited facts credit someone (speaker or attribution) and the sentence
+    names none of them; a person in the sentence is bound to a speech verb,
+    speaks elsewhere in the source, is in no cited span and no cited fact;
+    and the sentence's wording is closer to the cited facts than to what that
+    person says (otherwise it is the neighbouring span's claim, cited one
+    span off: right_claim_wrong_citation, advisory). When everyone credited
+    is an organisation or title the source attaches to that person, the
+    credit may be a later reference to them, by title or pronoun, that the
+    content gate cannot see, so nothing fires."""
+    credited = [w for f in cited_facts for w in (f.speaker, f.attribution)
+                if w and w.strip() and w.strip().lower() not in names_mod._PRONOUNS]
+    if not credited:
+        return []
+    plain = _unquoted(text)
+    byline = spans.get(BYLINE_SPAN_ID)
+    if byline is not None:
+        # The publisher is credited: only the publisher's-voice test applies.
+        if all(names_mod.speaker_named(w, byline.text) for w in credited):
+            return _publisher_voice(plain, cited_facts, spans, cited)
+        credited = [w for w in credited if not names_mod.speaker_named(w, byline.text)]
+    all_spans = [spans[k] for k in sorted(spans)]
+    pairs = names_mod.acronym_pairs(s.text for s in all_spans)
+    if any(names_mod.speaker_named(w, plain) or names_mod.written_as_acronym(w, plain, pairs)
+           or any(names_mod.written_as_acronym(n, w, pairs) for n in names_mod.names_in(plain))
+           for w in credited):
+        return []
+    # Who the source shows speaking, by span: full names of two or more words.
+    speakers: dict[str, set[int]] = {}
+    for s in all_spans:
+        if s.id == BYLINE_SPAN_ID:
+            continue
+        for n in _speech_bound(s.text):
+            if len(n.split()) >= 2:
+                speakers.setdefault(n, set()).add(s.id)
+    if not speakers:
+        return []
+    carried = _carried(cited_facts)
+    cited_text = " ".join(spans[i].text for i in sorted(cited) if i in spans)
+    out = []
+    for p in _speech_bound(plain):
+        if len(p.split()) >= 2:
+            matches = [n for n in speakers if _same_person(p, n)]
+        else:
+            matches = [n for n in speakers if _surname(n).lower() == p.lower()]
+            if len({_surname(n).lower() + n.split()[0].lower() for n in matches}) != 1:
+                continue
+        if not matches:
+            continue
+        who = matches[0]
+        if byline is not None and names_mod.mentions(byline.text, p):
+            continue
+        if any(names_mod.speaker_named(who, t) or names_mod.mentions(t, p)
+               for t in (cited_text, carried)):
+            continue
+        if any(names_mod.speaker_named(w, who) or names_mod.speaker_named(who, w)
+               for w in credited):
+            continue
+        if all(not any(_same_person(w, n) for n in speakers) and _affiliated(w, p, all_spans)
+               for w in credited):
+            continue
+        names = names_mod.names_in(plain)
+        body = _content(plain, names)
+        mine = body & _content(" ".join([f.text for f in cited_facts]
+                                        + [f.quote or "" for f in cited_facts]))
+        theirs = max((len(body & _content(spans[i].text + " "
+                                          + (spans[i + 1].text if i + 1 in spans else "")))
+                      for n in matches for i in speakers[n]), default=0)
+        if len(mine) <= theirs:
+            continue
+        out.append(Defect("speaker_swap", True,
+                          f"the cited facts credit this to {credited[0]!r}; the sentence "
+                          f"credits {p!r}, who says something else in the source: name "
+                          f"{credited[0]!r}"))
+    return out
+
+
+# ------------------------------------------------------------ subject swap
+# name_from_elsewhere is advisory when a cited fact carries the name: the
+# extractor resolved it. But "carries" ignores ROLE. "Under that spec, OpenAI
+# should not use romantic language" passed because f9 says "OpenAI's updated
+# model spec"; the cited span puts ChatGPT before "should not use romantic".
+# ADVISORY, though no stored sentence trips it: the ChatGPT -> OpenAI swap it
+# was built for is a product-for-maker swap, and so is a true one ("Meta will
+# start showing ads to Threads users" over "Threads will start showing ads"),
+# as is parent-for-subsidiary ("Alphabet will spend" over "Google will
+# spend"). Strict name compatibility cannot tell those apart, and a veto that
+# is wrong some of the time is not a veto.
+
+_PRED_TOKENS = 4
+_TOK_RE = re.compile(r"[A-Za-z0-9]+(?:['’][A-Za-z]+)?")
+
+
+def _toks(text: str) -> list[tuple[str, int, int]]:
+    return [(m.group(0).lower().replace("’", "'"), m.start(), m.end())
+            for m in _TOK_RE.finditer(text or "")]
+
+
+def _compatible(a: str, b: str, known: list[str], pairs) -> bool:
+    """Strictly the same thing: equal after expanding shorthand, a leading
+    shortening, or an acronym the source itself defines. A shared token is
+    NOT enough (Financial Times / New York Times)."""
+    ea, eb = names_mod.expand(a, known), names_mod.expand(b, known)
+    if names_mod._same(ea, eb) or names_mod._shortening(ea, eb) \
+            or names_mod._shortening(a, b):
+        return True
+    return any((names_mod._same(x, long_) and names_mod.fold(y).strip() == short)
+               for x, y in ((a, b), (b, a), (ea, b), (a, eb))
+               for short, long_ in pairs)
+
+
+def _name_before(text: str, at: int) -> tuple[str, bool] | None:
+    """The name that ends right before offset `at`, and whether it is a
+    possessive there ("ChatGPT's rules", not "ChatGPT workflows")."""
+    head = text[:at].rstrip()
+    m = re.search(r"['’]s$", head)
+    if m:
+        head = head[:m.start()]
+    for n in names_mod.name_spans(text[:len(head)]):
+        if n.end == len(head):
+            return n.text, bool(m)
+    return None
+
+
+def _runs(text: str, pred: list[str]) -> list[int]:
+    """Start offsets of `pred` as consecutive tokens of `text`."""
+    t = _toks(text)
+    k = len(pred)
+    return [t[i][1] for i in range(len(t) - k + 1) if [x[0] for x in t[i:i + k]] == pred]
+
+
+def subject_swap(name: str, end: int, text: str, cited_texts: Sequence[str],
+                 evidence_texts: Sequence[str], known: list[str], pairs) -> str | None:
+    """A cited span puts a different, incompatible name directly before the
+    words that follow `name` in the sentence, and nothing in the window or
+    the cited facts puts `name` there."""
+    possessive = bool(re.match(r"['’]s\b", text[end:]))
+    after = re.sub(r"^['’]s\b", "", text[end:])
+    pred = [w for w, _, _ in _toks(after)[:_PRED_TOKENS]]
+    if len(pred) < _PRED_TOKENS:
+        return None
+    for t in evidence_texts:
+        for at in _runs(t, pred):
+            m = _name_before(t, at)
+            if m and _compatible(name, m[0], known, pairs):
+                return None
+    for t in cited_texts:
+        for at in _runs(t, pred):
+            m = _name_before(t, at)
+            # The same role only: a possessor for a possessor, a subject for
+            # a subject ("his ChatGPT workflows" names no owner).
+            if m and m[1] == possessive and not _compatible(name, m[0], known, pairs) \
+                    and not names_mod.mentions(t, name):
+                return m[0]
+    return None
 
 
 def anchor_span_ids(claims: Sequence[str], fact_ids: Sequence[str], facts: dict[str, Fact],
@@ -386,12 +963,15 @@ def check_sentence(sentence: Sentence, facts: dict[str, Fact],
                    spans: dict[int, Span], *,
                    window: int = config.CITATION_WINDOW,
                    examples: Sequence[str] = (),
-                   offered: Sequence[str] | None = None) -> list[Defect]:
+                   offered: Sequence[str] | None = None,
+                   published: str = "") -> list[Defect]:
     """Every deterministic defect in `sentence`. `facts` are the story's
     facts by id (already through check_fact); `spans` are the story
     source's spans by id; `examples` are worked examples the writer's prompt
     showed, which must never come back verbatim; `offered` are the fact ids
-    the writer (and so the repair) may cite, when narrower than `facts`."""
+    the writer (and so the repair) may cite, when narrower than `facts`;
+    `published` is the source's publication date (ISO), which can give the
+    weekday a sentence names."""
     if sentence.deleted:
         return []
     if sentence.type not in SENTENCE_TYPES:
@@ -401,6 +981,7 @@ def check_sentence(sentence: Sentence, facts: dict[str, Fact],
                                   examples=examples)
     if any(d.check in ("blank", "punctuation_only") for d in out):
         return out
+    out.extend(sourcing_frame_defects(sentence.text, spans, published))
     if sentence.type == "fact":
         out.extend(_fact_defects(sentence, facts, spans, window, offered))
     else:
