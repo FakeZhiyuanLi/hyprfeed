@@ -377,6 +377,9 @@ def test_a_credit_to_the_wrong_party_does_not_satisfy_credit_carry():
                                     "practical.", ["f9"])], facts)
     assert not wr.credit_problems("", [("OpenAI says the experience changed which projects "
                                         "Asana believes are practical.", ["f9"])], facts)
+    # Trial 5: a believer named with an adverb is still not the party.
+    assert wr.credit_problems("", [("Asana now believes different projects are practical.",
+                                    ["f9"])], facts)
     # Read alone, "the company" names no one; nor does an outlet's credit.
     assert wr.credit_problems("", [("The company says the experience changed things.",
                                     ["f9"])], facts)
@@ -454,3 +457,14 @@ def test_a_page_repair_that_deletes_a_bullet_is_not_used():
     v = wr.write_variant("s1", "full", facts, title="GPT-5.6 in Kiro", call=stub)
     assert [b.text for b in v.bullets] == ["GPT-5.6 Terra cut costs by roughly 82%.",
                                            "Kiro now offers the GPT-5.6 models."]
+
+
+
+def test_a_sentence_that_is_not_one_earns_the_redraft():
+    # Trial 5, Mac: one spoken "sentence" reading "type", citing eight facts.
+    bad = reply(sentences=[{"text": "type", "type": "fact", "fact_ids": ["f1"]}])
+    stub = Stub(bad, reply())
+    v = wr.write_variant("s1", "full", FACTS, title="Harbor ships Tern 3", call=stub)
+    assert [c["name"] for c in stub.calls] == ["write_full", "write_full"]
+    assert "not a spoken sentence" in stub.calls[1]["messages"][-1]["content"]
+    assert not v.dropped and v.sentences[0].text != "type"

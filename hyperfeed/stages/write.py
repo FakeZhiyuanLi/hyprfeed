@@ -244,6 +244,21 @@ def user_prompt(title: str, kind: str, facts: list[Fact], recap: set[str]) -> st
     return "\n".join(parts)
 
 
+_SENTENCE_END_RE = re.compile(r"[.!?\u2026][\"'\u201d\u2019)\]]*$")
+
+
+def _shape_problem(reply: dict) -> str | None:
+    """A spoken sentence that is not one: trial 5's Mac story came back with
+    a single sentence reading "type" that cited eight facts, schema-valid,
+    and the story was dropped as unverifiable. Over 9,258 stored sentences
+    this fires on that one alone. Bad output: it earns the redraft."""
+    for i, x in enumerate(reply["sentences"]):
+        t = (x.get("text") or "").strip()
+        if len(re.findall(r"[A-Za-z0-9]+", t)) < 3 or not _SENTENCE_END_RE.search(t):
+            return f"sentence {i} is not a spoken sentence: {t[:60]!r}"
+    return None
+
+
 def _recap_problem(reply: dict, recap: set[str]) -> str | None:
     cited = {fid for item in reply["sentences"] + reply["bullets"] for fid in item["fact_ids"]}
     used = sorted(cited & recap)
@@ -313,7 +328,8 @@ def _content(text: str) -> set[str]:
 
 _NAMED_CREDIT_RE = re.compile(
     r"([A-Z][\w&.'’-]*(?:\s+(?:of\s+|for\s+)?[A-Z][\w&.'’-]*)*)(?:['’]s\s+\w+)?\s+"
-    r"(?:also\s+)?(?:says?|said|told|tells|claims|claimed|argues|argued|believes|expects"
+    r"(?:(?:also|now|still|already|reportedly|publicly)\s+)?(?:says?|said|told|tells|claims"
+    r"|claimed|argues|argued|believes|expects"
     r"|warns|warned|predicts|writes|wrote|notes|noted|insists|admits|thinks|hopes|states"
     r"|stated|reports|adds|explains|explained|describes)\b"
     r"|\baccording\s+to\s+([A-Z][\w&.'’-]*(?:\s+[A-Z][\w&.'’-]*)*)")
@@ -614,8 +630,9 @@ def write_variant(story_id: str, kind: str, facts: list[Fact], *, title: str,
     for attempt in range(1, WRITE_ATTEMPTS + 1):
         try:
             reply = call(PURPOSE, messages, schema, name=f"write_{kind}")
-            problem = _recap_problem(reply, recap)
-            if problem is None:
+            shape = _shape_problem(reply)
+            problem = None if shape else _recap_problem(reply, recap)
+            if shape is None and problem is None:
                 by_id = {f.id: f for f in offered}
                 problems = page_problems(reply, by_id)
                 if problems:
@@ -629,7 +646,7 @@ def write_variant(story_id: str, kind: str, facts: list[Fact], *, title: str,
                 if problems:
                     v.detail = "page: " + "; ".join(problems)
                 return v
-            fault = f"recap: {problem}"
+            fault = f"shape: {shape}" if shape else f"recap: {problem}"
         except BAD_OUTPUT as exc:
             fault = f"{exc.kind}: {str(exc)[:300]}"
         faults.append(fault)

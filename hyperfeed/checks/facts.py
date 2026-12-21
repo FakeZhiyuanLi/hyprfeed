@@ -40,8 +40,8 @@ BLOCKING_FACT_CHECKS = ("shape", "citations", "figures", "quote", "binding",
 # stored, so their absence is not "unchecked" (checks.sentences requires
 # every BLOCKING_FACT_CHECKS entry): an unresolvable reference ("that
 # claim", "after the piece was published") withholds the fact. Replayed
-# over 7,938 stored facts it fired on 56 (13 distinct texts), every one a
-# referent outside the fact.
+# over 7,938 stored facts it fires on 48 (8 distinct texts), every one a
+# referent outside the fact, and on none of 486 trial facts.
 LATER_BLOCKING_FACT_CHECKS = ("references",)
 # Recorded for the operator, never blocking: an extractor resolves "the
 # company" to its name from context, so a name absent from the cited spans is
