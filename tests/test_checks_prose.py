@@ -496,3 +496,15 @@ def test_a_straight_quote_needs_the_source_to_be_speech():
     narrator's: only a verbatim quote exempts it."""
     assert "first_person_plural" in checks(
         "Kimmel said the lobbying is 'to protect us from them, basically.'")
+
+
+def test_one_misquote_in_straight_marks_exempts_none_of_them():
+    """A stored line credited Trump with 'taking advantage of the country'
+    (the source: 'raping our country') beside a verbatim 'ripping us off so
+    badly'; its 'us' is the only check that caught it."""
+    source = "Trump claimed China was \u201craping our country\u201d and \u201cripping us off so badly\u201d."
+    ok = "Trump claimed China was 'raping our country' and 'ripping us off so badly'."
+    bad = "Trump claimed China was 'taking advantage of the country' and 'ripping us off so badly'."
+    assert not {d.check for d in sentence_problems(ok, source_text=source)} \
+        & {"first_person_plural"}
+    assert "first_person_plural" in {d.check for d in sentence_problems(bad, source_text=source)}

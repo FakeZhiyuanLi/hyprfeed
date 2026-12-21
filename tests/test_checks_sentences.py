@@ -1256,3 +1256,84 @@ def test_anonymous_sourcing_is_licensed_by_the_citation_not_the_article():
     assert ("anonymous_sourcing_unsourced", True) not in _meta(
         "Meta sold 7 million glasses in 2025, according to people familiar with the "
         "matter.", 4)
+
+
+# ---------------------------------- adversarial review of the fixes above
+# Each line was blocked before the baseline 6 fixes and must stay blocked.
+
+@pytest.mark.parametrize("claim", [
+    "Mozilla wants a possibility for digital sovereignty so users can choose local AIs, "
+    "said Steve Truong.",
+    "Mozilla wants digital sovereignty so users can choose local AIs, said Steve Truong, "
+    "who works on Firefox.",
+    "Mozilla wants digital sovereignty so users can choose local AIs, Steve Truong told "
+    "reporters.",
+])
+def test_an_inverted_attribution_to_the_wrong_speaker_still_blocks(claim):
+    """', said P' is P speaking: the reported-subject rule for 'The company
+    says DSpark adds ...' must not swallow it."""
+    assert ("speaker_swap", True) in _talk(claim, ["fq"])
+
+
+_SSI = ["This article was published by The Information.",
+        "Safe Superintelligence is raising money at a $32 billion valuation.",
+        "\u201cWe are scaling in a different way,\u201d said Ilya Sutskever, who co-founded "
+        "OpenAI, in a post on X.",
+        "\u201cThis is just the beginning,\u201d said Mira Murati, OpenAI's former CTO.",
+        "The company has about 20 employees."]
+
+
+@pytest.mark.parametrize("claim", [
+    "Ilya Sutskever of OpenAI said the company is scaling in a different way.",
+    "Mira Murati of OpenAI said the company is scaling in a different way.",
+])
+def test_a_former_employer_is_not_an_affiliation(claim):
+    """A relative clause ('who co-founded OpenAI') or a 'former' title gives
+    history, not the person's current organisation."""
+    fact = Fact("f1", "Ilya Sutskever said the company is scaling in a different way.",
+                "quote", [2], quote="We are scaling in a different way",
+                speaker="Ilya Sutskever", attribution="Ilya Sutskever", names=["Ilya Sutskever"])
+    d = _src(_SSI, [fact], claim, ["f1"])
+    assert ("name_unsourced", True) in d, d
+
+
+@pytest.mark.parametrize("texts, claim", [
+    (["Boeing chief executive Robert Ortberg said the Renton factory would reopen in March."],
+     "Kelly Ortberg said the Renton factory would reopen in March."),
+    (["Boeing chief executive Robert Ortberg said the Renton factory would reopen in March."],
+     "Fred Ortberg said the Renton factory would reopen in March."),
+    (["Netflix co-CEO Ted Sarandos and Greg Peters said the ad tier reopened in March."],
+     "Sterling Peters said the ad tier reopened in March."),
+])
+def test_a_first_name_shaped_like_a_participle_is_still_a_name(texts, claim):
+    texts = ["This article was published by Reuters."] + texts
+    fact = Fact("f1", texts[1], "claim", [1])
+    d = _src(texts, [fact], claim, ["f1"])
+    assert {c for c, b in d if b} & {"name_unsourced", "near_miss_name"}, d
+
+
+def test_a_pronoun_does_not_resolve_past_a_nearer_name():
+    """'He' follows Bob Jones, not Alice Smith: crediting Alice with what
+    'he' did is a subject swap, not a resolved pronoun."""
+    texts = ["This article was published by Reuters.",
+             "Alice Smith praised the merger at the meeting.",
+             "Bob Jones, the union leader, criticised it.",
+             "He resigned from the board on Tuesday."]
+    fact = Fact("f1", "Bob Jones resigned from the board on Tuesday.", "event", [3],
+                names=["Bob Jones"])
+    d = _src(texts, [fact], "Alice Smith resigned from the board on Tuesday.", ["f1"])
+    assert ("name_from_elsewhere", True) in d, d
+
+
+def test_sourcing_refused_names_the_reporter_not_the_actor():
+    texts = ["This article was published by The Verge.",
+             "Apple is preparing a foldable iPhone, according to people familiar with the plans.",
+             "Apple has told suppliers to expect orders of 10 million units, Bloomberg reported."]
+    fact = Fact("f1", "Apple has told suppliers to expect orders of 10 million units.",
+                "event", [2], names=["Apple"])
+    spans = {i: Span(i, t) for i, t in enumerate(texts)}
+    checked = {"f1": check_fact(fact, spans)}
+    out = check_sentence(s("Apple has told suppliers to expect 10 million units, according "
+                           "to people familiar with the plans.", ["f1"]), checked, spans)
+    [d] = [d for d in out if d.check == "anonymous_sourcing_unsourced"]
+    assert d.blocking and "'Bloomberg'" in d.detail, d

@@ -342,8 +342,28 @@ def _carried(cited_facts: list[Fact]) -> str:
 # name_from_elsewhere advisory, so FactCG (with the name's span anchored by
 # anchor_span_ids) still judges the claim.
 
-_PARTICIPLE_RE = re.compile(r"^[A-Z][a-z]+(?:ing|ed|ly)$")
+# "Ing" and "ed" only, never "ly": Kelly, Emily and Billy are first names.
+# Fred, Ted, Sterling and Reed still match, so the source must ALSO use the
+# word as a word before the surname (_participle_before).
+_PARTICIPLE_RE = re.compile(r"^[A-Z][a-z]+(?:ing|ed)$")
 _PART_GAP_RE = re.compile(r"^\s*,\s*(?:[a-z][\w’'-]*,?\s+){0,6}?(?:(?:of|at|for)\s+)?,?\s*$")
+# An appositive gives a CURRENT title; a relative clause or a "former" gives
+# history. "Ilya Sutskever, who co-founded OpenAI" is not "Ilya Sutskever of
+# OpenAI", and "Mira Murati, OpenAI's former CTO" is not either. A gap (or
+# the title after a possessive affiliation) holding one of these words, or a
+# past-tense verb, is not an affiliation.
+_NOT_AFFILIATION = frozenset("""who whom whose which that where when former formerly ex
+previously once onetime one-time erstwhile late until then later now since left quit
+departed joined founded co-founded cofounded ran led was were is are has had have been
+being having worked served""".split())
+
+
+def _current_title(words: Sequence[str]) -> bool:
+    for w in words:
+        w = w.strip(",").lower()
+        if w in _NOT_AFFILIATION or (len(w) > 4 and w.endswith("ed")):
+            return False
+    return True
 
 
 def _occurrences(part: str, text: str) -> list[tuple[int, int]]:
@@ -361,9 +381,30 @@ def _together(a: str, b: str, text: str) -> bool:
     t = names_mod.fold(text)
     for a0, a1 in _occurrences(a, t):
         for b0, b1 in _occurrences(b, t):
-            if b0 >= a1 and _PART_GAP_RE.match(t[a1:b0]):
+            if b0 >= a1 and _PART_GAP_RE.match(t[a1:b0]) \
+                    and _current_title(t[a1:b0].split()) \
+                    and (not re.search(r"['’]s$", t[b0:b1])
+                         or _current_title(re.findall(r"[\w’'-]+", t[b1:])[:3])):
                 return True
             if a0 >= b1 and not t[b1:a0].strip() and re.search(r"['’]s$", t[b0:b1]):
+                return True
+    return False
+
+
+# Words that join two names, so "Sterling and Peters" is two people.
+_JOINING = frozenset("and or nor with but plus versus vs".split())
+
+
+def _participle_before(word: str, rest: str, body: Sequence[Span]) -> bool:
+    """Does a span write `word` as a WORD before `rest`: "Assuming that
+    Steinberg", one or two lowercase words between and none joining two
+    people? A first name shaped like a participle ("Fred Ortberg" over
+    "Robert Ortberg") is never written that way."""
+    surname = r"[\s\-]+".join(re.escape(w) for w in rest.split())
+    pat = re.compile(rf"\b{re.escape(word)}\s+((?:[a-z]+\s+){{1,2}}){surname}\b")
+    for s in body:
+        for m in pat.finditer(s.text):
+            if not set(m.group(1).split()) & _JOINING:
                 return True
     return False
 
@@ -390,7 +431,7 @@ def _name_parts(name, text: str, spans: dict[int, Span],
             and _PARTICIPLE_RE.match(toks[0]) \
             and not any(re.search(rf"[a-z,]\s+{toks[0]}\b", s.text) for s in body):
         rest = " ".join(toks[1:])
-        if names_mod.names_in(rest):
+        if names_mod.names_in(rest) and _participle_before(toks[0], rest, body):
             hit = {s.id for s in body if _mentioned(rest, s.text, known)}
             if hit:
                 return [rest], hit
@@ -431,7 +472,8 @@ def _resolves_pronoun(name, text: str, cited: set[int], spans: dict[int, Span],
     publisher, and resolving it to any earlier name ("GPU Management built")
     is how an entity swap would pass."""
     first = min(cited)
-    if not any(first - ANTECEDENT_SPANS <= i < first for i in found):
+    near = [i for i in found if first - ANTECEDENT_SPANS <= i < first]
+    if not near:
         return False
     after = [_loose(w) for w, _, _ in _toks(text[name.end:])[:2]]
     if len(after) < 2:
@@ -442,9 +484,24 @@ def _resolves_pronoun(name, text: str, cited: set[int], spans: dict[int, Span],
         toks = _toks(t)
         for k, (w, a, _) in enumerate(toks):
             if w in _SUBJECT_PRONOUNS and [_loose(x[0]) for x in toks[k + 1:k + 3]] == after \
-                    and (w != "we" or any(q0 < a < q1 for q0, q1 in quoted)):
+                    and (w != "we" or any(q0 < a < q1 for q0, q1 in quoted)) \
+                    and (w == "we" or not _named_between(name.text, max(near), i, a, spans)):
                 return True
     return False
+
+
+def _named_between(name: str, j: int, i: int, at: int, spans: dict[int, Span]) -> bool:
+    """Does anyone other than `name` get named between its last mention in
+    span `j` and offset `at` of span `i`? Then "he" (or she, they, it) more
+    likely means that nearer name: "Alice Smith praised the merger. Bob
+    Jones criticised it. He resigned." A quoted "we" is the speaker's side,
+    and the speaker is named between by design, so it is not asked this."""
+    last = spans[j].text
+    cut = max((m.end() for m in re.finditer(
+        r"[\s\-]+".join(re.escape(w) for w in name.split()), last, re.I)), default=0)
+    between = [last[cut:]] + [spans[k].text for k in range(j + 1, i) if k in spans] \
+        + [spans[i].text[:at]]
+    return any(not names_mod.mentions(name, n) for n in names_mod.names_in(" ".join(between)))
 
 
 def _affiliation_of_credited(name, text: str, cited_facts: list[Fact],
@@ -690,17 +747,25 @@ def _anonymous(text: str) -> bool:
 # reported last month", "according to Reuters".
 _NAMED_CREDIT_AFTER_RE = re.compile(
     r"^(?:\s*,[^,.;:]{1,90},)?(?:\s+(?:has|have|had|also|first|previously|earlier))*"
-    r"\s+(?:reported|reports|revealed|reveals|said|says|wrote|writes|found|told)\b")
+    r"\s+(?:reported|reports|revealed|reveals|said|says|wrote|writes|found)\b")
 _NAMED_CREDIT_BEFORE_RE = re.compile(
     r"\b(?:according\s+to|citing|reported\s+by)\s+(?:the\s+)?$", re.I)
+# The credit a reporter appends to a claim: ", Bloomberg reported." Preferred
+# over a name at the head of the clause, which is usually the claim's own
+# actor ("Apple has told suppliers ..., Bloomberg reported").
+_TRAILING_CREDIT_BEFORE_RE = re.compile(r"[,;]\s*(?:the\s+)?$", re.I)
 
 
 def _named_credit(text: str) -> str | None:
+    found = None
     for n in names_mod.name_spans(text):
-        if _NAMED_CREDIT_AFTER_RE.match(text[n.end:]) \
-                or _NAMED_CREDIT_BEFORE_RE.search(text[:n.start]):
+        if _NAMED_CREDIT_BEFORE_RE.search(text[:n.start]):
             return n.text
-    return None
+        if _NAMED_CREDIT_AFTER_RE.match(text[n.end:]):
+            if _TRAILING_CREDIT_BEFORE_RE.search(text[:n.start]):
+                return n.text
+            found = found or n.text
+    return found
 
 
 def sourcing_defects(text: str, source_texts: Sequence[str],
@@ -875,7 +940,11 @@ def _speech_bound(text: str, *, claim: bool = False) -> list[str]:
             bound = bool(re.search(r"\bin\s+$", before, re.I))
         elif re.match(r"['’]s\b", after):
             bound = False       # "Varma's team said": the team spoke
-        elif claim and _REPORTED_BEFORE_RE.search(before):
+        elif claim and _REPORTED_BEFORE_RE.search(before) \
+                and not _SPEECH_BEFORE_RE.search(before):
+            # ", said P" (a comma or quote before the verb) is P speaking,
+            # the inverted attribution _SPEECH_BEFORE_RE binds; only "The
+            # company says P adds ..." makes P the reported clause's subject.
             bound = bool(_PURE_SPEECH_AFTER_RE.match(after))
         else:
             bound = bool(_SPEECH_AFTER_RE.match(after) or _SPEECH_BEFORE_RE.search(before))

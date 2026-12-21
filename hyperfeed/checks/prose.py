@@ -188,13 +188,21 @@ _STRAIGHT_SINGLE_RE = re.compile(r"(?<![\w'’])'(?=[^\s'])(.*?[^\s'])'(?!\w)")
 _UNCLOSED_RE = re.compile(r"(?<![\w'’])['‘“\"](?=\w)(?!.*['’”\"](?!\w))(.+)$")
 
 
+def _misquoted(text: str, source_text: str) -> list[str]:
+    """Passages in straight single marks that are not in the source
+    verbatim."""
+    return [m.group(1) for m in _STRAIGHT_SINGLE_RE.finditer(text or "")
+            if not quotes.quote_in_text(m.group(1), source_text)]
+
+
 def _speech_unquoted(text: str, source_text: str) -> str:
     """`text` with quoted speech blanked out (offsets kept), for the first
     person checks. A double-quoted or curly single-quoted passage is speech,
     as it always was (a misquote there is quote_unsourced's to block). A
     passage in straight single marks, or one whose closing mark is missing,
-    is speech only when its words are in the source verbatim: those marks
-    are also apostrophes, and the narrator's own "we" must not hide behind
+    is speech only when its words are in the source verbatim, and only when
+    EVERY passage in straight single marks in the line is: those marks are
+    also apostrophes, and the narrator's own "we" must not hide behind
     one."""
     out = list(text or "")
 
@@ -204,9 +212,15 @@ def _speech_unquoted(text: str, source_text: str) -> str:
     for m in _QUOTED_RE.finditer(text or ""):
         blank(m.start(), m.end())
     rest = "".join(out)
+    if not source_text or _misquoted(rest, source_text):
+        # One quote in these marks that the source never says makes every
+        # such quote in the line suspect: a run line credited Trump with
+        # 'taking advantage of the country' (the source: 'raping our
+        # country') beside a verbatim 'ripping us off so badly', and only
+        # the first person caught it.
+        return rest
     for m in _STRAIGHT_SINGLE_RE.finditer(rest):
-        if source_text and quotes.quote_in_text(m.group(1), source_text):
-            blank(m.start(), m.end())
+        blank(m.start(), m.end())
     rest = "".join(out)
     m = _UNCLOSED_RE.search(rest)
     if m and source_text and quotes.quote_in_text(m.group(1), source_text):
@@ -526,6 +540,12 @@ if __name__ == "__main__":
     assert any(d.check == "first_person_plural" for d in sentence_problems(kimmel))
     assert any(d.check == "first_person_plural" for d in sentence_problems(
         "The companies' plan, as we know, is 'ambitious'.", source_text="an ambitious plan"))
+    trump = "He said 'ripping us off so badly' and 'raping our country.'"
+    assert not sentence_problems(trump, source_text="They're ripping us off so badly. "
+                                 "They're raping our country.")
+    assert any(d.check == "first_person_plural" for d in sentence_problems(
+        "He said 'ripping us off so badly' and 'taking advantage of the country.'",
+        source_text="They're ripping us off so badly. They're raping our country."))
     assert not sentence_problems("Prices in the US fell 5%.")
     assert any(d.check == "first_person_singular" for d in
                sentence_problems("I think this matters."))

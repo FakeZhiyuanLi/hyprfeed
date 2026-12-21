@@ -264,3 +264,14 @@ def test_a_bare_number_before_a_singular_improvement_is_a_multiplier():
     assert licensed_by("3.18x", n)
     assert [m.unit for m in figures_in("3 improvements shipped")] == [""]
     assert not licensed_by("38%", figures_in("38 labs applied")[0])
+
+
+@pytest.mark.parametrize("text", [
+    "The model delivered a 2.5 point improvement on MMLU.",
+    "Gemini 3 shows a 12 point improvement on GPQA.",
+    "Version 2 improvement notes were published.",
+    "a 12 throughput improvement",
+])
+def test_points_and_versions_before_improvement_are_not_multipliers(text):
+    from hyperfeed.checks.numbers import figures_in
+    assert all(n.unit != "x" for n in figures_in(text)), figures_in(text)

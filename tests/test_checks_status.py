@@ -462,3 +462,20 @@ def test_a_hedge_on_another_subject_is_not_dropped():
     assert status.hedge_upgrade("Schools, courts, restaurants and entertainment venues have "
                                 "begun banning Meta AI glasses.", spans) is None
     assert status.hedge_upgrade("The hackers behind DEF CON banned smart glasses.", spans)
+
+
+@pytest.mark.parametrize("claim, spans", [
+    ("Apple acquired the AI startup for $200 million.",
+     ["Apple reportedly acquired the AI startup for $200 million.",
+      "Apple acquired Beats in 2014 for $3 billion."]),
+    ("OpenAI fired the researcher last week.",
+     ["OpenAI reportedly fired the researcher last week. OpenAI fired its CEO in 2023, "
+      "then rehired him."]),
+    ("Meta banned smart glasses at its offices.",
+     ["Meta reportedly banned smart glasses at its offices. Meta banned political posts "
+      "in 2021."]),
+])
+def test_the_same_verb_about_another_event_does_not_license_a_dropped_hedge(claim, spans):
+    """A plain sentence licenses the claim only when it is about the claim
+    more than the hedged one is, not when it shares the subject and verb."""
+    assert status.hedge_upgrade(claim, spans)
