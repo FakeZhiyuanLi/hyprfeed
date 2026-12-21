@@ -17,12 +17,19 @@ For a "fact" sentence:
     acronym the source defines), or the sentence credits a cited fact to the
     publisher the byline names, as the fact's checked attribution does, or
     the name is the publisher narrating its own post, the credited speaker's
-    affiliation as the source gives it, or a quoted "we" or a pronoun of the
-    cited span resolved to a name just before it (_resolved_elsewhere);
-    blocking otherwise (a name borrowed from elsewhere in the article). A
-    name the source writes in two parts ("Susannah Streeter, chief
-    investment strategist, Wealth Club") is found where it does so. Found
-    nowhere: blocking. A year found nowhere in the source is blocking too;
+    affiliation as the source gives it, a quoted "we" or a pronoun of the
+    cited span resolved to a name just before it, the name in the place of
+    a reference phrase of the cited span ("its English counterpart", "our
+    model", "Company researchers"), or the author or an interview's guest
+    in the crediting position (_resolved_elsewhere); blocking otherwise (a
+    name borrowed from elsewhere in the article). A name the source writes
+    in two parts ("Susannah Streeter, chief investment strategist, Wealth
+    Club") is found where it does so; a run of capitals gluing the
+    article's own names together ("LFM2.5-350M QAD Q4") or a sentence-
+    initial descriptor the source applies to a name ("Creator Matti
+    Haapoja") is judged name by name. Found nowhere: blocking, as a near
+    miss only when the shared leading word is not a place. A year found
+    nowhere in the source is blocking too;
   * a quote is attributed to its fact's speaker when the sentence names
     anyone at all (a pronoun is left to the model-based step);
   * a figure is bound to the name the source attaches it to;
@@ -160,12 +167,27 @@ def _fact_defects(sentence: Sentence, facts: dict[str, Fact],
     cited_texts = [spans[i].text for i in sorted(cited)]
     pairs = names_mod.acronym_pairs(s.text for s in all_spans)
     window_texts = [s.text for s in window_spans]
-    for name in names_mod.name_spans(text):
+    # (name, the run it was split from by _composed, or None)
+    queue = [(n, None) for n in names_mod.name_spans(text)]
+    while queue:
+        name, whole = queue.pop(0)
         found = {s.id for s in all_spans if _mentioned(name.text, s.text, known)}
         if not found:
             found = _straddling(name.text, spans, known)
         if not found:
             found = _found_in_parts(name, text, spans, known)
+        if not found:
+            # A run of capitals that glues the article's own names together
+            # ("LFM2.5-350M QAD Q4_0") or puts a sentence-initial common word
+            # before one ("Creator Matti Haapoja"): judge each name alone.
+            pieces = _composed(name, text, known, spans)
+            if pieces:
+                queue[:0] = [(p, name.text) for p in pieces]
+                continue
+            pieces = _descriptor_led(name, text, spans)
+            if pieces:
+                queue[:0] = [(p, whole) for p in pieces]
+                continue
         where = _where(found, cited, window_ids)
         if where == "cited":
             continue
@@ -190,11 +212,19 @@ def _fact_defects(sentence: Sentence, facts: dict[str, Fact],
             # check_fact recorded it). Otherwise the sentence borrowed a name
             # from elsewhere in the article and hung this claim on it, which
             # neither the near-miss test nor the binding can see.
-            carried = _mentioned(name.text, fact_names, known) \
-                or names_mod.written_as_acronym(name.text, fact_names, pairs) \
+            # A piece of a split run is carried only where a cited fact
+            # writes it apart from that run: an extractor writing "California
+            # Supreme Court" (or "California's Supreme Court") over "the state
+            # Supreme Court" inferred the state (see
+            # test_a_borrowed_or_wrong_name_still_blocks).
+            carrier = fact_names if whole is None else re.sub(
+                r"(?:['’]s)?[\s\-]+".join(re.escape(w) for w in whole.split()), " ",
+                fact_names, flags=re.I)
+            carried = _mentioned(name.text, carrier, known) \
+                or names_mod.written_as_acronym(name.text, carrier, pairs) \
                 or _credited_publisher(name.text, text, cited_facts, spans, known)
-            why = None if carried else _resolved_elsewhere(name, text, cited_facts, spans,
-                                                          cited, found, known)
+            why = None if carried or whole is not None else _resolved_elsewhere(
+                name, text, cited_facts, spans, cited, found, known)
             if why:
                 out.append(Defect("name_from_elsewhere", False,
                                   f"{name.text!r} is named only in span {sorted(found)[:3]}, "
@@ -228,7 +258,14 @@ def _fact_defects(sentence: Sentence, facts: dict[str, Fact],
                                     f"or leave the name out" if givers else
                                     "; no fact names it: leave it out"))))
             continue
-        miss = names_mod.near_miss(name.text, known)
+        # "California Supreme Court" / "California Anti-Death Penalty
+        # Coalition", "English Rugby Football Union" / "English Prem": a
+        # shared place word is not a shared name. Still not in the source,
+        # so still blocking below, but not as a near miss of those.
+        miss = names_mod.near_miss(
+            name.text, [k for k in known
+                        if not names_mod.place_led(name.text, names_mod.expand(k, known))],
+            known=known)
         if miss:
             out.append(Defect("near_miss_name", True,
                               f"{name.text!r} is not in the source, which names "
@@ -450,6 +487,88 @@ def _name_parts(name, text: str, spans: dict[int, Span],
     return [], set()
 
 
+# ------------------------------------------- names the source never writes
+# Baseline 7 deleted ten true QAD lines as a near miss of "LFM2.5-230M":
+# "the LFM2.5-230M and LFM2.5-350M QAD Q4_0 checkpoints" made one run of
+# capitals, "LFM2.5-350M QAD Q4", that the article writes as two names. It
+# deleted "Creator Matti Haapoja's video" for a name the source writes as
+# "content creators including Matti Haapoja". Both pieces are names the
+# article itself writes; the check asks about each.
+
+
+def _composed(name, text: str, known: list[str], spans: dict[int, Span]) -> list:
+    """`name` split into two or more names the article itself writes, each
+    whole (fewest pieces), or []. Never when a name the article writes
+    opens and closes on the same words with a different middle, or a span
+    writes two neighbouring pieces with a few words between them, either
+    way round: that is the near miss itself ("Microsoft Copilot" beside
+    "Microsoft 365 Copilot"), or a title dropped from between them ("Nvidia
+    Jensen Huang" beside "Nvidia CEO Jensen Huang", "BlackRock Larry Fink"
+    beside "Larry Fink, CEO of BlackRock"), which stays blocked as before."""
+    seg = text[name.start:name.end]
+    toks = [(m.group(0), name.start + m.start(), name.start + m.end())
+            for m in re.finditer(r"\S+", seg)]
+    if len(toks) < 2:
+        return []
+    whole = names_mod._norm_tokens(name.text)
+    written = {" ".join(names_mod._norm_tokens(k)) for k in known}
+    for k in known:
+        kt = names_mod._norm_tokens(k)
+        if len(kt) >= 2 and kt != whole and kt[0] == whole[0] and kt[-1] == whole[-1]:
+            return []
+    best: dict[int, list | None] = {len(toks): []}
+    for i in range(len(toks) - 1, -1, -1):
+        best[i] = None
+        for j in range(len(toks), i, -1):
+            if (i, j) == (0, len(toks)) or best[j] is None:
+                continue
+            piece = text[toks[i][1]:toks[j - 1][2]]
+            if " ".join(names_mod._norm_tokens(piece)) not in written \
+                    or not any(names_mod._is_cap(t[0]) for t in toks[i:j]):
+                continue
+            cand = [names_mod.Name(re.sub(r"\s+", " ", piece), toks[i][1], toks[j - 1][2],
+                                   False)] + best[j]
+            if best[i] is None or len(cand) < len(best[i]):
+                best[i] = cand
+    pieces = best[0] if best[0] and len(best[0]) >= 2 else []
+    texts = [names_mod.fold(spans[k].text) for k in sorted(spans)]
+    for a, b in zip(pieces, pieces[1:]):
+        pa, pb = (r"[\s\-]+".join(re.escape(w) for w in names_mod.fold(x.text).split())
+                  for x in (a, b))
+        apart = re.compile(rf"(?<![\w-]){pa}(?:['’]s)?,?\s+(?:\S+\s+){{1,3}}{pb}(?![\w-])"
+                           rf"|(?<![\w-]){pb},\s+(?:\S+\s+){{1,4}}{pa}(?![\w-])", re.I)
+        if any(apart.search(t) for t in texts):
+            return []
+    return pieces
+
+
+def _descriptor_led(name, text: str, spans: dict[int, Span]) -> list:
+    """[the rest of `name`] when its first word is a sentence-initial common
+    noun that a source span applies to the rest, in lowercase ("Creator
+    Matti Haapoja" over "content creators including Matti Haapoja", or
+    "Matti Haapoja, a creator"), and that the source never capitalises
+    mid-sentence; else []. Applied, never merely present: "Governor Adams"
+    over "The governor praised Adams" is a title given to the wrong man."""
+    toks = list(re.finditer(r"\S+", text[name.start:name.end]))
+    if len(toks) < 2 or text[:name.start].strip(" \"“‘'(") \
+            or not re.fullmatch(r"[A-Z][a-z]+", toks[0].group(0)):
+        return []
+    word = toks[0].group(0)
+    body = [spans[k].text for k in sorted(spans) if k != BYLINE_SPAN_ID]
+    if any(re.search(rf"[a-z,;:]\s+{word}s?\b", t) for t in body):
+        return []
+    start = name.start + toks[1].start()
+    rest = names_mod.Name(re.sub(r"\s+", " ", text[start:name.end]), start, name.end, False)
+    r = r"[\s\-]+".join(re.escape(w) for w in names_mod.fold(rest.text).split())
+    w = re.escape(word.lower())
+    applied = re.compile(
+        rf"\b{w}s?\s+(?:(?:including|such\s+as|like|named|called)\s+)?{r}\b"
+        rf"|\b{r},\s+(?:a|an|the|another|fellow)\s+(?:[\w-]+\s+){{0,2}}{w}\b")
+    if not any(applied.search(names_mod.fold(t)) for t in body):
+        return []
+    return [rest]
+
+
 _SUBJECT_PRONOUNS = frozenset("we they he she it".split())
 _SPAN_QUOTE_RE = re.compile(r"[“\"][^”\"]*(?:[”\"]|$)")
 # How many spans before the citation an antecedent may sit.
@@ -478,12 +597,20 @@ def _resolves_pronoun(name, text: str, cited: set[int], spans: dict[int, Span],
     after = [_loose(w) for w, _, _ in _toks(text[name.end:])[:2]]
     if len(after) < 2:
         return False
+    before = [_loose(w) for w, _, _ in _toks(text[:name.start])[-1:]]
     for i in sorted(cited):
         t = spans[i].text
         quoted = [(m.start(), m.end()) for m in _SPAN_QUOTE_RE.finditer(t)]
         toks = _toks(t)
         for k, (w, a, _) in enumerate(toks):
-            if w in _SUBJECT_PRONOUNS and [_loose(x[0]) for x in toks[k + 1:k + 3]] == after \
+            nxt = [_loose(x[0]) for x in toks[k + 1:k + 3]]
+            # The same two words after, or the same word before and the
+            # second word after: "if Europe stood still" over Aschbacher's
+            # quoted "If we stand still" reports the verb in another tense.
+            same = nxt == after or (
+                before and k > 0 and [_loose(toks[k - 1][0])] == before
+                and len(nxt) == 2 and nxt[1] == after[1])
+            if w in _SUBJECT_PRONOUNS and same \
                     and (w != "we" or any(q0 < a < q1 for q0, q1 in quoted)) \
                     and (w == "we" or not _named_between(name.text, max(near), i, a, spans)):
                 return True
@@ -504,6 +631,16 @@ def _named_between(name: str, j: int, i: int, at: int, spans: dict[int, Span]) -
     return any(not names_mod.mentions(name, n) for n in names_mod.names_in(" ".join(between)))
 
 
+# Job titles names.py does not split names on (lowercase in every stored
+# case), which an affiliation may stand before: "EFF staff technologist
+# Cooper Quintin" over the source's own "EFF staff technologist Cooper
+# Quintin told Ars", in a span outside the citation.
+_MORE_TITLES = frozenset("""technologist correspondent strategist economist attorney lawyer
+counsel fellow adviser advisor activist campaigner specialist consultant architect
+designer columnist journalist writer producer organizer organiser historian
+""".split())
+
+
 def _affiliation_of_credited(name, text: str, cited_facts: list[Fact],
                              spans: dict[int, Span]) -> bool:
     """`name` is the affiliation in a title the sentence gives the person a
@@ -515,7 +652,8 @@ def _affiliation_of_credited(name, text: str, cited_facts: list[Fact],
     if not m:
         return False
     words = m.group(1).split()
-    last = max((i for i, w in enumerate(words) if w in names_mod._JOINERS), default=None)
+    last = max((i for i, w in enumerate(words)
+                if w in names_mod._JOINERS or w in _MORE_TITLES), default=None)
     if last is None:
         return False
     title = words[last]
@@ -573,7 +711,101 @@ def _resolved_elsewhere(name, text: str, cited_facts: list[Fact], spans: dict[in
         return "the source gives it as the credited speaker's affiliation"
     if _resolves_pronoun(name, text, cited, spans, found):
         return "it resolves the cited span's pronoun"
+    if _fills_reference(name, text, [spans[i].text for i in sorted(cited)]):
+        return "it names what the cited span refers to without a name"
+    # The author ("By X", "Posted by X"; never the byline, whose publisher has
+    # its own rules) and an interview's guest, only in the crediting
+    # position: "..., according to Hart" over the guest's unlabelled answer.
+    if _credits(name.text, text):
+        body = [spans[k] for k in sorted(spans) if k != BYLINE_SPAN_ID]
+        if _authored(name.text, body, byline_only=True):
+            return "the source shows it as the article's author"
+        if _interviewee(name.text, spans):
+            return "the article introduces it as the person it interviews"
     return None
+
+
+# A cited span that refers to someone without a name: "its English
+# counterpart", "our model", "the company", "Company researchers". Baseline 7
+# deleted true lines that put the name in its place ("approached the RFU to
+# make the case", "Tenet substantially outperforms", "projects Asana believes
+# are practical") as a name borrowed from elsewhere, or as a swapped speaker.
+_REF_DETS = frozenset("the its our their his her".split())
+_REF_MODIFIERS = frozenset("company company's firm firm's its their our".split())
+# "Researchers at Adversa", "engineers from Asana": the head noun is the claim's.
+_HEAD_BEFORE_RE = re.compile(r"\b([a-z]+)\s+(?:at|of|from|with)\s+(?:the\s+)?$")
+
+
+def _phrases(t: str, toks: list) -> list[tuple[int, int]]:
+    """Token ranges [k, e) of reference phrases in span text `t`: a
+    determiner and one to three words, ending on a lowercase word."""
+    out = []
+    for k, (w, _, _) in enumerate(toks):
+        if w not in _REF_DETS:
+            continue
+        for e in range(k + 2, min(k + 5, len(toks) + 1)):
+            head = t[toks[e - 1][1]:toks[e - 1][2]]
+            if head.isalpha() and head.islower():
+                out.append((k, e))
+                break
+    return out
+
+
+def _fills_reference(name, text: str, cited_texts: Sequence[str]) -> bool:
+    """Does the sentence put `name` where a cited span has a reference
+    phrase, with the same two words after it ("the RFU to make" over "its
+    English counterpart to make"), or say "<noun> at NAME" where the span
+    says "Company <noun>" or "its <noun>" ("Researchers at Adversa" over
+    "Company researchers")? Which referent is right stays FactCG's to
+    judge, with the name's span anchored; this only says the name is not
+    one borrowed from nowhere."""
+    possessive = bool(re.match(r"['’]s\b", text[name.end:]))
+    after = [_loose(w) for w, _, _ in _toks(re.sub(r"^['’]s\b", "", text[name.end:]))[:2]]
+    claim_before = [w for w, _, _ in _toks(text[:name.start])]
+    hb = _HEAD_BEFORE_RE.search(text[:name.start].lower())
+    head = _loose(hb.group(1)) if hb else None
+    for t in cited_texts:
+        toks = _toks(t)
+        if len(after) == 2 and not possessive:
+            for k, e in _phrases(t, toks):
+                # Lowercase words after it: in "the state Supreme Court"
+                # the phrase is part of a name, and a state read into it is
+                # the inference names.py declines ("Texas Supreme Court").
+                # And the sentence must not say the phrase itself before the
+                # name: "the resulting Metal draft models" over "the
+                # resulting draft models" put a name INTO the phrase.
+                nxt = toks[e:e + 2]
+                if [_loose(x[0]) for x in nxt] == after \
+                        and all(t[a:b].islower() for _, a, b in nxt) \
+                        and [w for w, _, _ in toks[k:e]] != claim_before[-(e - k):]:
+                    return True
+        if head and len(head) > 3:
+            for k in range(1, len(toks)):
+                if _loose(toks[k][0]) == head and toks[k - 1][0] in _REF_MODIFIERS:
+                    return True
+    return False
+
+
+_INTERVIEW_BEFORE_RE = re.compile(
+    r"\b(?:(?:talking|speaking|spoke|talked|chatting|chatted|sat\s+down|sitting\s+down)"
+    r"\s+(?:with|to)|interview(?:ing|ed)?(?:\s+with)?|joined\s+by"
+    r"|guests?\s+(?:today\s+)?(?:is|are|was))\s+$", re.I)
+
+
+def _interviewee(name: str, spans: dict[int, Span]) -> bool:
+    """The article is an interview and introduces `name` as the person it
+    talks with ("Today on Decoder, I'm talking with Robert Hart"). A
+    transcript then gives that person's answers with no name beside them,
+    so a line crediting the guest names someone the citation never does."""
+    body = [spans[k] for k in sorted(spans) if k != BYLINE_SPAN_ID]
+    if not any(re.search(r"\binterview", s.text, re.I) for s in body):
+        return False
+    for s in body:
+        for n in names_mod.name_spans(s.text):
+            if len(n.text.split()) >= 2 and _INTERVIEW_BEFORE_RE.search(s.text[:n.start]) \
+                    and names_mod.speaker_named(n.text, name):
+                return True
+    return False
 
 
 # ------------------------------------------------------- invented specifics
@@ -966,12 +1198,15 @@ _AUTHOR_AFTER_RE = re.compile(r"^(?:\s*,[^.;:]{1,90}?,)?\s+(?:who\s+)?(?:wrote|w
                               r"|has\s+written)\b", re.I)
 
 
-def _authored(p: str, spans: Sequence[Span]) -> bool:
-    """The source shows `p` as an author of its own text."""
+def _authored(p: str, spans: Sequence[Span], *, byline_only: bool = False) -> bool:
+    """The source shows `p` as an author of its own text. `byline_only`:
+    only as "By P" or "Posted by P", never "P writes", which any quoted
+    party (or the outlet quoting itself: "The Guardian writes:") does."""
     for s in spans:
         for n in names_mod.name_spans(s.text):
             if _same_person(n.text, p) and (_AUTHOR_BEFORE_RE.search(s.text[:n.start])
-                                            or _AUTHOR_AFTER_RE.match(s.text[n.end:])):
+                                            or (not byline_only
+                                                and _AUTHOR_AFTER_RE.match(s.text[n.end:]))):
                 return True
     return False
 
@@ -999,17 +1234,26 @@ def _publisher_voice(plain: str, cited_facts: list[Fact], spans: dict[int, Span]
     # inside the publisher's claim ("projects Asana believes are practical").
     # That name may speak only beside the publisher's own credit ("OpenAI says
     # ... Asana believes"); "Asana says" alone is the swap this check exists for.
+    # "OpenAI reports that ... Asana believes" credits the publisher too:
+    # "reports" is a credit verb (_credits), not one _speech_bound reads.
     if any(names_mod.speaker_named(f.attribution, p)
-           for p in _speech_bound(plain) for f in cited_facts):
+           for p in _speech_bound(plain) for f in cited_facts) \
+            or any(f.attribution and _credits(f.attribution, plain) for f in cited_facts):
         speaking += [n for f in cited_facts for n in _speech_bound(f.text)]
     cited_text = " ".join(cited_texts)
     out = []
+    claim_names = names_mod.name_spans(plain)
     for p in _speech_bound(plain, claim=True):
         if any(_same_person(p, n) for n in speaking) \
                 or names_mod.mentions(cited_text, p) \
                 or names_mod.mentions(byline.text, p) or any(
                 names_mod.speaker_named(f.attribution, p) for f in cited_facts) \
                 or _authored(p, [spans[k] for k in sorted(spans)]):
+            continue
+        # "projects Asana believes are practical" over the publisher's
+        # "projects the company believes are practical": the publisher
+        # reports the company's belief, and the sentence names the company.
+        if any(n.text == p and _fills_reference(n, plain, cited_texts) for n in claim_names):
             continue
         out.append(Defect("speaker_swap", True,
                           f"the cited source says this in the publisher's own voice "
@@ -1110,6 +1354,9 @@ def speaker_swap_defects(text: str, cited_facts: list[Fact], spans: dict[int, Sp
             continue
         who = matches[0]
         if byline is not None and names_mod.mentions(byline.text, p):
+            continue
+        if _authored(p, [x for x in all_spans if x.id != BYLINE_SPAN_ID]) \
+                or _interviewee(p, spans):
             continue
         if any(names_mod.speaker_named(who, t) or names_mod.mentions(t, p)
                for t in (cited_text, carried)):

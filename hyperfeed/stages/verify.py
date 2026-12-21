@@ -80,8 +80,12 @@ next to the draft (never phrased as text to copy), the reply must survive a
 prompt-echo check, and steps 1-4 re-run on it. Whatever still fails is
 deleted (deleted=True, delete_reason); a pronoun-subject sentence whose
 antecedent was deleted is deleted with it, because its spoken referent just
-changed. Fewer than config.MIN_FACT_SENTENCES surviving fact sentences drops
-the variant as "unverifiable".
+changed, unless it still resolves without that line (antecedent_survives:
+an expletive "It is unclear ...", a rewrite whose subject is the first name
+of the kept line before, or a passed rewrite that only names the pronoun's
+referent, already named in a kept line, which is then spoken instead).
+Fewer than config.MIN_FACT_SENTENCES surviving fact sentences drops the
+variant as "unverifiable".
 
 Correctness fails CLOSED: a failed decontext call blocks the sentences it
 should have resolved, an opening pronoun with no line before it blocks, the
@@ -1263,6 +1267,97 @@ between among via per including than whose into onto toward towards amid against
 _CUT_HYPHEN_RE = re.compile(r"[-\u00ad\u2010\u2011\u2013\u2014]\s*$")
 
 
+# --------------------------------------------------- antecedent cascade
+# Baseline 7 cascaded three true lines whose pronoun did not need the deleted
+# line: an expletive "It is unclear how many attempts it took ...", a Harvey
+# "It also incorporates ..." whose rewrite named Harvey Tenet, the subject of
+# the kept line before, and an Aschbacher "He said ..." whose rewrite had
+# passed every check and went unused.
+_EXPLETIVE_IT_RE = re.compile(
+    r"^\W*(?:(?:but|and|so|yet|still|now)\s*,?\s+)?it\s+(?:is|was|remains|remained|seems"
+    r"|seemed|appears|appeared|isn't|wasn't)\s+(?:not\s+|still\s+|also\s+|yet\s+){0,2}"
+    r"(?:unclear|clear|likely|unlikely|possible|impossible|uncertain|unknown|not\s+known"
+    r"|true|important|worth|hard|difficult|easy|notable|telling|striking|unusual|rare)"
+    r"\s+(?:how|whether|if|why|what|when|where|who|which|that|to|noting)\b", re.IGNORECASE)
+_FRAME_RE = re.compile(r"^\W*(?:according\s+to|per)\s+[^,]{1,60},\s*", re.IGNORECASE)
+_SUBJECT_ONLY_RE = re.compile(rf"^(\W*{_OPENERS})({_PRONOUNS})\b", re.IGNORECASE)
+# A pronoun left in the rest of the line still points back past the gap:
+# "She said it is something difficult to control", after the line naming
+# lithium batteries was deleted.
+_BACK_RE = re.compile(r"\b(?:it|its|they|them|their|itself|themselves|this|these|those)\b",
+                      re.IGNORECASE)
+
+
+def _first_names(text: str) -> list[str]:
+    """The first name `text` writes, and the first after an "According to
+    X," frame."""
+    from hyperfeed.checks import names
+    out = []
+    for t in (text, _FRAME_RE.sub("", text or "", count=1)):
+        found = names.names_in(t)
+        if found and found[0] not in out:
+            out.append(found[0])
+    return out
+
+
+def _named_subject(spoken: str, standalone: str) -> str | None:
+    """The name the rewrite put where the spoken line's pronoun subject was,
+    when that is ALL it changed ("He said ..." -> "Aschbacher said ..."),
+    and the rest of the line points back at nothing; else None."""
+    from hyperfeed.checks import names
+    m = _SUBJECT_ONLY_RE.match((spoken or "").replace("\u2019", "'"))
+    if not m:
+        return None
+    rest = spoken[m.end():]
+    if not standalone.endswith(rest) or _BACK_RE.search(rest):
+        return None
+    head = standalone[:len(standalone) - len(rest)]
+    lead = head[:len(m.group(1))] if head.lower().startswith(m.group(1).lower()) else ""
+    subject = re.sub(r"^(?:the|The)\s+", "", head[len(lead):].strip())
+    return subject if subject and names.names_in(subject) == [subject] else None
+
+
+def antecedent_survives(s: Sentence, kept: list[Sentence], facts: dict[str, Fact],
+                        spans: dict[int, Span], offered: list[str] | None = None,
+                        published: str = "") -> dict | None:
+    """Why a pronoun-subject line whose previous line was deleted can still
+    be spoken, or None to delete it. `kept` are the story's kept lines
+    before it, nearest last.
+      * {"expletive": True}: "It is unclear how ...": nothing to resolve;
+      * {"resolved_by": idx}: the accepted rewrite's new subject is the
+        first name of the nearest kept line (after an "According to X,"
+        frame), so the pronoun still lands on it;
+      * {"rewritten": text, "spoken": old}: the accepted rewrite (no
+        fallback) passed, changed only the pronoun subject to a name an
+        earlier kept line already gives the listener, leaves no other
+        pronoun pointing back, and passes the deterministic checks as a
+        spoken line. It is spoken instead. A descriptive subject is never
+        shipped: a rewrite is written for checking, and one stored rewrite
+        called Stampli's marketing system "OpenAI's"."""
+    from hyperfeed.checks import names
+    if _EXPLETIVE_IT_RE.match((s.text or "").replace("\u2019", "'")):
+        return {"expletive": True}
+    v = s.verdicts or {}
+    standalone = v.get("decontext")
+    if not standalone or v.get("decontext_fallback") or v.get("final") != PASS:
+        return None
+    introduced = [n for n in names.names_in(standalone) if not names.mentions(s.text, n)]
+    if introduced and kept:
+        firsts = [names._norm_tokens(n) for n in _first_names(kept[-1].text)]
+        if all(any(t and f[-len(t):] == t for f in firsts)
+               for t in (names._norm_tokens(n) for n in introduced)):
+            return {"resolved_by": kept[-1].idx}
+    subject = _named_subject(s.text or "", standalone)
+    if subject is None or not any(names.mentions(k.text, subject) for k in kept):
+        return None
+    pub = {"published": published} if published else {}
+    rewritten = Sentence(s.idx, standalone, s.type, list(s.fact_ids))
+    if any(defect_dict(d)["blocking"]
+           for d in _check_sentence(rewritten, facts, spans, offered, **pub)):
+        return None
+    return {"rewritten": standalone, "spoken": s.text}
+
+
 def headline_cut(text: str) -> str | None:
     """The headline stops mid-phrase at the length limit: what it ends on,
     or None. A schema maxLength makes a model stop AT the limit (baseline 6
@@ -1352,14 +1447,24 @@ def verify_variant(variant: Variant, facts: dict[str, Fact], spans: dict[int, Sp
         else:
             detail["bullet_is_headline_kept"] = "the only verified bullet"
     # A pronoun subject whose antecedent was deleted now points at something
-    # else when spoken: delete it too (cascades in order).
+    # else when spoken: delete it too (cascades in order), unless it still
+    # resolves without the deleted line (antecedent_survives).
     previous: Sentence | None = None
+    kept: list[Sentence] = []
     for s in current.sentences:
         if (not s.deleted and previous is not None and previous.deleted
                 and has_pronoun_subject(s.text)):
-            s.deleted = True
-            s.delete_reason = "antecedent_deleted"
+            how = antecedent_survives(s, kept, facts, spans, kw["offered"], published)
+            if how is None:
+                s.deleted = True
+                s.delete_reason = "antecedent_deleted"
+            else:
+                s.verdicts["antecedent_deleted_but"] = how
+                if how.get("rewritten"):
+                    s.text = how["rewritten"]
         previous = s
+        if not s.deleted:
+            kept.append(s)
 
     # The opening names the story's subject. When it was deleted, a sentence
     # that now opens the story with "The company ..." or "The operators ..."
