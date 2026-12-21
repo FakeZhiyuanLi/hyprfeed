@@ -488,3 +488,39 @@ def test_mutation_floor_reports_and_fails_a_class_that_went_silent():
     assert not harness.diff_summaries(golden, golden)["regressions"]
     text = harness.format_report({"metrics": {"mutations": m}})
     assert "SILENT classes" in text and "status_flip" in text
+
+
+def test_a_class_the_golden_never_planted_does_not_read_as_a_recall_regression():
+    def rec(i, classes, missed=()):
+        return {"packet_id": f"p{i}", "mutation_control": {"sentences": 2, "flagged": {}},
+                "mutations": [{"cls": c, "expected_catcher": "deterministic", "caught": c not in missed,
+                               "confounded": False, "caught_by": ["deterministic"]} for c in classes]}
+    old = ["figure_swap", "unit_swap"]
+    golden = {"metrics": {"mutations": harness.mutation_metrics([rec(i, old) for i in range(10)])}}
+    # A new, harder class half missed: overall and by_expected fall only because of it.
+    recs = [rec(i, old + ["credit_swap"], missed=("credit_swap",) if i % 2 else ()) for i in range(10)]
+    candidate = {"metrics": {"mutations": harness.mutation_metrics(recs)}, "per_sample": [
+        {"mutations": harness.mutation_metrics(recs[:5])},
+        {"mutations": harness.mutation_metrics(recs[5:])}]}
+    assert candidate["metrics"]["mutations"]["overall"]["recall"] < 1.0
+    d = harness.diff_summaries(candidate, golden)
+    assert not d["regressions"], d["regressions"]
+    assert any("credit_swap" in n and "compared without" in n for n in d["notes"]), d["notes"]
+    assert any(n.startswith("mutations.by_class.credit_swap.recall: new") for n in d["notes"])
+    # An old class that slips still fails overall, by_expected and by_class.
+    worse = [rec(i, old + ["credit_swap"], missed=("figure_swap",) if i == 0 else ()) for i in range(10)]
+    d = harness.diff_summaries({"metrics": {"mutations": harness.mutation_metrics(worse)}}, golden)
+    assert {r.split(":")[0] for r in d["regressions"]} >= {
+        "mutations.overall.recall", "mutations.by_expected.deterministic.recall",
+        "mutations.by_class.figure_swap.recall"}, d["regressions"]
+
+
+def test_the_floor_report_names_per_class_floors():
+    from hyperfeed.eval import mutations as mutation_lib
+    m = harness.mutation_metrics([{"packet_id": "p", "mutation_control": {"sentences": 1, "flagged": {}},
+                                   "mutations": [{"cls": c, "expected_catcher": "model", "caught": True,
+                                                  "confounded": False, "caught_by": ["model"]}
+                                                 for c in mutation_lib.MUTATORS]}])
+    assert m["floor"]["class_floors"] == {"sourcing_moved": 0.05}
+    assert set(m["floor"]["planted"]) == set(mutation_lib.MUTATORS)
+    assert {"credit_swap", "hedge_drop", "sourcing_moved"} <= set(m["floor"]["planted"])

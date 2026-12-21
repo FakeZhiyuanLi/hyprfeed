@@ -749,7 +749,8 @@ def _floor(planted: dict[str, int], offered: int) -> dict:
     its guards have silenced measures nothing while overall recall still
     looks healthy; "silent" names any class under the floor."""
     planted = {c: int(planted.get(c, 0)) for c in sorted(mutation_lib.MUTATORS)}
-    return {"offered": offered, "floor": mutation_lib.CLASS_FLOOR, "planted": planted,
+    return {"offered": offered, "floor": mutation_lib.CLASS_FLOOR,
+            "class_floors": dict(sorted(mutation_lib.CLASS_FLOORS.items())), "planted": planted,
             "silent": mutation_lib.silent_classes(planted, offered)}
 
 
@@ -816,18 +817,54 @@ def _silent(metrics: dict) -> set[str]:
                                            classes=list(floor.get("planted") or {})))
 
 
+def _without_classes(summary: dict, classes: set[str]) -> dict:
+    """The summary's metrics with ``classes`` taken out of the mutation
+    overall and by_expected cells, per sample and then the median (as the
+    summary itself is built). by_class is left whole."""
+    samples = summary.get("per_sample") or [summary.get("metrics", {})]
+    trimmed = []
+    for metrics in samples:
+        mut = copy.deepcopy(metrics.get("mutations") or {})
+        overall, by_expected = mut.get("overall") or {}, mut.get("by_expected") or {}
+        for cls in classes:
+            cell = (mut.get("by_class") or {}).get(cls) or {}
+            for k in ("n", "caught"):
+                overall[k] = overall.get(k, 0) - cell.get(k, 0)
+            for exp, sub in (cell.get("by_expected") or {}).items():
+                e = by_expected.setdefault(exp, {"n": 0, "caught": 0})
+                for k in ("n", "caught"):
+                    e[k] = e.get(k, 0) - sub.get(k, 0)
+        for c in [overall, *by_expected.values()]:
+            c["recall"] = _rate(c.get("caught", 0), c.get("n", 0))
+        trimmed.append({"mutations": {"overall": overall, "by_expected": by_expected}})
+    out = copy.deepcopy(summary.get("metrics", {}))
+    merged = median_tree(trimmed) if len(trimmed) > 1 else trimmed[0]
+    out.setdefault("mutations", {}).update(merged["mutations"])
+    return out
+
+
 def diff_summaries(candidate: dict, golden: dict) -> dict:
     """The promotion rule: no safety metric worse; drop rate up by at most
     DROP_RATE_SLACK. A safety metric the golden has and the candidate did not
     measure is a regression too (fail closed: unmeasured is not equal)."""
     cm, gm = candidate.get("metrics", {}), golden.get("metrics", {})
     regressions, notes = [], []
+    # A class the golden never planted is a new measurement, not a change:
+    # folded into overall and by_expected it would read as a regression the
+    # first time a harder class is added. Those two are compared without it.
+    new_classes = sorted(set(_get(cm, ("mutations", "by_class")) or {})
+                         - set(_get(gm, ("mutations", "by_class")) or {}))
+    compared = cm
+    if new_classes and _get(gm, ("mutations", "by_class")):
+        compared = _without_classes(candidate, set(new_classes))
+        notes.append("mutations.overall and mutations.by_expected compared without classes the "
+                     f"golden did not plant: {', '.join(new_classes)}")
     for path in safety_paths(gm):
-        g, c = _get(gm, path), _get(cm, path)
+        g, c = _get(gm, path), _get(compared, path)
         if g is None:
             continue
         name = ".".join(path)
-        n_c = _get(cm, path[:-1] + ("n",))
+        n_c = _get(compared, path[:-1] + ("n",))
         if c is None:
             regressions.append(f"{name}: not measured (golden {g})")
         elif c < g - 1e-9:
@@ -840,7 +877,7 @@ def diff_summaries(candidate: dict, golden: dict) -> dict:
     # median summary (whose "silent" list is one sample's) is read the same.
     for cls in sorted(_silent(cm) - _silent(gm)):
         regressions.append(f"mutations.floor.{cls}: silent (planted on under "
-                           f"{round(100 * mutation_lib.CLASS_FLOOR)}% of offered samples)")
+                           f"{round(100 * mutation_lib.class_floor(cls))}% of offered samples)")
     g_dr = _get(gm, ("variants", "drop_rate"))
     c_dr = _get(cm, ("variants", "drop_rate"))
     if g_dr is not None:

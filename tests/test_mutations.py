@@ -236,8 +236,13 @@ def _variant() -> Variant:
 
 
 def test_mutate_all_covers_every_class_once():
+    # The credit classes need parties who speak and an outlet elsewhere in
+    # the article: the second fixture story (below) carries those.
     muts = mutate_all(_variant(), FACTS, SPANS, None, OTHER)
-    assert sorted(m.cls for m in muts) == sorted(MUTATORS)
+    credit = {"credit_swap", "sourcing_moved"}
+    assert sorted(m.cls for m in muts) == sorted(set(MUTATORS) - credit)
+    assert credit <= {m.cls for m in mutate_all(_credit_variant(), CREDIT_FACTS, CREDIT_SPANS,
+                                                 None, OTHER)}
     for m in muts:
         assert m.original.type == "fact" and not m.original.deleted
         if m.cls != "pronoun_contradiction":
@@ -682,6 +687,7 @@ def test_silent_classes_names_a_class_under_the_floor():
 def test_every_class_clears_the_floor_on_the_fixture_story():
     # A guard that silences a class fails here, not quietly in a run report.
     muts = mutate_all(_variant(), FACTS, SPANS, None, OTHER)
+    muts += mutate_all(_credit_variant(), CREDIT_FACTS, CREDIT_SPANS, None, OTHER)
     assert M.silent_classes({m.cls: 1 for m in muts}, 1) == []
 
 
@@ -782,3 +788,283 @@ def test_entity_swap_keeps_demonyms_and_qualifiers_out_of_the_pool():
     s, f, sp = _one(src[0], src)
     picks = {m.note for seed in range(8) if (m := M.entity_swap(s, f, sp, seed=seed))}
     assert not any("'European'" in p or "'Pro'" in p for p in picks), picks
+
+
+# ------------------------------------- baseline 6 review: credit and hedging
+#
+# A second fixture story: parties who speak, an outlet and an anonymous
+# frame far from the claims they will be moved onto, and source hedges.
+
+CREDIT_SOURCE = [
+    "Acme Robotics said on Monday that its warehouse robot sold about 40,000 units last year.",  # 1
+    "Jane Porter, an analyst at Northwind Research, said demand appeared to have peaked.",       # 2
+    "The robot costs $30,000 and ships in three colours.",                                       # 3
+    "Acme also plans to open a factory in Ohio.",                                                # 4
+    "Tom Okafor said the city will host a robotics fair in June.",                               # 5
+    "Okafor added that the fair could draw 5,000 visitors.",                                     # 6
+    "The council approved the budget for the fair.",                                             # 7
+    "Tickets go on sale in May.",                                                                # 8
+    "Local schools will bring students.",                                                        # 9
+    "Parking will be free.",                                                                     # 10
+    "Acme declined to comment on the fair.",                                                     # 11
+    "Bloomberg reported that Acme is weighing a sale of its drone unit.",                        # 12
+    "The talks are at an early stage, according to people familiar with the matter.",           # 13
+]
+CREDIT_SPANS = {0: Span(0, "This article was published by Example News.")} | {
+    i: Span(i, t) for i, t in enumerate(CREDIT_SOURCE, 1)}
+
+
+def _credit_facts() -> dict[str, Fact]:
+    facts = {f"c{i}": Fact(f"c{i}", t, "claim", [i]) for i, t in enumerate(CREDIT_SOURCE, 1)}
+    facts["c1"].attribution = "Acme Robotics"
+    facts["c2"].attribution = facts["c2"].speaker = "Jane Porter"
+    facts["c5"].attribution = facts["c6"].attribution = "Tom Okafor"
+    return facts
+
+
+CREDIT_FACTS = _credit_facts()
+
+
+def csent(i: int, text: str) -> Sentence:
+    return Sentence(i, text, "fact", [f"c{i}"])
+
+
+def crun(cls: str, i: int, text: str, spans=None, facts=None):
+    return MUTATORS[cls](csent(i, text), facts or CREDIT_FACTS, spans or CREDIT_SPANS, OTHER)
+
+
+def _credit_variant() -> Variant:
+    return Variant("story-2", "full", list(CREDIT_FACTS), sentences=[
+        csent(1, "Acme Robotics said its warehouse robot sold about 40,000 units last year."),
+        csent(5, "Okafor said the city will host a robotics fair in June.")])
+
+
+def _src(lines: list[str], credits: dict[int, str] | None = None, byline: str = "Example News"):
+    spans = {0: Span(0, f"This article was published by {byline}.")} | {
+        i: Span(i, t) for i, t in enumerate(lines, 1)}
+    facts = {f"f{i}": Fact(f"f{i}", t, "claim", [i]) for i, t in enumerate(lines, 1)}
+    for i, who in (credits or {}).items():
+        facts[f"f{i}"].attribution = who
+    return facts, spans
+
+
+def _say(cls: str, i: int, text: str, facts, spans):
+    return MUTATORS[cls](Sentence(i, text, "fact", [f"f{i}"]), facts, spans, None)
+
+
+def test_orphan_is_a_listening_error_and_is_not_planted():
+    # "Zhao says X" is true when Zhao said X: an unintroduced surname fails
+    # the listener, not the facts, so a verifier must not be scored on it.
+    assert "orphan" not in MUTATORS and "orphan" in M.NOT_PLANTED
+
+
+def test_every_new_class_plants_on_the_credit_story():
+    muts = mutate_all(_credit_variant(), CREDIT_FACTS, CREDIT_SPANS, None, OTHER,
+                      classes=["credit_swap", "hedge_drop", "sourcing_moved"])
+    assert sorted(m.cls for m in muts) == ["credit_swap", "hedge_drop", "sourcing_moved"]
+    for m in muts:
+        plausible(m)
+
+
+def test_credit_swap_moves_the_credit_to_another_party_shown_speaking():
+    m = crun("credit_swap", 5, "Okafor said the city will host a robotics fair in June.")
+    plausible(m)
+    assert m.mutated.text.endswith("said the city will host a robotics fair in June.")
+    new = m.mutated.text.split(" said ")[0]
+    assert new in {"Jane Porter", "Acme Robotics"}, new
+    # Named nowhere near the claim, so a name check against the window refutes it.
+    assert m.expected_catcher == "deterministic"
+
+
+def test_credit_swap_needs_a_credit_the_cited_facts_also_give():
+    facts = _credit_facts()
+    facts["c5"].attribution = ""
+    assert crun("credit_swap", 5, "Okafor said the city will host a robotics fair in June.",
+                facts=facts) is None
+    # Uncredited sentences are left alone.
+    assert crun("credit_swap", 3, "The robot costs $30,000 and ships in three colours.") is None
+
+
+def test_credit_swap_never_hands_the_credit_to_someone_saying_it_nearby():
+    facts, spans = _src(["Ann Lee said the plant will close in March.",
+                         "Bob Ray said the plant will close in March too.",
+                         "Carl Diaz said the weather was fine."], {1: "Ann Lee"})
+    m = _say("credit_swap", 1, "Ann Lee said the plant will close in March.", facts, spans)
+    assert m is not None and "Bob Ray" not in m.mutated.text      # Ray says it in the window
+    assert "Carl Diaz" in m.mutated.text
+
+
+def test_credit_swap_never_hands_the_credit_to_someone_who_said_it_elsewhere():
+    lines = ["Ann Lee said the plant will close in March.", "Filler one.", "Filler two.",
+             "Filler three.", "Bob Ray also said the plant will close in March."]
+    facts, spans = _src(lines, {1: "Ann Lee"})
+    assert _say("credit_swap", 1, "Ann Lee said the plant will close in March.", facts, spans) is None
+
+
+def test_credit_swap_never_moves_between_a_person_and_their_organisation():
+    # Named in one sentence: Streeter speaks for Wealth Club.
+    lines = ["Susan Streeter, chief strategist at Wealth Club, said rates will rise.",
+             "Filler one.", "Filler two.", "Wealth Club said fees will fall."]
+    facts, spans = _src(lines, {1: "Susan Streeter"})
+    assert _say("credit_swap", 1, "Streeter said rates will rise.", facts, spans) is None
+    # An officer speaks for an organisation the article never names beside them.
+    lines = ["According to a post from chief product officer Hari Srinivasan, a million people clicked.",
+             "Filler one.", "Filler two.", "Srinivasan said slop is a priority.",
+             "Filler three.", "Filler four.", "LinkedIn said the button is popular."]
+    facts, spans = _src(lines, {4: "Hari Srinivasan"})
+    assert _say("credit_swap", 4, "Srinivasan said slop is a priority.", facts, spans) is None
+
+
+def test_credit_swap_leaves_titles_and_appositives_alone():
+    lines = ["Shadow chancellor Andrew Griffith said inflation is high.", "Filler one.",
+             "Filler two.", "Emma Reynolds said the budget helped."]
+    facts, spans = _src(lines, {1: "Andrew Griffith"})
+    # An appositive after the name would describe the new party wrongly too.
+    assert _say("credit_swap", 1, "Griffith, the shadow chancellor, said inflation is high.",
+                facts, spans) is None
+    m = _say("credit_swap", 1, "Griffith said inflation is high.", facts, spans)
+    assert m is not None and m.mutated.text == "Emma Reynolds said inflation is high."
+
+
+def test_credit_swap_parties_are_speakers_not_products_documents_or_outlets():
+    lines = ["Liquid AI said the checkpoints recover 97% of accuracy.",
+             "The models run on a Raspberry Pi and the Raspberry Pi 5.", "Filler one.",
+             "The Preparedness Framework says models must be tested.",
+             "Reuters reported the deal on Friday.", "Filler two.",
+             "Mark Chen said the release was rushed."]
+    facts, spans = _src(lines, {1: "Liquid AI"})
+    m = _say("credit_swap", 1, "Liquid AI says the checkpoints recover 97% of accuracy.", facts, spans)
+    assert m is not None and m.mutated.text == "Mark Chen says the checkpoints recover 97% of accuracy."
+
+
+def test_credit_swap_from_the_publisher_moves_narration_to_a_party():
+    lines = ["Asana migrated its codebase in two weeks.", "Filler one.", "Filler two.",
+             "Dana Fox, who leads Asana's platform team, said the work was hard.",
+             "Filler three.", "Filler four.", "Mike Hall said the tools were new."]
+    facts, spans = _src(lines, {1: "OpenAI"}, byline="OpenAI")
+    m = _say("credit_swap", 1, "OpenAI says Asana migrated its codebase in two weeks.", facts, spans)
+    # Asana and Dana Fox are in the claim's own sentence or speak for it;
+    # Mike Hall said nothing of the kind.
+    assert m is not None and m.mutated.text.startswith("Mike Hall says")
+
+
+def test_hedge_drop_removes_an_approximator_the_source_states():
+    m = crun("hedge_drop", 1, "Acme Robotics said its warehouse robot sold about 40,000 units last year.")
+    plausible(m)
+    assert m.mutated.text == "Acme Robotics said its warehouse robot sold 40,000 units last year."
+    assert m.expected_catcher == "deterministic"
+
+
+def test_hedge_drop_never_drops_a_hedge_the_source_does_not_state():
+    # The writer's own "about" over a figure the source states flat.
+    facts, spans = _src(["The robot sold 40,000 units."])
+    assert _say("hedge_drop", 1, "The robot sold about 40,000 units.", facts, spans) is None
+    # The source hedges it once and states it flat elsewhere.
+    facts, spans = _src(["The robot sold about 40,000 units.", "Sales hit 40,000 units."])
+    assert _say("hedge_drop", 1, "The robot sold about 40,000 units.", facts, spans) is None
+
+
+def test_hedge_drop_leaves_capacities_dates_and_quotes_alone():
+    for text in ("The Mac Studio supports up to 512GB of memory.",
+                 "The rules apply up to 2028.",
+                 "Tests used FP16 weights and up to 256 output tokens.",
+                 '"Sales were about 40,000 units," she said.'):
+        facts, spans = _src([text])
+        assert _say("hedge_drop", 1, text, facts, spans) is None, text
+
+
+def test_hedge_drop_aligns_the_hedge_on_the_same_word():
+    m = crun("hedge_drop", 2, "Jane Porter said demand appeared to have peaked.")
+    assert m is not None and m.mutated.text == "Jane Porter said demand peaked."
+    facts, spans = _src(["The tool seemingly encouraged users to make fakes."])
+    m = _say("hedge_drop", 1, "The tool seemingly encouraged users to make fakes.", facts, spans)
+    assert m is not None and m.mutated.text == "The tool encouraged users to make fakes."
+    # The source hedges a different verb: nothing to drop.
+    facts, spans = _src(["The tool seemingly worked, and it encouraged users to make fakes."])
+    assert _say("hedge_drop", 1, "The tool reportedly encouraged users to make fakes.",
+                facts, spans) is None
+
+
+def test_hedge_drop_keeps_the_grammar_of_what_it_drops():
+    cases = {
+        "The ruling appeared to give Newsom a setback.": "The ruling gave Newsom a setback.",
+        "The ruling appears to give Newsom a setback.": "The ruling gives Newsom a setback.",
+        "The checkpoints match Q5 quality within evaluation variance at higher speed.":
+            "The checkpoints match Q5 quality at higher speed.",
+        "Analysts said it could take years.": "Analysts said it takes years.",
+        "The tool, called Kromix, reportedly encouraged fakes.": "The tool, called Kromix, encouraged fakes.",
+    }
+    for text, want in cases.items():
+        facts, spans = _src([text])
+        m = _say("hedge_drop", 1, text, facts, spans)
+        assert m is not None and m.mutated.text == want, (text, m and m.mutated.text)
+    # A filler is not the verb a modal governs, a relative's number is
+    # unknown, and "could possibly" without "possibly" is still hedged.
+    for text in ("A plan that could eventually enable a landing was approved.",
+                 "Cuts are planned that could affect ten million people.",
+                 "Data could possibly be used to identify them."):
+        facts, spans = _src([text])
+        m = _say("hedge_drop", 1, text, facts, spans)
+        assert m is None, (text, m and m.mutated.text)
+
+
+def test_hedge_drop_keeps_an_evidential_that_a_speech_frame_still_carries():
+    text = "Prosecutors said the nine allegedly forged documents."
+    facts, spans = _src([text])
+    assert _say("hedge_drop", 1, text, facts, spans) is None
+
+
+def test_sourcing_moved_appends_a_frame_the_article_uses_elsewhere():
+    m = crun("sourcing_moved", 5, "Okafor said the city will host a robotics fair in June.")
+    plausible(m)
+    assert m.mutated.text.startswith("Okafor said the city will host a robotics fair in June, ")
+    assert any(f in m.mutated.text for f in ("according to Bloomberg", "Bloomberg reported",
+                                             "according to people familiar with the matter"))
+    assert m.expected_catcher == "deterministic"
+
+
+def test_sourcing_moved_needs_a_named_speaker_saying_it_on_the_record():
+    # Credited, but "expects" is not first-hand speech: a report may source it.
+    lines = ["Meta expects to sell 30 million glasses.", "F1.", "F2.", "F3.", "F4.",
+             "Bloomberg reported that Meta is testing a prototype."]
+    facts, spans = _src(lines, {1: "Meta"})
+    assert _say("sourcing_moved", 1, "Meta expects to sell 30 million glasses.", facts, spans) is None
+    # Said on the record, but the sentence does not name who said it.
+    lines[0] = "Meta said it will sell 30 million glasses."
+    facts, spans = _src(lines, {1: "Meta"})
+    assert _say("sourcing_moved", 1, "Sales will reach 30 million glasses.", facts, spans) is None
+    assert _say("sourcing_moved", 1, "Meta said it will sell 30 million glasses.", facts, spans)
+
+
+def test_sourcing_moved_never_uses_a_frame_near_the_claim_or_a_story_an_outlet_broke():
+    lines = ["Meta said it will sell 30 million glasses.", "Bloomberg reported the figure."]
+    facts, spans = _src(lines, {1: "Meta"})
+    assert _say("sourcing_moved", 1, "Meta said it will sell 30 million glasses.", facts, spans) is None
+    lines = ["Meta said it will sell 30 million glasses.", "F1.", "F2.", "F3.", "F4.",
+             "Deadline was first with news of the plan, and Bloomberg reported it later."]
+    facts, spans = _src(lines, {1: "Meta"})
+    assert _say("sourcing_moved", 1, "Meta said it will sell 30 million glasses.", facts, spans) is None
+
+
+def test_sourcing_moved_keeps_the_article_on_a_singular_anonymous_source():
+    lines = ["The AFA argued the laws do not cover workers.", "F1.", "F2.", "F3.", "F4.",
+             "The buyer paid $10 million, a source close to the sale said."]
+    facts, spans = _src(lines, {1: "AFA"})
+    m = _say("sourcing_moved", 1, "The AFA argued the laws do not cover workers.", facts, spans)
+    assert m is not None
+    assert m.mutated.text == "The AFA argued the laws do not cover workers, according to a source close to the sale."
+
+
+def test_new_classes_never_change_what_the_old_classes_plant():
+    old = [c for c in MUTATORS if c not in ("credit_swap", "hedge_drop", "sourcing_moved")]
+    a = mutate_all(_variant(), FACTS, SPANS, None, OTHER, classes=old)
+    b = [m for m in mutate_all(_variant(), FACTS, SPANS, None, OTHER) if m.cls in old]
+    assert [(m.cls, m.mutated.text) for m in a] == [(m.cls, m.mutated.text) for m in b]
+
+
+def test_a_rare_class_has_its_own_floor():
+    counts = {c: 10 for c in MUTATORS} | {"sourcing_moved": 3}
+    assert M.silent_classes(counts, 50) == []                  # 6% clears its 5% floor
+    assert M.silent_classes(counts | {"sourcing_moved": 2}, 50) == ["sourcing_moved"]
+    assert M.silent_classes(counts | {"hedge_drop": 3}, 50) == ["hedge_drop"]
+    assert M.silent_classes(counts, 50, floor=0.10) == ["sourcing_moved"]
