@@ -974,3 +974,66 @@ def test_a_later_reference_to_the_speaker_is_no_swap(later, credit):
     got = {(d.check, d.blocking) for d in check_sentence(
         s("Sam Altman said GPT-6 will be free for students through June.", ["f1"]), facts, spans)}
     assert ("speaker_swap", True) not in got, got
+# ----------------------------- a hyphen compound inside a name (baseline 5)
+
+_TAGLINE = ("The ads were exclusively targeted to male users with the tagline "
+            "'Unleash Next-gen AI Magic', according to Meta's ad library.")
+
+
+def test_a_word_dropped_from_a_tagline_is_a_near_miss_name():
+    """Baseline 5 missed this in all three samples: the run split at
+    "Next-gen", and "Unleash" and "Magic" were each found in the source."""
+    d = _one(_TAGLINE, "The ads targeted male users with the tagline Unleash Next-gen Magic.")
+    assert ("near_miss_name", True) in d, d
+    assert not _name_blocks(_one(
+        _TAGLINE, "The ads targeted male users with the tagline Unleash Next-gen AI Magic."))
+
+
+@pytest.mark.parametrize("cited, claim", [
+    # Review of the fix: a hyphenated title joined into the run would make one
+    # name the source never writes, and delete a true sentence.
+    ("Jane Doe, a vice president at Google, said the rollout was paused.",
+     "Google Vice-president Jane Doe said the rollout was paused."),
+    ("Anna Wintour, the editor in chief of Vogue, said the issue sold out.",
+     "Vogue Editor-in-chief Anna Wintour said the issue sold out."),
+    ("Antonio Guterres, the UN secretary general, said the talks had stalled.",
+     "UN Secretary-general Antonio Guterres said the talks had stalled."),
+    ("Antonio Guterres, the UN secretary general, said the talks had stalled.",
+     "UN Secretary-General Antonio Guterres said the talks had stalled."),
+    ("Meta's next-gen AI chips ship next year, the company said.",
+     "Meta's next-gen AI chips ship next year."),
+])
+def test_a_hyphenated_title_does_not_join_two_names(cited, claim):
+    d = _one(cited, claim)
+    assert not _name_blocks(d), d
+
+
+@pytest.mark.parametrize("cited, claim", [
+    # Review of the fix: a lowercase compound joined into a name the source
+    # writes with a possessive must still be found.
+    ("The EU's Anti-Money Laundering Authority opened in Frankfurt in July.",
+     "The EU Anti-money Laundering Authority opened in Frankfurt in July."),
+    ("Doug Field, who led Apple's self-driving project and also worked on "
+     "Apple Vision Pro, left.",
+     "Doug Field, who led the Apple Self-driving Project, left."),
+])
+def test_a_joined_compound_name_written_with_a_possessive_is_found(cited, claim):
+    d = _one(cited, claim)
+    assert not _name_blocks(d), d
+
+
+@pytest.mark.parametrize("cited, claim, check", [
+    # Review of the fix: a capitalised compound ending in a title word is a
+    # product, and splitting it as a title lost these catches.
+    ("Moonshot AI said Kimi K2 scored 26.9% on Humanity's Last Exam.",
+     "Moonshot AI said Kimi-Researcher scored 26.9% on Humanity's Last Exam.",
+     "near_miss_name"),
+    ("Google said its AI Co-Scientist proposed new drug targets.",
+     "Google said its AI Co-Researcher proposed new drug targets.",
+     "near_miss_name"),
+    ("Moonshot AI said Kimi-Researcher scored 26.9% on Humanity's Last Exam.",
+     "Moonshot AI said Gemini-Researcher scored 26.9% on Humanity's Last Exam.",
+     "name_unsourced"),
+])
+def test_a_product_ending_in_a_title_word_is_still_a_name(cited, claim, check):
+    assert (check, True) in _one(cited, claim)
