@@ -95,9 +95,11 @@ asks for it, and a deletion here can take it away (the fix7/frame trial's
 ProPublica story lost the senator's denial for an "in an email" the source
 never says).
 
-A hole where a name was (name_dropped: "at a facility in.") blocks, and a
-repair that leaves one is a failed repair of that line: the line before the
-repair comes back and is re-checked, so it is deleted if it still fails.
+A hole where a name was (name_dropped: "at a facility in.") asks for the
+repair and bars a Granite rescue of a line FactCG failed. It deletes nothing
+itself: a line that passes ships with the advisory recorded. A repair that
+makes a hole is a failed repair of that line: the line before the repair
+comes back and is re-checked, so it is deleted if it still fails.
 
 The headline. The repair schema sets no length limit: a schema maxLength
 makes the model stop AT the limit, mid-word (baseline 6 shipped "...on $500
@@ -145,6 +147,9 @@ from collections.abc import Sequence
 from typing import Any, Callable
 
 from hyperfeed import config
+from hyperfeed.checks.spoken import OPENERS as _OPENERS
+from hyperfeed.checks.spoken import PRONOUNS as _PRONOUNS
+from hyperfeed.checks.spoken import has_pronoun_subject
 from hyperfeed.providers import gateway, verifiers
 from hyperfeed.records import (BYLINE_SPAN_ID, SENTENCE_TYPES, Fact, Sentence, Span, Variant,
                                fact_voice)
@@ -165,19 +170,12 @@ PASS, FAIL = "pass", "fail"
 SUPPORTED, UNSUPPORTED = "supported", "unsupported"
 CLAIM, JUDGMENT = "claim", "judgment"
 
-# Discourse openers skipped before looking for the subject.
-_OPENERS = r"(?:(?:but|and|so|yet|still|now|then|also|however|meanwhile|instead|even so|for now)\s*,?\s+)*"
-_PRONOUNS = (r"(?:it|it's|its|this|that|that's|these|those|they|they're|their|"
-             r"he|he's|his|she|she's|her|them|such|the latter|the former|both|neither)")
-# An optional fronted phrase ending in a comma ("In March, it ships."): the
-# subject comes after it.
-_FRONTED = r"(?:[^,;:.!?]{1,80},\s*)?"
-_PRONOUN_SUBJECT_RE = re.compile(rf"^\W*{_FRONTED}{_OPENERS}{_PRONOUNS}\b", re.IGNORECASE)
-# The same with a fronted phrase that READS as one ("In March, it ships."):
-# it opens on a preposition, a time word or a subordinator. The broad form
-# above also takes "Harvey introduced Harvey Tenet," as fronted and "its" as
-# the subject, which is harmless where it only routes a sentence to the
-# model, and deleted three true opening sentences where it decided alone.
+# checks.spoken.has_pronoun_subject with a fronted phrase that READS as one
+# ("In March, it ships."): it opens on a preposition, a time word or a
+# subordinator. The broad form also takes "Harvey introduced Harvey Tenet,"
+# as fronted and "its" as the subject, which is harmless where it only
+# routes a sentence to the model, and deleted three true opening sentences
+# where it decided alone.
 _FRONTED_STRICT = (r"(?:(?:in|on|at|after|before|during|since|until|by|for|with|without|"
                    r"despite|according to|earlier|later|last|this|next|when|while|"
                    r"although|though|because|as|if|once|unlike|under|over|following|"
@@ -212,14 +210,6 @@ def opening_pronoun_alone(text: str) -> bool:
         before[i].lower().endswith("ed") and before[i - 1][:1].isupper()
         for i in range(1, len(before)))
     return not clause
-
-
-def has_pronoun_subject(text: str) -> bool:
-    """Does the sentence's subject (after a discourse marker or a fronted
-    phrase) open on a pronoun or demonstrative? Deliberately broad: a false
-    positive costs one rewrite in a batched call, a false negative lets an
-    unresolved claim through."""
-    return bool(_PRONOUN_SUBJECT_RE.match(text.replace("’", "'")))
 
 
 # Words the decontext rewrite may drop or add without changing the claim.
@@ -572,10 +562,10 @@ def _credit_defects(sentence: Sentence, facts: dict[str, Fact], spans: dict[int,
 def _spoken_defects(sentence: Sentence, facts: dict[str, Fact], *,
                     headline: bool = False) -> list:
     """fix7/frame. On a fact sentence or bullet, against its cited facts:
-    name_dropped (BLOCKING: checks.spoken.dropped_name, a gap where the fact
-    has a name; zero of the stored kept lines it fires on are whole) and
-    allegation_uncredited (advisory, and no Granite rescue: every cited fact
-    is an allegation and the line says it as fact). A headline's citation is
+    name_dropped (checks.spoken.dropped_name, a gap where the fact has a
+    name: asks for the repair) and allegation_uncredited (every cited fact is
+    an allegation and the line says it as fact). Both advisory, and neither
+    lets Granite overrule a FactCG fail. A headline's citation is
     an estimate, so a hole in it is read against every fact, and it is not
     asked whose allegation it states."""
     if sentence.type != "fact":
@@ -586,7 +576,7 @@ def _spoken_defects(sentence: Sentence, facts: dict[str, Fact], *,
     out = []
     hole = spoken.name_hole_problem(sentence.text, list(facts.values()) if headline else cited)
     if hole:
-        out.append(Defect("name_dropped", True, hole))
+        out.append(Defect("name_dropped", False, hole))
     whose = None if headline else spoken.allegation_uncredited(sentence.text, cited)
     if whose:
         out.append(Defect("allegation_uncredited", False,
@@ -601,7 +591,10 @@ def _spoken_defects(sentence: Sentence, facts: dict[str, Fact], *,
 # supported.
 # allegation_uncredited: a charge someone makes, spoken as fact. FactCG
 # scored the two the review built 0.07 and 0.17, and Granite rescued both.
-_NO_RESCUE_CHECKS = ("attribution_unbound", "allegation_uncredited")
+# name_dropped: a gap in the sentence, which Granite reads over.
+_NO_RESCUE_CHECKS = ("attribution_unbound", "allegation_uncredited", "name_dropped")
+# Advisory defects that ask for the repair all the same.
+_REPAIR_CHECKS = ("name_dropped",)
 
 
 def _anchor_span_ids(claims, fact_ids, facts: dict[str, Fact], spans: dict[int, Span],
@@ -787,12 +780,14 @@ _ORPHAN_RE = re.compile(
 # "The project management company Asana ...": the determiner phrase ends on
 # an organisation's head noun and the name follows it. fix7/frame's trial
 # deleted that true opening as opening_lost; over every stored line this
-# shape occurs 3 times, each naming its subject.
+# shape occurs 3 times, each naming its subject. Capitals alone ("The company
+# CEO", "The company IPO") or a weekday are no name.
 _NAMED_APPOSITIVE_RE = re.compile(
     r"^\W*[Tt]he\s+(?:[a-z][\w'\u2019-]*\s+){0,3}?(?:company|firm|startup|maker|group|team"
     r"|lab|developer|platform|giant|provider|chipmaker|bank|carrier|airline|retailer|agency"
     r"|club|league|union|university|museum|council|nonprofit|insurer|publisher|network|app"
-    r"|service|tool|model|chip|project|programme|program|studio|band|show|series)\s+[A-Z]")
+    r"|service|tool|model|chip|project|programme|program|studio|band|show|series)\s+"
+    r"(?!(?:[A-Z]{2,}s?|(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day)(?![\w-]))[A-Z]")
 
 
 def orphan_opening(text: str) -> bool:
@@ -1830,7 +1825,9 @@ def _draft_json(variant: Variant) -> dict:
 
 def _problems(units: list[_Unit], story_level: list[dict]) -> list[dict]:
     out = [{"where": u.label, "check": d["check"], "detail": d["detail"]}
-           for u in units for d in u.defects]
+           for u in units for d in u.defects + [
+               x for x in u.sentence.verdicts.get("deterministic") or []
+               if x["check"] in _REPAIR_CHECKS]]
     out += [{"where": "story", "check": d["check"], "detail": d["detail"]} for d in story_level]
     return out
 
@@ -1920,7 +1917,8 @@ def _undo_holes(before: Variant, after: Variant) -> list[dict]:
     (checks.spoken.dropped_name), such a line is a failed repair: the draft's
     line comes back whole, with its citations, for the next round to check
     and delete if it still fails; when the reply already carries that line
-    too, the broken copy just goes. Changes `after`; returns what it undid."""
+    too, the broken copy just goes. A hole the draft had already is not the
+    repair's doing, and its line stays. Changes `after`; returns what it undid."""
     from hyperfeed.checks import spoken
     out: list[dict] = []
     got = spoken.dropped_name(after.headline, [before.headline]) \
@@ -1931,9 +1929,10 @@ def _undo_holes(before: Variant, after: Variant) -> list[dict]:
     for part in ("bullets", "sentences"):
         old, new = getattr(before, part), getattr(after, part)
         texts, kept = [s.text for s in old], []
+        had = {h[0] for t in texts for h in [spoken.dropped_name(t, texts)] if h}
         for s in new:
             got = spoken.dropped_name(s.text, texts) if s.repaired else None
-            if got is not None:
+            if got is not None and got[0] not in had:
                 was = old[got[1]]
                 out.append({"where": f"{part[:-1]} {s.idx}", "text": s.text, "missing": got[0]})
                 if any(x is not s and x.text == was.text for x in new):

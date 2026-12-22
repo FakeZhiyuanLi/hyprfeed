@@ -707,9 +707,12 @@ def _repair_credits(reply: dict, offered: list[Fact], title: str, kind: str,
     lists, and the response a story airing an allegation leaves out
     (checks.spoken.missing_response). Nothing else changes. A rewrite is
     kept only when it lowers that sentence's problems and adds none
-    elsewhere; an added sentence only when it cites a missing response.
-    Returns the reply, the line problems left and the responses still
-    missing."""
+    elsewhere; an added sentence only when it cites a missing response, and
+    never in front of a line whose subject is a pronoun, which would then
+    read as the responder ("He said he spent $40,000" after "Schatz
+    denied"): it goes in after such lines, unless it opens on a pronoun of
+    its own, which holds only where the model put it. Returns the reply, the
+    line problems left and the responses still missing."""
     facts = {f.id: f for f in offered}
     speakers = _speakers(source)
     sentences = [dict(x) for x in reply["sentences"]]
@@ -746,32 +749,17 @@ def _repair_credits(reply: dict, offered: list[Fact], title: str, kind: str,
         if not ids or _shape_problem({"sentences": [{"text": text}]}) \
                 or spoken.name_hole_problem(text, [facts[x] for x in ids]):
             continue
-        at = min(max(int(item["after"]), -1), len(sentences) - 1) + 1
+        at = asked = min(max(int(item["after"]), -1), len(sentences) - 1) + 1
+        while at < len(sentences) and spoken.has_pronoun_subject(sentences[at]["text"]):
+            at += 1
+        if at != asked and spoken.has_pronoun_subject(text):
+            continue
         sentences = sentences[:at] + [{"text": text, "type": "fact", "fact_ids": ids}] \
             + sentences[at:]
         missing = []
         problems = line_problems(sentences, facts, party, speakers)
         reply = dict(reply, _added=f"added the response ({', '.join(ids)}) as sentence {at}")
     return dict(reply, sentences=sentences), problems, missing
-
-
-def _drop_frame_sentences(reply: dict, who: str) -> tuple[dict, list[str]]:
-    """A story with a frame does not also say whose account follows in a
-    sentence of its own. fix7/frame's first trial wrote "This is an account
-    from OpenAI ... and it says the following." as a context line; the
-    verifier deleted it as an uncited claim, and the deletion cost the true
-    opening after it. A context or transition sentence that cites nothing
-    and names whoever the frame names (`who`; such sentences may name no one
-    anyway) is dropped: the frame says it. Never the last sentence."""
-    keep, dropped = [], []
-    for x in reply["sentences"]:
-        if x["type"] != "fact" and not x["fact_ids"] and spoken._party_named(x["text"], who):
-            dropped.append(x["text"])
-        else:
-            keep.append(x)
-    if not dropped or not keep:
-        return reply, []
-    return dict(reply, sentences=keep), dropped
 
 
 def write_variant(story_id: str, kind: str, facts: list[Fact], *, title: str,
@@ -817,19 +805,12 @@ def write_variant(story_id: str, kind: str, facts: list[Fact], *, title: str,
                 reply, lines, missing = _repair_credits(reply, offered, title, kind, recap, call,
                                                         source, party)
                 problems += [why for i in sorted(lines) for why in lines[i]]
-                notes = []
                 if missing:
                     problems.append(f"the story airs an allegation and gives no response "
                                     f"({', '.join(missing)})")
                 problems += [reply.pop(k) for k in ("_page_fault", "_credit_fault")
                              if k in reply]
-                if "_added" in reply:
-                    notes.append(reply.pop("_added"))
-                if frame:
-                    reply, dropped = _drop_frame_sentences(reply, party or source.outlet)
-                    if dropped:
-                        notes.append("dropped a sentence that only introduced the source: "
-                                     + " | ".join(dropped))
+                notes = [reply.pop("_added")] if "_added" in reply else []
                 v = to_variant(story_id, kind, ids, reply)
                 v.frame, v.frame_party = frame, party
                 if problems or notes:

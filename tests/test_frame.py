@@ -80,6 +80,58 @@ def test_only_a_line_that_is_the_notice_makes_a_release(line, issuer):
     assert frame == (f"This is from a press release issued by {issuer}." if issuer else "")
 
 
+# Issuers in ScienceDaily's style. Main read 60 of them, and a pattern of
+# what a name looks like lost 13 of those.
+ISSUERS = [
+    "Field Museum", "University of California - San Diego", "University of California - Berkeley",
+    "Massachusetts Institute of Technology", "eLife", "Ecole Polytechnique Fédérale de Lausanne",
+    "École polytechnique fédérale de Lausanne", "ETH Zurich", "Rice University",
+    "Texas A&M University", "St. Jude Children's Research Hospital",
+    "Washington University in St. Louis",
+    "University of Illinois at Urbana-Champaign, News Bureau", "University of Texas at Austin",
+    "Cell Press", "PLOS", "American Chemical Society", "Max-Planck-Gesellschaft",
+    "Helmholtz-Zentrum Dresden-Rossendorf", "DOE/Lawrence Berkeley National Laboratory",
+    "DOE/Los Alamos National Laboratory", "NASA/Goddard Space Flight Center",
+    "NASA/Jet Propulsion Laboratory", "University of Colorado at Boulder",
+    "Université de Montréal", "University of Göttingen", "Karolinska Institutet",
+    "The Mount Sinai Hospital / Mount Sinai School of Medicine", "University of Eastern Finland",
+    "Penn State", "University of Tokyo", "Brigham and Women's Hospital",
+    "H. Lee Moffitt Cancer Center & Research Institute",
+    "University of Maryland, Baltimore County", "de Duve Institute", "King's College London",
+    "Estonian Research Council", "Society for Neuroscience", "Ohio State University",
+    "North Carolina State University", "Johns Hopkins Medicine", "Virginia Tech",
+    "Science China Press", "University of Barcelona", "Universität Bonn",
+    "Okinawa Institute of Science and Technology (OIST) Graduate University",
+    "Institute of Science and Technology Austria", "Academia Sinica", "Northwestern University",
+    "University of Hawaii at Manoa", "AIP - American Institute of Physics",
+    "Ludwig-Maximilians-Universität München", "University of Alabama at Birmingham",
+    "Friedrich-Alexander-Universität Erlangen-Nürnberg", "Vrije Universiteit Brussel",
+    "Trinity College Dublin", "Universidad Politécnica de Madrid", "Universidade de São Paulo",
+    "Technical University of Munich (TUM)", "European Molecular Biology Laboratory",
+    "University of Wisconsin-Madison", "Wiley", "Weizmann Institute of Science",
+    "Centro Nacional de Investigaciones Cardiovasculares Carlos III (F.S.P.)",
+]
+
+
+@pytest.mark.parametrize("issuer", ISSUERS + ["\u6771\u4eac\u5927\u5b66", "\u041c\u0413\u0423"])
+def test_an_issuer_is_any_text_that_starts_with_a_letter(issuer):
+    for line in (f"Materials provided by {issuer}.", f"Story Source: Materials provided by {issuer}"):
+        src, frame, party = described("https://www.sciencedaily.com/releases/2026/12/x.htm",
+                                      "ScienceDaily", "Old tools found", BATTERY + [line])
+        assert (src.genre, src.origin, party) == ("press_release", issuer, issuer)
+        assert frame == f"This is from a press release issued by {issuer}."
+
+
+@pytest.mark.parametrize("line", [
+    "Materials provided by Contoso. The plant opened in June.",
+    "Materials provided by the school. It closed.", "Materials provided by 40 suppliers.",
+    "Materials provided by (see below).", "Materials provided by the lab have aged badly.",
+])
+def test_a_notice_with_a_sentence_end_or_a_verb_in_it_names_no_issuer(line):
+    src, *got = described("https://www.reuters.com/business/x", "Reuters", "t", BATTERY + [line])
+    assert src.genre == "news" and tuple(got) == NOTHING
+
+
 def test_a_release_whose_page_carries_no_notice_takes_no_frame():
     """"Issued by PR Newswire" is false: the site is not the issuer."""
     for url, outlet, news in (("https://www.prnewswire.com/news-releases/acme.html", "PR Newswire", True),
@@ -110,17 +162,15 @@ def column(section, lines):
     COLUMN + ["The ruling is rare, said Jane Smith.", BIO],
 ])
 def test_a_labelled_column_is_announced_and_its_author_never_is(lines):
-    for section in ("opinion", "opinions", "commentisfree"):
+    for section in ("opinion", "opinions", "commentisfree", "commentary"):
         src, frame, party = column(section, lines)
         assert (src.genre, src.column, frame) == ("opinion", "labelled", GUARDIAN)
         # An author the page names is whoever the lines credit, as before.
         assert party == ("" if src.author else "the Guardian opinion column")
-    src, frame, _ = column("us-news", ["Opinion"] + lines)
-    assert (src.genre, frame) == ("opinion", GUARDIAN)
 
 
-@pytest.mark.parametrize("section", ["voices", "perspectives", "editorial", "commentary",
-                                     "columnists", "letters", "opinion/letters", "football"])
+@pytest.mark.parametrize("section", ["voices", "perspectives", "editorial", "columnists",
+                                     "letters", "opinion/letters", "football"])
 def test_a_section_that_is_not_clearly_opinion_takes_no_frame(section):
     prose = ["I have never believed in private wards.", "I was born in this one, and I miss it.",
              "I would keep it open, and so should you."] + COLUMN
@@ -128,10 +178,33 @@ def test_a_section_that_is_not_clearly_opinion_takes_no_frame(section):
         assert tuple(column(section, lines)[1:]) == NOTHING
 
 
-def test_a_menu_or_a_later_line_is_no_page_label():
-    for lines in (["Opinion", "Sport", "Culture"] + COLUMN, ["News", "Opinion"] + COLUMN,
-                  COLUMN + ["Opinion", "Why the ward should stay open for good"], ["Opinion"]):
-        assert tuple(column("us-news", lines)[1:]) == NOTHING
+def test_a_page_label_announces_nothing():
+    """"Commentary" heads a live match feed, "Opinion" a news page's menu."""
+    for label in ("Opinion", "Commentary"):
+        src, *got = column("us-news", [label] + COLUMN)
+        assert (src.genre, src.column, *got) == ("news", "", *NOTHING)
+
+
+QA = ["Q: Why does the sale matter?", "A: It would leave 40,000 people without care."]
+
+
+@pytest.mark.parametrize("url,lines", [
+    ("https://www.latimes.com/opinion/letters-to-the-editor/story/2026-12-16/hospital", COLUMN),
+    ("https://www.sfchronicle.com/opinion/letterstotheeditor/article/hospital-1.php", COLUMN),
+    ("https://www.nytimes.com/2026/12/16/opinion/hospital-letters.html", COLUMN),
+    ("https://www.cnn.com/2026/12/16/opinions/ruiz-interview/index.html", COLUMN),
+    ("https://www.nytimes.com/2026/12/16/opinion/ruiz-Transcript.html", COLUMN),
+    ("https://www.nytimes.com/2026/12/16/opinion/klein-podcast-ruiz.html", COLUMN),
+    ("https://yougov.co.uk/opinion/articles/123-hospital-poll", COLUMN),
+    ("https://www.nytimes.com/2026/12/16/opinion/hospital.html", COLUMN + QA),
+    ("https://www.supremecourt.gov/opinions/26pdf/26-101_abc.pdf", COLUMN),
+    ("https://supremecourt.uk/opinions/2026/hospital", COLUMN),
+    ("https://www.ca9.uscourts.gov/opinions/2026/hospital", COLUMN),
+    ("https://www.health.gov.uk/commentary/2026/hospital", COLUMN),
+])
+def test_what_an_opinion_section_holds_beside_columns_takes_no_frame(url, lines):
+    src, *got = described(url, "The Ledger", "Keep the hospital", lines)
+    assert src.genre == "opinion" and tuple(got) == NOTHING
 
 
 def test_what_takes_no_frame():
@@ -167,6 +240,32 @@ def test_an_allegation_needs_its_own_credit():
     # The writer is told so: the fact is tagged as credited, not as framed.
     tags = wr.fact_lines([VENDOR["f4"], VENDOR["f3"]], set(), "Northwind Cloud").splitlines()
     assert "credited to Northwind Cloud" in tags[0] and "source sentence credits" in tags[1]
+
+
+KAO_SAID = Fact("f1", "Martin Kao, then-CEO of the Hawaiian defense contractor Navatek, told FBI "
+                "agents that he contributed thousands of dollars in unreported in-kind donations to "
+                "help Brian Schatz win a Senate seat in 2014.", "claim", [1], voice="speech",
+                attribution="Martin Kao", role="allegation")
+CHARGED = Fact("f1", "Prosecutors charged Martin Kao with bank fraud in 2020.", "claim", [1],
+               voice="speech", attribution="prosecutors", role="allegation")
+
+
+@pytest.mark.parametrize("fact,line,flagged", [
+    (CHARGED, "Kao was charged with bank fraud in 2020.", False),
+    (CHARGED, "Kao was indicted for bank fraud.", False),
+    (CHARGED, "Kao was sued over bank fraud.", False),
+    (CHARGED, "Kao pleaded guilty to bank fraud.", False),
+    (CHARGED, "Kao was convicted of bank fraud.", False),
+    (CHARGED, "Kao stands accused of bank fraud.", False),
+    (CHARGED, "Kao committed bank fraud in 2020.", True),
+    (CHARGED, "Kao is guilty of bank fraud.", True),
+    (CHARGED, "Kao was in charge of a bank fraud.", True),
+    (KAO_SAID, "Schatz is now a Hawaii senator.", False),
+    (KAO_SAID, "Schatz took unreported donations.", True),
+    (KAO_SAID, "Schatz owed his win to thousands of hidden dollars.", True),
+])
+def test_only_a_charge_said_as_fact_is_an_uncredited_allegation(fact, line, flagged):
+    assert (spoken.allegation_uncredited(line, [fact]) is not None) is flagged
 
 
 def test_the_party_is_named_again_after_someone_else_speaks():
@@ -376,12 +475,28 @@ SERVERS = "Investigators found the servers were installed at a facility in Taiwa
     ("It is the plant the servers were seized in.", "The servers were seized in Taiwan.", False),
     ("In May, prices fell sharply.", "In May, Contoso prices fell sharply.", False),
     ("Servers were seized at the port.", "Servers bound for China were seized at the port.", False),
+    # A day, a month or a holiday left out leaves a whole sentence, in every shape.
+    ("The deal the two sides agreed to would raise pay by 10%.",
+     "The deal the two sides agreed to Monday would raise pay by 10%.", False),
+    ("The vote the party pushed for will go ahead.",
+     "The vote the party pushed for Christmas Day will go ahead.", False),
+    ("Donations poured in.", "Donations poured in Monday after the fire.", False),
+    ("Tributes flooded in.", "The group said tributes flooded in December.", False),
+    ("The town set the money aside for a parade in.",
+     "The town set the money aside for a parade in Sept. 2027.", False),
+    ("The town set the money aside for a parade in.",
+     "The town set the money aside for a parade in the New Year.", False),
+    ("After the vote, launched a separate probe.",
+     "After the vote, Tuesday launched a separate probe.", False),
+    ("The bridge was closed to.", "The bridge was closed to Kent.", True),
+    ("The town set the money aside for a parade in.",
+     "The town set the money aside for a parade in Marchwood.", True),
 ])
 def test_a_hole_where_a_name_was(line, ref, hole):
     assert (spoken.dropped_name(line, [ref]) is not None) is hole
 
 
-def test_a_line_with_a_hole_is_repaired_by_the_writer_and_blocks_in_verify():
+def test_a_line_with_a_hole_is_repaired_by_the_writer_and_noted_in_verify():
     f = Fact("f1", SERVERS, "event", [1], names=["Taiwan"])
     bad = "Investigators found the servers were installed at a facility in."
     fixed = {"sentences": [{"index": 0, "text": SERVERS}]}
@@ -389,7 +504,7 @@ def test_a_line_with_a_hole_is_repaired_by_the_writer_and_blocks_in_verify():
     v = wr.write_variant("s1", "full", [f], title="t", call=stub, source=NEWS)
     assert v.sentences[0].text == SERVERS and not v.detail
     got = vf._spoken_defects(Sentence(0, bad, "fact", ["f1"]), {"f1": f})
-    assert [(d.check, d.blocking) for d in got] == [("name_dropped", True)]
+    assert [(d.check, d.blocking) for d in got] == [("name_dropped", False)]
 
 
 def test_a_repair_that_leaves_a_hole_is_a_failed_repair():
@@ -416,6 +531,24 @@ def test_a_repair_that_leaves_a_hole_is_a_failed_repair():
                     [Sentence(0, "The servers were installed at a facility.", "fact", ["f1"],
                               repaired=True)])
     assert vf._undo_holes(before, whole) == [] and whole.sentences[0].repaired
+
+
+def test_a_repair_is_undone_only_for_a_hole_it_made():
+    def story(*texts):
+        return Variant("s1", "full", ["f1"], "h", [],
+                       [Sentence(i, x, "fact", ["f1"], repaired=i == 0) for i, x in enumerate(texts)])
+    plant = "The plant is at a facility in Taiwan."
+    # The draft had the hole already: the repair changed other words.
+    before = story("The servers were installed at a facility in.", plant)
+    after = story("Investigators found the servers were installed at a facility in.", plant)
+    assert vf._undo_holes(before, after) == [] and len(after.sentences) == 2
+    # The same rewrite of a whole line made the hole.
+    before = story("The servers were installed at a facility there.", plant)
+    assert vf._undo_holes(before, after) and [s.text for s in after.sentences] == [plant]
+    # A weekday left out is no hole.
+    before = story("The deal the two sides agreed to Monday would raise pay.")
+    after = story("The deal the two sides agreed to would raise pay.")
+    assert vf._undo_holes(before, after) == []
 
 
 def test_missing_response():
@@ -478,27 +611,15 @@ def test_a_framed_story_needs_no_credit_per_line_and_keeps_the_ones_it_has():
     assert "credited to OpenAI" not in prompt
 
 
-def test_what_the_writer_did_is_recorded_beside_what_is_left_wrong():
-    """`A if problems else [] + notes` dropped the notes of every story that
-    still had a problem."""
+def test_a_sentence_that_names_the_framed_party_is_left_to_the_verifier():
+    """Code once took these out as introductions of the source, a true line
+    about the party with them, and the next line's It changed its meaning."""
     r = draft([("Asana removed Enzyme in two weeks with Codex.", ["f1"]),
-               ("The work cost about $12,000.", ["f2"])], headline="Asana removed Enzyme in two weeks")
-    r["sentences"].insert(0, {"text": "This is an account from OpenAI about a customer.",
-                              "type": "context", "fact_ids": []})
-    v = wr.write_variant("s1", "full", OPENAI, title=ASANA.title, source=ASANA,
-                         call=Stub(r, gateway.BadJSON("x", "{")))
-    assert "page: " in v.detail and "only introduced the source" in v.detail
-
-
-def test_a_sentence_that_only_introduces_the_source_is_dropped():
-    lines = [("Asana removed Enzyme in two weeks with Codex.", ["f1"]),
-             ("The work cost about $12,000.", ["f2"])]
-    r = draft(lines)
-    r["sentences"].insert(0, {"text": "This is an account from OpenAI about a customer.",
+               ("It cost about $12,000.", ["f2"])])
+    r["sentences"].insert(1, {"text": "OpenAI built Codex to work through large code bases.",
                               "type": "context", "fact_ids": []})
     v = wr.write_variant("s1", "full", OPENAI, title=ASANA.title, call=Stub(r), source=ASANA)
-    assert [s.text for s in v.sentences] == [t for t, _ in lines]
-    assert "only introduced the source" in v.detail
+    assert [s.text for s in v.sentences] == [x["text"] for x in r["sentences"]] and not v.detail
 
 
 def test_the_same_story_without_a_frame_still_needs_its_credits():
@@ -580,10 +701,44 @@ def test_an_allegation_aired_without_its_response_gets_the_response_added():
         "items"]["enum"] == ["f2"]
     assert [s.fact_ids for s in v.sentences] == [["f1"], ["f2"], ["f3"]]
     assert "added the response (f2) as sentence 1" in v.detail
+    # What the writer did is recorded beside what is left wrong.
+    stub = Stub(draft(lines, headline="Kao alleges, Winer denies", bullets=[
+        {"text": "Schatz secured funding in exchange.", "fact_ids": ["f1"]}]),
+        gateway.BadJSON("x", "{"), added)
+    v = wr.write_variant("s1", "full", facts, title="t", call=stub, source=NEWS)
+    assert "page: " in v.detail and "added the response (f2)" in v.detail
     # An added line that cites no response is not used, and the gap is recorded.
     stub = Stub(draft(lines, headline="Navatek won $30 million in contracts"), {"added": []})
     v = wr.write_variant("s1", "full", facts, title="t", call=stub, source=NEWS)
     assert len(v.sentences) == 2 and "gives no response" in v.detail
+
+
+@pytest.mark.parametrize("rest,answer,at", [
+    # "He said he spent" after "Schatz denied" is heard as Schatz.
+    (["He said he spent $40,000 on ads."], "Schatz denied knowing of it.", 2),
+    (["He said he spent $40,000 on ads.", "In May, he quit.", "Navatek won $30 million."],
+     "Schatz denied knowing of it.", 3),
+    (["Navatek won $30 million.", "He quit in May."], "Schatz denied knowing of it.", 1),
+    # Moved, a response that opens on a pronoun would name the wrong person.
+    (["He said he spent $40,000 on ads."], "He denied knowing of it.", None),
+])
+def test_an_added_response_never_goes_before_a_pronoun(rest, answer, at):
+    facts = [Fact("f1", "Martin Kao told the FBI he paid Brian Schatz.", "claim", [1],
+                  voice="speech", attribution="Martin Kao", role="allegation"),
+             Fact("f2", "Brian Schatz denied knowing of it.", "claim", [2], voice="speech",
+                  attribution="Brian Schatz", role="response"),
+             Fact("f3", "Martin Kao spent $40,000 on ads.", "event", [3])]
+    lines = [("Martin Kao told the FBI he paid Brian Schatz.", ["f1"])] + [(x, ["f3"]) for x in rest]
+    stub = Stub(draft(lines, headline="Kao tells the FBI of payments"),
+                {"added": [{"after": 0, "text": answer, "fact_ids": ["f2"]}]})
+    v = wr.write_variant("s1", "full", facts, title="t", call=stub, source=NEWS)
+    said = [x for x, _ in lines]
+    if at is None:
+        assert "gives no response (f2)" in v.detail
+    else:
+        said.insert(at, answer)
+        assert f"added the response (f2) as sentence {at}" in v.detail
+    assert [s.text for s in v.sentences] == said
 
 
 def test_the_writer_prompts_state_the_principle_without_examples_or_targets():
@@ -741,6 +896,34 @@ def test_an_allegation_said_as_fact_is_not_rescued_by_granite(asana):
     for ok in ("OpenAI says Contoso copied the migration code.",
                "Contoso allegedly copied the migration code."):
         assert vf._spoken_defects(Sentence(0, ok, "fact", ["f5"]), facts) == []
+
+
+def test_a_hole_asks_for_a_repair_bars_a_rescue_and_deletes_nothing_itself(asana):
+    facts, spans = asana
+    hole = "Asana removed Enzyme in two weeks with."
+    v = framed([(hole, ["f1"]), ("Asana's migration cost about $12,000.", ["f2"])])
+    failed = [gateway.BadJSON("x", "{")]
+    out = verify(v, facts, spans, repair=failed)
+    asked = json.loads(out.detail)["repair"]["problems"]
+    assert [(p["where"], p["check"]) for p in asked] == [("sentence 0", "name_dropped")]
+    assert not out.sentences[0].deleted and out.sentences[0].verdicts["final"] == "pass"
+    assert any(d["check"] == "name_dropped" for d in out.sentences[0].verdicts["deterministic"])
+    # Granite supports it, and may not overrule FactCG here.
+    out = verify(v, facts, spans, scores={hole: 0.1}, repair=failed)
+    assert out.sentences[0].deleted and out.sentences[0].delete_reason == "entailment"
+
+
+@pytest.mark.parametrize("line,orphan", [
+    ("The project management company Asana cut its bill.", False),
+    ("The model GPT-5.6 costs less.", False),
+    ("The company CEO resigned in May.", True),
+    ("The company's CEO resigned in May.", True),
+    ("The company IPO is in May.", True),
+    ("The company APIs were down.", True),
+    ("The club Monday named a coach.", True),
+])
+def test_a_title_or_a_weekday_after_the_company_names_no_one(line, orphan):
+    assert vf.orphan_opening(line) is orphan
 
 
 def test_a_response_deleted_after_the_writer_gave_it_is_recorded(asana):

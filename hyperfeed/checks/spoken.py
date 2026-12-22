@@ -92,7 +92,7 @@ def story_frame(source: Source | None) -> tuple[str, str]:
       customer is read from a title and can be the vendor's own product;
     - a release gets one only when a line of the page is its notice
       (Source.origin, text.genre), never the site that carries it;
-    - a column gets one only when its URL or page labels it (Source.column),
+    - a column gets one only when its URL labels it (Source.column),
       and the sentence names the outlet and never an author. When the page
       names an author the claims are theirs, so the frame credits no one and
       the lines name them; otherwise they are the column's."""
@@ -195,6 +195,27 @@ _PAST_RE = re.compile(r"\b(?:[a-z]{2,}ed|ran|made|took|gave|got|built|found|grew
                       r"|left|met|paid|sent|spent|told|used|beat|broke|chose|drew|drove|showed"
                       r"|shrank|spoke|stood|thought|cut|cost|hit|put|set)\b")
 
+# ------------------------------------------------------- a pronoun subject
+
+# Discourse openers skipped before looking for the subject.
+OPENERS = r"(?:(?:but|and|so|yet|still|now|then|also|however|meanwhile|instead|even so|for now)\s*,?\s+)*"
+PRONOUNS = (r"(?:it|it's|its|this|that|that's|these|those|they|they're|their|"
+            r"he|he's|his|she|she's|her|them|such|the latter|the former|both|neither)")
+# An optional fronted phrase ending in a comma ("In March, it ships."): the
+# subject comes after it.
+_FRONTED = r"(?:[^,;:.!?]{1,80},\s*)?"
+_PRONOUN_SUBJECT_RE = re.compile(rf"^\W*{_FRONTED}{OPENERS}{PRONOUNS}\b", re.IGNORECASE)
+
+
+def has_pronoun_subject(text: str) -> bool:
+    """Does the sentence's subject (after a discourse marker or a fronted
+    phrase) open on a pronoun or demonstrative? Deliberately broad: a false
+    positive costs one rewrite in a batched call (stages.verify) or puts an
+    added response one line later (stages.write), a false negative lets an
+    unresolved claim through."""
+    return bool(_PRONOUN_SUBJECT_RE.match(text.replace("\u2019", "'")))
+
+
 # ------------------------------------------------------------ who is speaking
 
 # Verbs that put a claim in someone's mouth. Narrower than _CREDIT_VERBS:
@@ -296,14 +317,33 @@ def returns_to_party(sentences: Sequence[tuple[str, str, Sequence[str]]],
     return out
 
 
+# A line that says so reports the charge as a charge.
+_REPORTS_CHARGE_RE = re.compile(
+    r"\b(?:alleg|accus|purported|charge[sd]\b|indict|su(?:e|es|ed|ing)\b|lawsuit|plea\b|plead|pled\b"
+    r"|convict|arraign|prosecut|acquit|sentenced\b|arrest)", re.I)
+_COMMON_WORDS = frozenset("about after also been being could from have into more most only over said "
+                          "says some such than that their them then there they this told were what when "
+                          "where which while will with would".split())
+
+
+def _content_stems(text: str) -> set[str]:
+    """The first five letters of each lower-case word: what a text says,
+    beside whom it names."""
+    return {w[:5] for w in re.findall(r"(?<![\w-])[a-z]{4,}", text or "") if w not in _COMMON_WORDS}
+
+
 def allegation_uncredited(text: str, facts: Sequence[Fact]) -> str | None:
     """Whose allegation `text` states as fact: every cited fact is an
-    allegation someone makes, and the line names none of them, credits no
-    one and hedges nothing (alleged, accused). None otherwise."""
+    allegation someone makes, the line says some of it, and it names none of
+    them, credits no one and does not report it as a charge (alleged,
+    charged, sued). None otherwise. A line that shares no word with the
+    allegation beside its names ("Schatz is now a Hawaii senator.") makes no
+    charge."""
     if not facts or any(f.role != "allegation" or not credited_party(f) for f in facts):
         return None
-    if own_credit(text) or _voices(text) or re.search(r"\b(?:alleg|accus|purported)", text or "", re.I) \
-            or any(_party_named(text, credited_party(f)) for f in facts):
+    if own_credit(text) or _voices(text) or _REPORTS_CHARGE_RE.search(text or "") \
+            or any(_party_named(text, credited_party(f)) for f in facts) \
+            or not _content_stems(text) & _content_stems(" ".join(f.text for f in facts)):
         return None
     return credited_party(facts[0])
 
@@ -457,7 +497,16 @@ def missing_response(spoken_fact_ids: Sequence[Sequence[str]], facts: Sequence[F
 # ------------------------------------------------------------ a dropped name
 
 _STRANDED = r"(?:in|at|of|from|by|with|for|to|into|between|near|outside|across|inside)"
-_HOLE_NAME = r"(?:the\s+)?[A-Z][\w.&'-]*(?:\s+(?:of\s+|the\s+)?[A-Z][\w.&'-]*){0,4}"
+# A day, a month or a holiday is no name here: "agreed to Monday" without its
+# Monday is whole ("The deal the two sides agreed to would raise pay").
+_DATE_NAME = (rf"(?:(?:{_WEEKDAYS}|January|February|March|April|May|June|July|August|September"
+              r"|October|November|December|Christmas|Thanksgiving|Easter|Halloween|Hanukkah"
+              r"|Passover|Ramadan|Eid|Diwali|Juneteenth|Kwanzaa|Lent|New\s+Year|Yom\s+Kippur"
+              r"|Rosh\s+Hashanah|Fourth\s+of\s+July|(?:Good|Black)\s+Friday|Cyber\s+Monday"
+              r"|Ash\s+Wednesday|(?:[A-Z][\w.']*\s+){0,4}(?:Day|Eve))(?![\w-])"
+              r"|(?:Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept?|Oct|Nov|Dec)\.)")
+_HOLE_NAME = (rf"(?!(?:the\s+)?{_DATE_NAME})(?:the\s+)?[A-Z][\w.&'-]*"
+              r"(?:\s+(?:of\s+|the\s+)?[A-Z][\w.&'-]*){0,4}")
 _HOLE_END = r"\s*(?:[.,;:!?]|$)"
 # A noun phrase inside a prepositional phrase, then a preposition with nothing
 # after it ("at a facility in."). English strands a preposition after a verb or
@@ -515,6 +564,7 @@ def dropped_name(text: str, references: Sequence[str]) -> tuple[str, int] | None
       which goes on with a name ("The servers were later seized in." of
       "Investigators say the servers were later seized in Taiwan"), unless
       the verb may end on that word alone ("the club stepped in").
+    A day, a month or a holiday is never the missing name (_DATE_NAME).
     A preposition English may leave at the end ("the town she grew up in") and
     a line that is only odd match no reference, and are not holes."""
     t = names_mod.fold(text or "").strip()
@@ -538,8 +588,7 @@ def dropped_name(text: str, references: Sequence[str]) -> tuple[str, int] | None
                     return f"{got.group(1).rstrip('.')} after {m.group(0)!r}", k
             if len(head.split()) >= 4 and len(head) == len(t.rstrip(" .!?")) \
                     and not _PARTICLE_RE.search(head):
-                got = re.search(rf"(?<![\w-])(?i:{_spaced(head)})\s+(?!(?:{_WEEKDAYS})\b)"
-                                rf"({_HOLE_NAME})", r)
+                got = re.search(rf"(?<![\w-])(?i:{_spaced(head)})\s+({_HOLE_NAME})", r)
                 if got:
                     return f"{got.group(1).rstrip('.')} after {m.group(0)!r}", k
     for m in _GAP_RE.finditer(t):
@@ -614,6 +663,7 @@ if __name__ == "__main__":
     assert deictic_times("The club folded the week before last.") == ["the week before last"]
     assert dropped_name("It was installed at a facility in.", ["It was in use at a facility in Taiwan."])
     assert dropped_name("This is the town she grew up in.", ["She grew up in Ohio."]) is None
+    assert dropped_name("Donations poured in.", ["Donations poured in Monday."]) is None
     f = Fact("f1", "Robert Hart thinks the paperwork runs to pages.", "claim", [1],
              voice="speech", attribution="Robert Hart")
     assert list(unintroduced_surnames(["Hart thinks the paperwork runs to pages."], [f])) == [0]

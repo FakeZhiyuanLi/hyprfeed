@@ -24,11 +24,10 @@ Each rule is narrow and says which line of the article it read (evidence):
   or a URL path segment naming a press release section.
 - interview: a URL path segment podcast/interview, or an opening line in
   which the narrator says who they are talking with.
-- opinion: a URL path segment naming commentary, opinion or a column; a page
-  whose first line is the label "Opinion" or "Commentary"; a closing author
-  bio ("X is the author of ...", "X is a columnist ..."); or first-person
-  singular narration, outside quotation marks, in the article's opening
-  lines and again later.
+- opinion: a URL path segment naming commentary, opinion or a column; a
+  closing author bio ("X is the author of ...", "X is a columnist ...");
+  or first-person singular narration, outside quotation marks, in the
+  article's opening lines and again later.
 - vendor_post / customer_story: only for a publisher that is not a news
   outlet (the caller says which). A customer story's title makes another
   organisation its subject and has it use something ("Asana cleared ...
@@ -39,7 +38,8 @@ The author is taken only from a line that gives it: a closing bio, a "By X"
 or "Written by X" line. "Additional reporting by X" names a contributor, not
 the author, and a bio can be a quoted expert's: good enough to credit a line
 with, never to be announced before a story. What may be announced is `column`,
-"labelled" when the URL or the page itself calls the piece opinion.
+"labelled" when the URL alone puts the piece in an opinion section
+(_labelled_column).
 """
 
 from __future__ import annotations
@@ -56,17 +56,24 @@ OPINION_SEGMENTS = frozenset({"commentary", "opinion", "opinions", "column", "co
                               "viewpoint", "viewpoints", "voices", "letters"})
 # Sections that hold opinion columns and nothing else. Not /voices/ or
 # /perspectives/, which carry news as well, nor a site's own /editorial/ path.
-COLUMN_SEGMENTS = frozenset({"opinion", "opinions", "commentisfree"})
-_COLUMN_LABEL_RE = re.compile(r"\W*(?:Opinion|OPINION|Commentary|COMMENTARY)\W*")
+COLUMN_SEGMENTS = frozenset({"opinion", "opinions", "commentisfree", "commentary"})
+# What those sections also hold and no one would call a column: a reader's
+# letters, an interview, a survey, a court's own opinion.
+_NOT_COLUMN_PATH_RE = re.compile(r"letter|interview|transcript|poll|podcast")
+_NOT_COLUMN_HOST_RE = re.compile(r"(?:^|\.)gov(?:\.|$)|supremecourt")
+_QA_LINE_RE = re.compile(r"\W*[QA]:")
 INTERVIEW_SEGMENTS = frozenset({"podcast", "podcasts", "interview", "interviews"})
 RELEASE_SEGMENTS = frozenset({"press-release", "press-releases", "pressroom",
                               "news-release", "news-releases", "press"})
 
 _NAME = r"[A-Z][\w’'.-]+(?:\s+(?:[A-Z][\w’'.-]+|de|van|von|der|da|del|la|le)){1,3}"
-# The whole line is the notice, and what it names is a name.
-_MATERIALS_RE = re.compile(r"\W*(?:Story\s+Source:?\s*)?Materials\s+provided\s+by\s+"
-                           r"(?:the\s+)?(?P<org>(?=.{2,80}$)[A-Z][\w&'\u2019()-]*(?:,?\s+(?:of|the|for|and|in|at"
-                           r"|on|de|la|le|du|des|der|di|f\u00fcr|und|&|[A-Z][\w&'\u2019()-]*))*?)\s*\.?\s*")
+# The whole line is the notice. The issuer is any text that starts with a
+# letter and holds no sentence end ("St." and an initial end none) and no
+# finite verb ("... by Contoso were used"): a pattern of what a name looks
+# like lost "University of California - San Diego", "NASA/Goddard" and "eLife".
+_MATERIALS_RE = re.compile(r"\W*(?:Story\s+Source:?\s*)?Materials\s+provided\s+by\s+(?:the\s+)?"
+                           r"(?P<org>[^\W\d_](?:(?!(?<!\b[A-Z])(?<!\bSt)[.!?]\s+\S"
+                           r"|\s(?:is|are|was|were|has|have|had|will)\s).){1,119}?)\s*\.?\s*")
 # "Leander Schaerlaeckens is the author of ...", "Jane Doe is a columnist for ...".
 _BIO_RE = re.compile(rf"^(?P<name>{_NAME})\s+(?:is|was)\s+(?:the|a|an)\s+(?:[\w’'-]+\s+){{0,4}}?"
                      r"(?:author|columnist|writer|contributor|contributing\s+writer"
@@ -171,16 +178,15 @@ def _body(spans: list[Span]) -> list[Span]:
     return [s for s in spans if len(s.text.split()) >= 4]
 
 
-def _labelled_column(segs: list[str], spans: list[Span]) -> bool:
-    """Does the site itself call the piece an opinion column? By its section,
-    or by a label that is the page's first line and not the first of a row of
-    menu items. A reader's letter is no column."""
-    if "letters" in segs[:-1]:
-        return False
-    if COLUMN_SEGMENTS & set(segs[:-1]):
-        return True
-    return bool(len(spans) > 1 and _COLUMN_LABEL_RE.fullmatch(spans[0].text.strip())
-                and (len(spans[1].text.split()) >= 4 or _BYLINE_RE.match(spans[1].text.strip())))
+def _labelled_column(source: Source) -> bool:
+    """Does the site itself call the piece an opinion column? By its section
+    in the URL and nothing else, and not when the URL, the host or a "Q:" line
+    says it is something that section also holds."""
+    url = urlsplit(source.url or "")
+    return bool(COLUMN_SEGMENTS & set(_segments(source.url)[:-1])
+                and not _NOT_COLUMN_PATH_RE.search(url.path.lower())
+                and not _NOT_COLUMN_HOST_RE.search((url.hostname or "").lower())
+                and not any(_QA_LINE_RE.match(s.text) for s in source.spans))
 
 
 def describe(source: Source, *, news_outlet: bool = True) -> SourceMeta:
@@ -236,10 +242,9 @@ def describe(source: Source, *, news_outlet: bool = True) -> SourceMeta:
         meta.genre = "interview"
         meta.evidence.append("narrator introduces a guest")
         return meta
-    labelled = _labelled_column(segs, spans)
-    if labelled or OPINION_SEGMENTS & set(segs[:-1]):
-        meta.genre, meta.column = "opinion", "labelled" if labelled else ""
-        meta.evidence.append("url section" if OPINION_SEGMENTS & set(segs[:-1]) else "page label")
+    if OPINION_SEGMENTS & set(segs[:-1]):
+        meta.genre, meta.column = "opinion", "labelled" if _labelled_column(source) else ""
+        meta.evidence.append("url section")
         return meta
     if meta.author and "author bio" in meta.evidence[0]:
         meta.genre = "opinion"
@@ -275,8 +280,8 @@ if __name__ == "__main__":
     assert (m.genre, m.origin) == ("news", ""), m
     column = ["The county should not sell the hospital.", "It would leave 40,000 people without care."]
     assert describe(src("https://x.org/opinion/b", "T", column)).column == "labelled"
-    assert describe(src("https://x.org/a/b", "T", ["Opinion"] + column)).column == "labelled"
-    for section in ("voices", "perspectives", "editorial", "letters", "news"):
+    assert describe(src("https://x.org/a/b", "T", ["Opinion"] + column)).genre == "news"
+    for section in ("voices", "perspectives", "editorial", "letters", "news", "opinion/letters"):
         assert describe(src(f"https://x.org/{section}/b", "T", column)).column == ""
     assert describe(src("https://www.theverge.com/podcast/1/x", "T", ["Hi."])).genre == "interview"
     assert describe(src("https://openai.com/index/asana", "Asana cleared 5 years of work with Codex",
