@@ -506,23 +506,32 @@ def _check_sentence(sentence: Sentence, facts: dict[str, Fact], spans: dict[int,
 
 def _credit_defects(sentence: Sentence, facts: dict[str, Fact], spans: dict[int, Span]) -> list:
     """fix7/sourcing. checks.credit on a fact sentence (the headline and
-    bullets included): attribution_unbound (blocking: a party credited with
-    words the article states without them; replayed over every stored run it
-    flagged 10 of baseline 7's audited-wrong credits and 9 of baseline 6's,
-    and none of the 2,552 credits those audits judged right) and
-    column_outlet_credit (blocking when the column's author is known: all 16
-    of baseline 7's wrong Oakland credits, nothing else)."""
+    bullets included): attribution_unbound (a party credited with words the
+    article states without them; blocking only where the reading is proof,
+    see credit.attribution_unbound_defects, advisory otherwise) and
+    column_outlet_credit (blocking when the column's author is known and the
+    article never credits its outlet itself). An advisory attribution_unbound
+    still stops Granite overruling a FactCG fail, as credit_swap does."""
     if sentence.type != "fact":
         return []
     from hyperfeed.checks import credit
     from hyperfeed.checks.prose import Defect
     cited = [facts[f] for f in sentence.fact_ids if f in facts]
-    out = [Defect("attribution_unbound", True,
+    out = [Defect("attribution_unbound", blocking,
                   f"{why}: credit the claim to whoever the article has saying it, or say it "
-                  f"without a credit") for why in credit.attribution_unbound(sentence.text, cited, spans)]
+                  f"without a credit")
+           for why, blocking in credit.attribution_unbound_defects(sentence.text, cited, spans)]
     out += [Defect("column_outlet_credit", blocking, why)
             for why, blocking in credit.column_outlet_credit(sentence.text, spans)]
     return out
+
+
+# Advisory defects that still stop Granite overruling a FactCG fail. Over
+# the 481 labelled Granite rescues of baselines 5-7, attribution_unbound
+# (blocking or not) fired on 26, all labelled unsupported. An unsigned
+# column's "X reports" is not here: it fired on 4, and 3 were labelled
+# supported.
+_NO_RESCUE_CHECKS = ("attribution_unbound",)
 
 
 def _anchor_span_ids(claims, fact_ids, facts: dict[str, Fact], spans: dict[int, Span],
@@ -1025,6 +1034,9 @@ def _check_round(units: list[_Unit], facts: dict[str, Fact], spans: dict[int, Sp
         verdict = SUPPORTED if factcg_ok else UNSUPPORTED
         wants_granite = (not factcg_ok or borderline) and not u.defects
         swap = _credit_swap(u.sentence, facts, spans) if not factcg_ok else []
+        if not factcg_ok and not swap:
+            swap = [d["detail"] for d in v.get("deterministic") or []
+                    if d.get("check") in _NO_RESCUE_CHECKS]
         if swap:
             # Granite reads a credit frame as decoration and cannot be
             # trusted to overrule FactCG on a claim put on the wrong party.

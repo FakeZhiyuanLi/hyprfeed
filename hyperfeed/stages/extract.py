@@ -424,25 +424,69 @@ def _first_party(source: Source, reply: dict) -> bool:
     return reply.get("article") == "first_party"
 
 
+def _plain(text: str) -> str:
+    """Curly quotes straightened, one char for one, so positions still line up."""
+    return text.translate(str.maketrans("‘’“”", "''\"\""))
+
+
+# Between a name and the descriptor after it: a comma, an age, a bracket or
+# dash, and a relative or copula ("Javed Shafi, 71, who co-owns ...",
+# "Schaerlaeckens is the author of ..."). Before the name: nothing but a
+# space or comma ("Shadow chancellor Andrew Griffith").
+_DESC_AFTER_GAP_RE = re.compile(r"\s*(?:[,(\u2014\u2013-]\s*)?(?:\d{1,3}\s*,\s*)?"
+                                r"(?:(?:who|which)\s+(?:is|was|has\s+been|had\s+been)?\s*"
+                                r"|(?:is|was)\s+)?")
+_DESC_BEFORE_GAP_RE = re.compile(r"[\s,]*")
+# A title's abbreviation keeps its point: "Gov." and "Sen." are words, not
+# a sentence's end.
+_TITLE_ABBREV_RE = re.compile(r"(?:^|\s)(?:Gov|Sen|Rep|Gen|Lt|Col|Sgt|Capt|Cmdr|Adm|Dr|Prof|Mr|Mrs"
+                              r"|Ms|Jr|Sr|St|Supt|Insp|Det|Atty|Sec|Rev|Hon)\.?$")
+
+
+def _name_at(name: str, text: str) -> list[tuple[int, int]]:
+    """Where `name` is written in `text`, whole or by its last name."""
+    forms = [name] + [t for t in name.split()[1:] if len(t) > 2 and t[:1].isupper()]
+    out = []
+    for form in dict.fromkeys(forms):
+        out += [(m.start(), m.end()) for m in
+                re.finditer(rf"(?<![\w-]){re.escape(form)}(?![\w-])", text)]
+    return out
+
+
+def _described(name: str, desc: str, text: str) -> bool:
+    """`desc` is written in `text` right next to `name`, so it is that
+    person's and not a neighbour's: "Robert Hart spoke with Jane Doe, a
+    mathematician at Oxford" describes Jane Doe."""
+    t, d = _plain(text), _plain(desc)
+    for m in re.finditer(re.escape(d), t, re.I):
+        ds, de = m.start(), m.end()
+        for ns, ne in _name_at(_plain(name), t):
+            if ds <= ns and ne <= de:            # the descriptor names them
+                return True
+            if ds >= ne and _DESC_AFTER_GAP_RE.fullmatch(t[ne:ds]):
+                return True
+            if de <= ns and _DESC_BEFORE_GAP_RE.fullmatch(t[de:ns]):
+                return True
+    return False
+
+
 def valid_people(items: Iterable[dict], spans: dict[int, Span]) -> dict[str, Person]:
     """The people whose descriptor is written, verbatim, in the sentence they
-    cite, with the person named there or in the sentence before or after.
-    A descriptor the article does not write is dropped: deletion 21 of
-    baseline 7 invented "a mathematician" for The Verge's AI reporter."""
-    from hyperfeed.checks import names as names_mod
-    from hyperfeed.checks import quotes
+    cite, right next to the person's name there. A descriptor the article
+    does not write, or writes for someone else in the same sentence, is
+    dropped: deletion 21 of baseline 7 invented "a mathematician" for The
+    Verge's AI reporter."""
     out: dict[str, Person] = {}
     for it in items:
         name = (it.get("name") or "").strip()
-        desc = (it.get("descriptor") or "").strip().rstrip(".,;:")
+        desc = (it.get("descriptor") or "").strip().rstrip(",;:")
+        if desc.endswith(".") and not _TITLE_ABBREV_RE.search(desc):
+            desc = desc.rstrip(".")
         sid = it.get("span_id")
         span = spans.get(sid)
         if not name or not desc or span is None or sid == 0:
             continue
-        if quotes.canonical(desc) not in quotes.canonical(span.text):
-            continue
-        near = " ".join(spans[j].text for j in (sid - 1, sid, sid + 1) if j in spans and j != 0)
-        if not names_mod.speaker_named(name, near):
+        if not _described(name, desc, span.text):
             continue
         out.setdefault(name, Person(name, desc, sid))
     return out
@@ -455,10 +499,15 @@ def _finish(fact: Fact, source: Source, people: dict[str, Person]) -> Fact:
     fact carries the people it names, with the descriptors checked above."""
     from hyperfeed.checks import names as names_mod
     outlet, author = (source.outlet or "").strip(), (source.author or "").strip()
-    if source.genre == "opinion" and author and outlet and fact.voice in ("publisher", "speech") \
-            and fact.attribution and (names_mod.speaker_named(fact.attribution, outlet)
-                                      or names_mod.speaker_named(outlet, fact.attribution)):
-        fact.voice, fact.attribution = "publisher", author
+    if source.genre == "opinion" and outlet and fact.voice in ("publisher", "speech") \
+            and (not fact.attribution and fact.voice == "publisher"
+                 or fact.attribution and (names_mod.speaker_named(fact.attribution, outlet)
+                                          or names_mod.speaker_named(outlet, fact.attribution))):
+        # Unsigned, the argument is still the column's, not the outlet's
+        # reporting: baseline 7 shipped "CalMatters reports that ..." for a
+        # CalMatters commentary's analysis.
+        bare = re.sub(r"^the\s+", "", outlet, flags=re.I)
+        fact.voice, fact.attribution = "publisher", author or f"the {bare} opinion column"
     named = " ".join([fact.text, fact.attribution or "", fact.speaker or ""] + list(fact.names))
     fact.people = [p for n, p in people.items() if names_mod.speaker_named(n, named)]
     return fact

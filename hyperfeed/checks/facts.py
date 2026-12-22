@@ -559,11 +559,18 @@ def relative_time_problems(fact: Fact) -> list[str]:
     text = _SINGLE_QUOTED_RE.sub(" ", _unquoted(fact.text or ""))
     if fact.quote:
         text = text.replace(fact.quote, " ")
-    found = list(dict.fromkeys(m.group(0).lower() for m in _RELATIVE_TIME_RE.finditer(text)))
+    found = list(dict.fromkeys(m.group(0).lower() for m in _RELATIVE_TIME_RE.finditer(text)
+                               if not _in_proper_name(text, m)))
     if not found:
         return []
-    return [f"time relative to the article's date ({', '.join(found)}): leave it out, and "
-            f"write a past event in the past tense"]
+    return [f"time relative to the article's date ({', '.join(found)}): drop that relative time "
+            f"and keep every name as written, and write a past event in the past tense"]
+
+
+def _in_proper_name(text: str, m: re.Match) -> bool:
+    """A day word that is part of a name (USA Today, The Tonight Show, the
+    Today programme): capitalised anywhere but a sentence's start."""
+    return m.group(0)[:1].isupper() and not re.search(r"(?:^|[.!?:;—–\"“]\s*)$", text[:m.start()])
 
 
 def _comparable_numbers(text: str) -> list[numbers.Number]:
@@ -739,11 +746,13 @@ def check_fact(fact: Fact, spans: dict[int, Span], *, first_party: bool = False)
             problems = voice_problems(fact, spans, first_party=first_party)
             _set(fact, "voice", not problems, "; ".join(problems) or "ok")
 
-        if fact.voice in ("speech", "quoted"):
+        if fact.voice in ("speech", "quoted", "publisher"):
             # fix7/sourcing: one fact merged from two clauses and filed under
-            # the party speaking in one (advisory: it sends the fact back).
+            # the party speaking in one, or a source's words folded into the
+            # writer's own voice (advisory: it sends the fact back).
             from hyperfeed.checks import credit
-            unbound = credit.fact_attribution_unbound(fact, spans)
+            unbound = credit.fact_attribution_unbound(fact, spans) \
+                or credit.fact_voice_absorbed(fact, spans)
             _set(fact, "attribution_unbound", not unbound, "; ".join(unbound) or "ok")
 
     rel = relative_time_problems(fact)

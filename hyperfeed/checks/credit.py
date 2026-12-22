@@ -45,14 +45,16 @@ paragraph-level frame the cited span does not repeat is a true credit it
 cannot see). Its one effect, in stages/verify.py: Granite may not overrule a
 FactCG fail on a sentence it fires on. A FactCG pass is untouched.
 
-fix7/sourcing adds two BLOCKING checks here, each replayed over every kept
-headline, bullet and spoken line of every stored run before it was allowed
-to block (see their sections below): attribution_unbound (a party credited
-with words the article says in its own voice or credits to someone else)
-and column_outlet_credit (a signed column's argument credited to its
-outlet). fact_attribution_unbound is the same reading applied to one
-extracted fact, advisory there: it sends a merged fact back to the
-extractor once."""
+fix7/sourcing adds two checks here, each replayed over every kept headline,
+bullet and spoken line of every stored run (see their sections below):
+attribution_unbound (a party credited with words the article says in its
+own voice or credits to someone else) and column_outlet_credit (a signed
+column's argument credited to its outlet). Each blocks only on its proof
+tier; the rest is advisory, because the frames are read by regexes and a
+phrasing no stored run held ("X announced on Tuesday that", "That's
+according to X") was read as the narrator's voice in review.
+fact_attribution_unbound is the same reading applied to one extracted
+fact, advisory there: it sends a merged fact back to the extractor once."""
 
 from __future__ import annotations
 
@@ -579,6 +581,29 @@ class _Frame:
         self.party, self.start, self.end, self.postposed = party, start, end, postposed
 
 
+# An announcement that governs a CLAUSE: "P announced on Tuesday that ...",
+# "P on Tuesday announced plans to ...", "P announced in a blog post it
+# will ...". facts._CREDIT_VERBS keeps a bare "announced" out on purpose
+# ("Apple announced two chips: ... the M5 Ultra, now the most powerful chip
+# in the lineup" has Apple announce chips and Ars Technica rank them), so
+# only a clause complement counts here, never a noun object. The adjuncts
+# allowed between are time and venue words.
+_ADJUNCT = (r"(?:on|in|at|during|this|last|late|early|earlier|a|an|its|his|her|their|the"
+            r"|(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day|today|yesterday|morning|afternoon"
+            r"|evening|night|week|month|year|blog|post|statement|filing|regulatory|securities"
+            r"|stock|exchange|news|conference|press|release|call|earnings|letter|video|interview"
+            r"|memo|email|note|investors?|analysts?|shareholders?|employees?|staff|event|keynote"
+            r"|website|social|media|X|LinkedIn|\d{1,2}(?:st|nd|rd|th)?"
+            r"|(?:Jan|Feb|March|April|May|June|July|Aug|Sept?|Oct|Nov|Dec)\w*\.?|[a-z]+ly)")
+_ANNOUNCE_AFTER_RE = re.compile(
+    rf"^(?:['’]s)?(?:\s*,[^.;:]{{1,120}}?,)?(?:\s+{_ADJUNCT}|\s*,)*?"
+    rf"\s+(?:has\s+|have\s+|had\s+|also\s+|now\s+)*(?:announced|announces|announce|disclosed"
+    rf"|discloses|unveiled|unveils|declared|declares|confirmed|confirms|revealed|reveals)"
+    rf"(?:\s+{_ADJUNCT}|\s*,)*?\s+(?:that\b|plans?\s+to\b|(?:it|they|he|she|we|the\s+(?:company"
+    rf"|firm|group|agency|government|department))\s+(?:will|would|is|was|are|were|has|had"
+    rf"|have|plans|planned|intends|intended|expects|expected|aims|aimed|could|can)\b)")
+
+
 def _bound_after(plain: str, end: int) -> int | None:
     """Where the crediting verb after a party mention ends: "P said", "P's
     report says", "P opened the show with news that", "P finished 2025 with
@@ -586,7 +611,7 @@ def _bound_after(plain: str, end: int) -> int | None:
     from hyperfeed.checks import facts as fc
     after = plain[end:]
     m = fc._SPEAKER_AFTER_RE.match(after) or fc._SPEAKER_WORDS_RE.match(after) \
-        or _NEWS_THAT_RE.match(after)
+        or _NEWS_THAT_RE.match(after) or _ANNOUNCE_AFTER_RE.match(after)
     if m:
         return end + m.end()
     # A second verb of the same subject: "The FAA finished ... but expects".
@@ -617,9 +642,15 @@ def _frames(text: str, party: str = "", ctx: "_Ctx | None" = None) -> list[_Fram
             return
         b = fc._SPEAKER_BEFORE_RE.search(plain[:start])
         if b:
-            # ", said P" closes the sentence it follows; "according to P," opens it.
-            post = not re.search(r"\b(?:according\s+to|per)\b", plain[b.start():start], re.I) \
-                and _tail_words(plain, end) <= POSTPOSED_MAX_WORDS
+            # ", said P" closes the sentence it follows; "according to P," opens
+            # it, and ", according to P." placed last closes it like ", said P"
+            # (every clause before it: "A, and B, according to Bloomberg").
+            opener = re.search(r"\b(?:according\s+to|per)\b", plain[b.start():start], re.I)
+            post = _tail_words(plain, end) <= POSTPOSED_MAX_WORDS and (
+                not opener or (b.start() > 0 and re.search(r"[,—–]\s*$", plain[:b.start()])
+                               is not None and re.match(r"\s*(?:[.!?)]|,\s+(?:which|who|whose"
+                                                        r"|the|a|an|an?\s+\w+)\b|\(|$)",
+                                                        plain[end:]) is not None))
             out.append(_Frame(name, b.start(), end, post))
 
     for n in names_mod.name_spans(plain):
@@ -661,6 +692,17 @@ def _span_status(spans: dict[int, Span], i: int, p: str, ctx: "_Ctx") -> str:
     text = spans[i].text
     if fc._QUOTE_MARKS_RE.search(text) or _in_quotation(spans, i, ctx) \
             or _first_person(_blank_quotes(text)):
+        # A quotation whose speaker this span names is that speaker's, even
+        # when p is named in the sentence next to it (", said Mike Inacay,
+        # Schatz's communications director" is not Kao's, though Kao was
+        # named one sentence before).
+        plain = _blank_quotes(text)
+        frames = _frames(text, p, ctx)
+        tags = [f for f in frames if re.search(r"[”\"]", plain[max(0, f.start - 3):f.start + 2])
+                or re.search(r"[”\"][\s,]*(?:[a-z’']+\s+){0,4}$", plain[:f.start])
+                or re.match(r"\s*[:,]?\s*[“\"]", plain[f.end:])]
+        if tags and not any(f.party is None for f in frames) and _status(tags, p, ctx) == "other":
+            return "other"
         return "p" if fc.speaker_in_reach(p, spans, i) else "unknown"
     if _LIST_ITEM_RE.match(text) or (i - 1 in spans and re.fullmatch(r"\s*\d{1,2}[.)]\s*",
                                                                        spans[i - 1].text)):
@@ -677,6 +719,11 @@ def _span_status(spans: dict[int, Span], i: int, p: str, ctx: "_Ctx") -> str:
             return _status(_frames(t, p, ctx), p, ctx)
     prev = spans.get(i - 1)
     own = _frames(text, p, ctx)
+    if prev is not None and i - 1 != BYLINE_SPAN_ID and re.search(r":\s*$", prev.text) \
+            and _party_written(p, prev.text, ctx):
+        # "In a filing, the Justice Department laid out its case:" introduces
+        # the sentence after it as the party's.
+        return "p"
     if prev is not None and i - 1 != BYLINE_SPAN_ID and not any(f.party for f in own):
         # A paraphrase run on from a speaker named in the sentence before,
         # unless this sentence names its own ("Supermicro has confirmed
@@ -688,6 +735,14 @@ def _span_status(spans: dict[int, Span], i: int, p: str, ctx: "_Ctx") -> str:
     nxt = spans.get(i + 1)
     if nxt is not None:
         frames = _frames(nxt.text, p, ctx)
+        if _BACK_CREDIT_RE.match(nxt.text):
+            # "That's according to IDC." / "So says IDC.": the sentence after
+            # credits this one whole.
+            if _party_written(p, nxt.text, ctx):
+                return "p"
+            st = _status(frames, p, ctx)
+            if st:
+                return st
         if re.match(r"^\W{0,3}[“\"]", nxt.text) and not own:
             # A quotation opening the next sentence comments on a sentence
             # that credits no one itself.
@@ -702,6 +757,12 @@ def _span_status(spans: dict[int, Span], i: int, p: str, ctx: "_Ctx") -> str:
             return st
     return ""
 
+
+_BACK_CREDIT_RE = re.compile(
+    r"^\W{0,3}(?:(?:That|This|These|Those|It|All\s+that|All\s+this)(?:['’]s|['’]re|\s+(?:is|was|are"
+    r"|were))\s+(?:all\s+|also\s+|partly\s+|largely\s+|mostly\s+)?(?:according\s+to|per|from"
+    r"|based\s+on|the\s+(?:finding|findings|conclusion|estimate|view|word|claim|account|verdict)"
+    r"\s+of)\b|So\s+(?:says|said|say|claims|claimed|reports|reported)\b)", re.I)
 
 QUOTE_LOOKBACK = 4
 
@@ -793,8 +854,38 @@ def unbound_parts(claim: str, p: str, spans: dict[int, Span], pool: Sequence[int
     if len(covered) < CLAIM_COVER_SHARE * len(words):
         return None
     tier = "clause" if any(_party_written(p, spans[x[1]].text, ctx) for x in bad) else "span"
-    return {"tier": tier, "where": [[x[1], spans[x[1]].text[x[2]:x[3]].strip(), x[4]]
-                                    for x in bad[:3]]}
+    return {"tier": tier, "strong": all(_strong(x, p, spans, ctx) for x in bad),
+            "where": [[x[1], spans[x[1]].text[x[2]:x[3]].strip(), x[4]] for x in bad[:3]]}
+
+
+def _strong(hit: tuple, p: str, spans: dict[int, Span], ctx: "_Ctx") -> bool:
+    """Is this unbound clause proof, rather than a frame the reading missed?
+
+    The reading of frames is a regex over open-ended phrasing ("announced on
+    Tuesday that", "That's according to IDC"), so a clause can read as the
+    narrator's only because P's frame went unrecognised. That cannot happen
+    when P is written nowhere near it: not in the clause's sentence nor the
+    one either side. The one near case that is proof is a merge: P's own
+    frame is recognised in the same sentence, AFTER the clause, and governs
+    a clause of its own ("Federal law at the time barred ..., and Kao
+    estimated ..."). Everything else is advisory."""
+    _n, i, a, b, how, _got = hit
+    if how != "narrator":
+        return False
+    near = [j for j in (i - 1, i, i + 1) if j in spans and j != BYLINE_SPAN_ID]
+    if not any(_party_written(p, spans[j].text, ctx) for j in near):
+        return True
+    if any(_party_written(p, spans[j].text, ctx) for j in near if j != i):
+        return False
+    from hyperfeed.checks import facts as fc
+    own = [f for f in _frames(spans[i].text, p, ctx)
+           if f.party and _same_party(p, f.party, ctx)]
+    if not own:
+        return False
+    # Every mention of P in the sentence starts after the clause, and P's
+    # frame is not placed last over it.
+    marks = fc._party_mentions(p, _blank_quotes(spans[i].text), ctx.pairs)
+    return all(f.start >= b and not f.postposed for f in own) and all(m[0] >= b for m in marks)
 
 
 _CONFIRM_AFTER_RE = re.compile(r"^(?:\s+(?:has|have|had|also|now|later|publicly))*\s+"
@@ -820,6 +911,15 @@ def _credited_parties(text: str, spans: dict[int, Span]) -> list[str]:
         m = re.search(rf"(?<![\w-]){re.escape(p)}(?![\w-])", plain)
         after = plain[m.end():] if m else ""
         before = plain[:m.start()] if m else ""
+        # Not a speaker: the subject of the reported clause (", said Europe
+        # has made ...": the speaker is named before), or one place in a list
+        # inside an appositive ("workers in Illinois, Indiana, Kansas and
+        # Missouri, said ...").
+        if re.search(r"\b(?:said|says|told|added|wrote|argued|noted)\s+$", before) \
+                and not re.match(r"\s*(?:[,.;:!?)—–]|$)", after):
+            continue
+        if re.search(r"\b(?:in|of|from|at|across|and|including)\s+(?:[A-Z][\w.’'-]*,\s+)+$", before):
+            continue
         if re.match(r"^\s+(?:also\s+)?add(?:s|ed)?\b(?!\s+(?:that|:)|\s*,)", after):
             continue
         joint = re.search(r"(?:^|\s)([A-Z][\w.&’'-]*(?:\s+[A-Z][\w.&’'-]*){0,3})\s+and\s+$", before) \
@@ -836,7 +936,19 @@ def attribution_unbound(text: str, cited_facts: Sequence[Fact], spans: dict[int,
     said P", "according to P", "P reckons"), other than the publisher, a
     column's author or a release's issuer, that the article never binds to
     the clauses carrying the claim. Raised only from the cited facts' spans
-    +/- `window`. [] when the line credits nobody, or the credit is bound."""
+    +/- `window`. [] when the line credits nobody, or the credit is bound.
+    Every flag, strong or not: attribution_unbound_defects says which block."""
+    return [why for why, _blocking in attribution_unbound_defects(text, cited_facts, spans, window)]
+
+
+def attribution_unbound_defects(text: str, cited_facts: Sequence[Fact], spans: dict[int, Span],
+                                window: int = 2) -> list[tuple[str, bool]]:
+    """(why, blocking) for each flag attribution_unbound raises. BLOCKING
+    only when every unbound clause is proof (_strong): the party is written
+    nowhere near it, or its recognised frame governs another clause of the
+    same sentence. A flag that could be a frame the regexes do not know
+    ("X announced in a filing that", "That's according to X") is advisory:
+    recorded, and it stops Granite overruling a FactCG fail."""
     if not cited_facts or byline_genre(spans.get(BYLINE_SPAN_ID)) == "interview":
         return []
     parties = _credited_parties(text, spans)
@@ -855,8 +967,9 @@ def attribution_unbound(text: str, cited_facts: Sequence[Fact], spans: dict[int,
         got = unbound_parts(text, p, spans, pool, ctx, conservative=True)
         if got:
             where = "; ".join(f"[{i}] {how}: {t[:90]!r}" for i, t, how in got["where"])
-            out.append(f"credits {p!r} with words the article says without them "
-                       f"({got['tier']}): {where}")
+            out.append((f"credits {p!r} with words the article says without them "
+                        f"({got['tier']}){' [proof]' if got['strong'] else ''}: {where}",
+                        got["strong"]))
     return out
 
 
@@ -896,6 +1009,77 @@ def fact_attribution_unbound(fact: Fact, spans: dict[int, Span]) -> list[str]:
     return []
 
 
+_THIRD_PERSON_FRAME_RE = re.compile(r"\W*(?:he|she|they)\b", re.I)
+
+
+def _a_subject(f: "_Frame", plain: str, spans: dict[int, Span]) -> bool:
+    """A named frame that is a speaker, not a misread: not governed by a
+    preposition ("ChatGPT for Teens, an experience designed to help teens
+    learn, think ..."), and not a lone capitalised word the article never
+    writes capitalised mid-sentence ("Testing found", "Basically, if")."""
+    if re.search(r"\b(?:of|for|in|on|at|with|by|from|to)\s+$", plain[:f.start]):
+        return False
+    if len(f.party.split()) > 1:
+        return True
+    mid = re.compile(rf"[^.!?:\s]\s+{re.escape(f.party)}\b")
+    return any(mid.search(sp.text) for i, sp in spans.items() if i != BYLINE_SPAN_ID)
+
+
+def fact_voice_absorbed(fact: Fact, spans: dict[int, Span]) -> list[str]:
+    """Facts in the publisher's (or a column author's) own voice: a clause
+    the article gives to someone else, a named party or a third-person
+    pronoun's speaker, absorbed into the writer's argument. The trial of
+    fix7/sourcing shipped "the author adds" and "the column says" for
+    Vikrant Vig's point in The Verge's column ("when I talked to Stanford
+    University's Vikrant Vig, he noted that the majority of GPU loans were
+    made with Nvidia chips as collateral"), which the extractor had folded
+    into the column's thesis. Advisory: it sends the fact back once."""
+    from hyperfeed.records import fact_voice
+    cited = sorted({i for i in fact.span_ids if i in spans and i != BYLINE_SPAN_ID})
+    if fact_voice(fact) != "publisher" or not cited \
+            or byline_genre(spans.get(BYLINE_SPAN_ID)) == "interview":
+        return []
+    pool = sorted({i + d for i in cited for d in (-1, 0, 1)} & set(spans) - {BYLINE_SPAN_ID})
+    ctx = _Ctx([spans[k] for k in sorted(spans)])
+    text = fact.text or ""
+    # Finer than clauses(): a thesis folds its premises in with because and
+    # since ("..., since the majority of GPU loans were already made ...").
+    parts = [p for a, b in clauses(text)
+             for p in re.split(r",?\s+(?=(?:because|since|as|after|given\s+that)\b)", text[a:b])]
+    for part in parts:
+        words = _claim_words(part)
+        if len(words) < CLAIM_MIN_WORDS:
+            continue
+        need = max(CLAIM_MIN_WORDS, CLAIM_MIN_SHARE * len(words))
+        best = None
+        for i in pool:
+            t = spans[i].text
+            for ca, cb in clauses(t):
+                got = len(words & _claim_words(t[ca:cb]))
+                if got >= need and (best is None or got > best[0]):
+                    best = (got, i, ca, cb)
+        if best is None or best[0] < CLAIM_COVER_SHARE * len(words):
+            continue
+        _got, i, ca, cb = best
+        # Only a frame in the clause's own sentence: carried over from the
+        # sentence before, a paraphrase is indistinguishable from the
+        # writer's comment on it (replayed, the carry flagged 7 facts and
+        # every one was the writer's own).
+        cover = _covering(ca, cb, _frames(spans[i].text, "", ctx))
+        plain = _blank_quotes(spans[i].text)
+        who = [f.party or plain[f.start:f.end].strip() for f in cover
+               if (f.party and not _is_owner(f.party, spans) and _a_subject(f, plain, spans)
+                   # "Nvidia has agreed to pay ...": the claim is about the
+                   # party, written in the fact itself, not its speech.
+                   and not re.search(rf"(?<![\w-]){re.escape(f.party)}(?![\w-])", part))
+               or (f.party is None and _THIRD_PERSON_FRAME_RE.match(plain[f.start:f.end]))]
+        if who:
+            return [f"{part.strip()[:80]!r} is credited to the writer, but span [{i}] gives it to "
+                    f"{who[0]!r}: make it a fact of its own, credited to the one the article "
+                    f"has saying it"]
+    return []
+
+
 # ======================================================== column_outlet_credit
 #
 # A signed column's argument is its author's: baseline 7 shipped 16 of the
@@ -908,6 +1092,19 @@ def fact_attribution_unbound(fact: Fact, spans: dict[int, Span]) -> list[str]:
 _REPORTING_VERB_RE = re.compile(r"^\s+(?:also\s+)?(?:reports?|reported|notes?|noted|finds|found"
                                 r"|reveals?|revealed|confirms?|confirmed|documents?|documented)\b"
                                 r"|^\s*,?\s+(?:according\s+to)", re.I)
+
+
+def _outlet_speaks(outlet: str, spans: dict[int, Span]) -> bool:
+    """The column's own text credits its outlet with something."""
+    ctx = _Ctx([spans[k] for k in sorted(spans)])
+    for i, sp in spans.items():
+        if i == BYLINE_SPAN_ID:
+            continue
+        if any(f.party and (_same_party(outlet, f.party, ctx)
+                            or names_mod.speaker_named(outlet, f.party))
+               for f in _frames(sp.text, outlet, ctx)):
+            return True
+    return False
 
 
 def column_outlet_credit(text: str, spans: dict[int, Span]) -> list[tuple[str, bool]]:
@@ -931,8 +1128,14 @@ def column_outlet_credit(text: str, spans: dict[int, Span]) -> list[tuple[str, b
         if not (names_mod.speaker_named(p, outlet) or names_mod.speaker_named(outlet, p)):
             continue
         if author:
+            # A column may cite its own outlet's reporting ("As the Guardian
+            # reported in October, ..."): then the credit can be true, and
+            # this is advisory.
+            own = _outlet_speaks(p, spans)
             out.append((f"credits {p!r}, the outlet, with what {author} argues in a signed "
-                        f"column: credit {author}", True))
+                        f"column: credit {author}"
+                        + (" (the column cites its outlet's reporting, so check which)" if own else ""),
+                        not own))
             continue
         at = re.search(rf"(?<![\w-]){re.escape(p)}(?![\w-])", plain)
         before = plain[:at.start()] if at else ""

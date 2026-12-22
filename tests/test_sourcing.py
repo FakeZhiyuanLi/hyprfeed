@@ -56,6 +56,22 @@ def test_materials_provided_by_is_a_republished_release_with_its_issuer():
     assert (m.genre, m.origin) == ("press_release", "Field Museum")
 
 
+def test_first_person_inside_single_quotes_or_in_a_dispatch_is_not_a_column():
+    uk = ["\u2018I thought I was going to die,\u2019 said Sarah Jones, 34, who was trapped.",
+          "\u2018My children were screaming and I could not reach them,\u2019 she told the BBC.",
+          "Flooding hit 400 homes in the town on Sunday night.",
+          "\u2018I have lived here 40 years and never seen anything like it,\u2019 said Tom Black.",
+          "The Environment Agency issued 12 flood warnings."]
+    assert genre.describe(src("https://www.bbc.co.uk/news/articles/abc", "Floods", uk)).genre == "news"
+    dispatch = ["When I arrived at the factory gates on Monday, 200 workers were on the picket line.",
+                "The strike, over a 3% pay offer, is the first at the plant in 30 years.",
+                "Union official Mark Hall told me the members would not back down.",
+                "I asked the company for comment, and a spokesperson said talks would resume.",
+                "Management has offered 3%, while the union wants 7%."]
+    assert genre.describe(src("https://www.reuters.com/business/strike/", "Strike", dispatch)).genre \
+        == "news"
+
+
 def test_a_podcast_url_or_a_narrator_introducing_a_guest_is_an_interview():
     assert genre.describe(src("https://www.theverge.com/podcast/982434/x", "T",
                               ["Hello there everyone."])).genre == "interview"
@@ -341,7 +357,9 @@ def test_an_unsigned_column_reporting_is_advisory_and_arguing_is_fine():
     assert credit.column_outlet_credit("CalMatters reports that Newsom could still win.", news) == []
 
 
-def test_verify_turns_an_unbound_credit_into_a_blocking_defect():
+def test_verify_records_an_unbound_credit_near_its_party_as_advisory():
+    # Kao is named in the next sentence, so the reading cannot rule out a
+    # frame it does not know: advisory, which still stops a Granite rescue.
     from hyperfeed.stages import verify
     spans = spans_of(KAO, outlet="ProPublica")
     f7 = fact("Federal law barred contributions over $2,600, and Kao estimated he spent close "
@@ -349,8 +367,133 @@ def test_verify_turns_an_unbound_credit_into_a_blocking_defect():
     s = Sentence(0, "Kao said federal law at the time barred individuals from contributing more "
                     "than $2,600 to a candidate during a primary.", "fact", ["f1"])
     got = verify._credit_defects(s, {"f1": f7}, spans)
-    assert [(d.check, d.blocking) for d in got] == [("attribution_unbound", True)]
+    assert [(d.check, d.blocking) for d in got] == [("attribution_unbound", False)]
+    assert "attribution_unbound" in verify._NO_RESCUE_CHECKS
     assert verify._credit_defects(Sentence(1, s.text, "context", []), {"f1": f7}, spans) == []
+
+
+def test_verify_blocks_an_unbound_credit_whose_party_is_written_nowhere_near():
+    from hyperfeed.stages import verify
+    spans = spans_of(["The company lost $2 billion last year, its third straight annual loss.",
+                      "Jones runs the firm's Asian business.",
+                      "Shares fell 4% on the news."], outlet="Reuters")
+    f1 = fact("The company lost $2 billion last year.", [1], "Smith")
+    s = Sentence(0, "Smith says the company lost $2 billion last year.", "fact", ["f1"])
+    got = verify._credit_defects(s, {"f1": f1}, spans)
+    assert [(d.check, d.blocking) for d in got] == [("attribution_unbound", True)]
+
+
+def test_a_merge_with_the_partys_own_later_frame_blocks():
+    spans = spans_of(["While the House of Representatives still needs to pass the bill before "
+                      "ADS-B In technology is mandated by the FAA, Transportation Secretary Sean "
+                      "Duffy said he expects the change to finally take place soon."], outlet="CNBC")
+    got = credit.attribution_unbound_defects(
+        "Sean Duffy said the House of Representatives still needs to pass the bill before ADS-B "
+        "In technology is mandated by the FAA.", [fact("x", [1], "Sean Duffy")], spans)
+    assert got and got[0][1] is True
+
+
+# Review of fix7/sourcing: true credits in phrasings no stored run held.
+@pytest.mark.parametrize("lines,line", [
+    (["Microsoft announced on Tuesday that it will invest $10 billion in data centres in "
+      "Portugal over five years.", "The investment will create about 1,000 jobs, the company said."],
+     "Microsoft says it will invest $10 billion in data centres in Portugal over five years."),
+    (["Microsoft announced in a blog post that it will invest $10 billion in data centres in "
+      "Portugal over five years."],
+     "Microsoft says it will invest $10 billion in data centres in Portugal over five years."),
+    (["Nvidia announced Tuesday it will raise the price of its AI servers by 15 percent starting "
+      "in January."],
+     "Nvidia says it will raise the price of its AI servers by 15 percent starting in January."),
+    (["Microsoft on Tuesday announced plans to invest $10 billion in data centres in Portugal "
+      "over five years."],
+     "Microsoft says it plans to invest $10 billion in data centres in Portugal over five years."),
+    (["Global smartphone shipments fell 4% in the third quarter to 289 million units.",
+      "That's according to IDC, which tracks the market."],
+     "IDC says global smartphone shipments fell 4% in the third quarter to 289 million units."),
+    (["Global smartphone shipments fell 4% in the third quarter to 289 million units.",
+      "That is according to new figures from IDC."],
+     "IDC says global smartphone shipments fell 4% in the third quarter to 289 million units."),
+    (["Acme will buy Beta Labs for $2 billion, and the deal is expected to close in March, "
+      "according to Bloomberg News.", "Acme declined to comment."],
+     "According to Bloomberg News, Acme will buy Beta Labs for $2 billion."),
+    (["Shipments fell 4% to 289 million units in the third quarter, while Apple gained share for "
+      "the fifth straight quarter, according to IDC."],
+     "According to IDC, shipments fell 4% to 289 million units in the third quarter."),
+    (["In a filing on Monday, the Justice Department laid out its case:",
+      "Kao funneled $150,000 through straw donors between 2014 and 2016."],
+     "The Justice Department says Kao funneled $150,000 through straw donors between 2014 and 2016."),
+])
+def test_common_true_credit_phrasings_are_not_flagged(lines, line):
+    spans = spans_of(lines, outlet="Reuters")
+    cited = [fact(line, list(range(1, len(lines) + 1)), "x")]
+    assert credit.attribution_unbound(line, cited, spans) == []
+
+
+@pytest.mark.parametrize("lines,line", [
+    # Bass is in the sentence before, Smith in the one before: advisory at most.
+    (["At a news conference on Tuesday, Mayor Karen Bass unveiled her transit plan.",
+      "Under the plan, the city will spend $40 million on electric buses by 2028."],
+     "Mayor Karen Bass says the city will spend $40 million on electric buses by 2028."),
+    (["The plant will close in June, Smith said.",
+      "Its 400 workers will be offered jobs at the Ohio site."],
+     "Smith says the plant's 400 workers will be offered jobs at the Ohio site."),
+])
+def test_a_party_written_next_to_the_claim_never_blocks(lines, line):
+    spans = spans_of(lines, outlet="Reuters")
+    got = credit.attribution_unbound_defects(line, [fact(line, [2], "x")], spans)
+    assert all(not blocking for _why, blocking in got)
+
+
+def test_a_quotation_tagged_with_another_speaker_is_theirs():
+    spans = spans_of(["Kao told FBI agents he gave thousands in unreported donations.",
+                      "\u201cSenator Schatz complies with all campaign finance laws,\u201d said "
+                      "Mike Inacay, Schatz\u2019s communications director."], outlet="ProPublica")
+    line = "Kao says Senator Schatz complies with all campaign finance laws."
+    assert credit.attribution_unbound(line, [fact(line, [2], "Kao")], spans)
+    ok = "Mike Inacay says Senator Schatz complies with all campaign finance laws."
+    assert credit.attribution_unbound(ok, [fact(ok, [2], "Mike Inacay")], spans) == []
+
+
+def test_a_listed_place_or_a_reported_subject_is_not_a_credited_party():
+    spans = spans_of(["Greg Kelley said the effects ripple far beyond a single neighborhood."])
+    assert credit._credited_parties(
+        "Greg Kelley, president of SEIU Healthcare Illinois, which represents workers in Illinois, "
+        "Indiana, Kansas and Missouri, said the effects ripple far.", spans) == []
+    assert "Europe" not in credit._credited_parties(
+        "Josef Aschbacher, the director general of Esa, said Europe has made a historic decision.",
+        spans)
+
+
+def test_a_sources_point_folded_into_the_writers_thesis_is_sent_back():
+    spans = spans_of(["This new compute consortium seems like a pretty good deal for Nvidia.",
+                      "Last year, when I talked to Stanford University's Vikrant Vig, he noted that "
+                      "the majority of GPU loans were made with Nvidia chips as collateral.",
+                      "If the deals get finalized, that will make it even easier to get financing "
+                      "for Nvidia chips."], outlet="The Verge", genre_="opinion")
+    f = Fact("f11", "The consortium seems like a pretty good deal for Nvidia, because the deals will "
+                    "make it easier to get financing for Nvidia chips, since the majority of GPU "
+                    "loans were already made with Nvidia chips as collateral.", "claim", [1, 2, 3],
+             attribution="the Verge opinion column", voice="publisher")
+    assert credit.fact_voice_absorbed(f, spans)
+    own = Fact("f1", "The consortium seems like a pretty good deal for Nvidia.", "claim", [1],
+               attribution="the Verge opinion column", voice="publisher")
+    assert credit.fact_voice_absorbed(own, spans) == []
+    # The party the claim is about is not its speaker.
+    news = spans_of(["Basically, if the neocloud bails on the loan, Nvidia has agreed to pay up to "
+                     "25 percent on some of these contracts."], outlet="The Verge")
+    g = Fact("f2", "Nvidia has agreed to pay up to 25 percent on some of these contracts if the "
+                   "neocloud bails on the loan.", "event", [1], attribution="The Verge",
+             voice="publisher")
+    assert credit.fact_voice_absorbed(g, news) == []
+
+
+def test_a_column_citing_its_own_outlets_reporting_is_advisory():
+    spans = spans_of(["The Oakland Roots folded, and it matters.",
+                      "As the Guardian reported in October, the club lost $3m last year."],
+                     genre_="opinion", author="Jane Roe")
+    got = credit.column_outlet_credit("The Guardian reported in October that the club lost $3m "
+                                      "last year.", spans)
+    assert got and got[0][1] is False
 
 
 # ----------------------------------------------------------- relative_time
@@ -363,6 +506,10 @@ def test_verify_turns_an_unbound_credit_into_a_blocking_defect():
     ("The Oakland Roots announced in early December that they were folding.", False),
     ("Meta expects to produce 20 million glasses this year.", False),
     ("Kimmel joked, \u201cI'll see you tomorrow\u201d.", False),
+    ("USA Today reported that the airline cancelled 1,200 flights.", False),
+    ("Kimmel competes with The Tonight Show for viewers.", False),
+    ("The plan was first reported by the BBC's Today programme.", False),
+    ("Today, Apple announced two new chips.", True),
 ])
 def test_relative_times_in_a_facts_own_words_are_sent_back(text, bad):
     f = Fact("f1", text, "claim", [1])
@@ -383,6 +530,41 @@ def test_people_keep_only_descriptors_the_article_writes():
     ], spans)
     assert list(got) == ["Robert Hart"]
     assert got["Robert Hart"].descriptor == "The Verge's London-based AI reporter"
+
+
+def test_a_descriptor_must_sit_next_to_its_persons_name():
+    from hyperfeed.stages import extract as ex
+    spans = spans_of(["Robert Hart spoke with Jane Doe, a mathematician at Oxford, about the results.",
+                      "Javed Shafi, 71, who co-owns the shop, said he was pleased.",
+                      "Republican Gov. George Deukmejian appointed him in 1990.",
+                      "Leander Schaerlaeckens is the author of The Long Game."])
+    got = ex.valid_people([
+        {"name": "Robert Hart", "descriptor": "a mathematician at Oxford", "span_id": 1},
+        {"name": "Jane Doe", "descriptor": "a mathematician at Oxford", "span_id": 1},
+        {"name": "Javed Shafi", "descriptor": "who co-owns the shop", "span_id": 2},
+        {"name": "George Deukmejian", "descriptor": "Republican Gov.", "span_id": 3},
+        {"name": "Leander Schaerlaeckens", "descriptor": "the author of The Long Game.", "span_id": 4},
+    ], spans)
+    assert sorted(got) == ["George Deukmejian", "Jane Doe", "Javed Shafi", "Leander Schaerlaeckens"]
+    assert got["George Deukmejian"].descriptor == "Republican Gov."
+    assert got["Leander Schaerlaeckens"].descriptor == "the author of The Long Game"
+
+
+def test_an_unsigned_columns_outlet_credit_becomes_the_column():
+    from hyperfeed.stages import extract as ex
+    source = Source("https://calmatters.org/commentary/x", "T", "CalMatters", "", "x",
+                    [Span(1, "x")], genre="opinion")
+    f = ex._finish(Fact("f1", "Newsom could still win.", "claim", [1], attribution="CalMatters",
+                        voice="publisher"), source, {})
+    assert (f.voice, f.attribution) == ("publisher", "the CalMatters opinion column")
+    verge = Source("https://www.theverge.com/x", "T", "The Verge", "", "x", [Span(1, "x")],
+                   genre="opinion")
+    g = ex._finish(Fact("f2", "Nvidia wins.", "claim", [1], attribution="The Verge",
+                        voice="publisher"), verge, {})
+    assert g.attribution == "the Verge opinion column"
+    # A column's own argument extracted with no party at all gets the column.
+    h = ex._finish(Fact("f3", "Nvidia wins.", "claim", [1], voice="publisher"), verge, {})
+    assert h.attribution == "the Verge opinion column"
 
 
 def test_a_columns_outlet_credit_becomes_its_author_and_people_attach():

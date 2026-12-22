@@ -104,16 +104,27 @@ def _narration(spans: list[Span]) -> list[str]:
     open in one span and close in a later one."""
     out, inside = [], False
     for s in spans:
-        buf = []
-        for ch in s.text:
+        buf, single = [], False
+        text = s.text
+        for k, ch in enumerate(text):
+            nxt = text[k + 1:k + 2]
             if ch == "“" or (ch == '"' and not inside):
                 inside = True
                 buf.append(" ")
             elif ch == "”" or (ch == '"' and inside):
                 inside = False
                 buf.append(" ")
+            elif ch == "‘" and not inside:
+                # British style quotes in single marks ("‘I thought I was
+                # going to die,’ said ..."); a closing ’ is one not followed by
+                # a letter, which tells it from an apostrophe.
+                single = True
+                buf.append(" ")
+            elif ch == "’" and single and not nxt.isalpha():
+                single = False
+                buf.append(" ")
             else:
-                buf.append(" " if inside else ch)
+                buf.append(" " if inside or single else ch)
         out.append("".join(buf))
         # A quotation left open at a span's end runs on only into a span
         # that does not open one of its own: reporters close it there.
@@ -122,7 +133,19 @@ def _narration(spans: list[Span]) -> list[str]:
     return out
 
 
+# The reporter's own acts of reporting, in a news dispatch: "told me", "I
+# asked the company", "I arrived at the factory gates". A column argues in
+# the first person; a dispatch only reports in it.
+_REPORTING_ACT_RE = re.compile(r"\b(?:told|tells|showed|shows|gave|give|sent|emailed|wrote\s+to)\s+me\b"
+                               r"|\bI\s+(?:asked|spoke|interviewed|visited|arrived|reached|contacted"
+                               r"|met|watched|saw|counted|called|emailed|reported|walked|drove"
+                               r"|travelled|traveled)\b|\b(?:said|says)\s+to\s+me\b"
+                               r"|\bwho\s+I\s+(?:spoke|talked)\b")
+
+
 def _first_singular(text: str) -> bool:
+    if _REPORTING_ACT_RE.search(text):
+        return False
     for m in _FIRST_SINGULAR_RE.finditer(text):
         if m.group(0) == "I" and _NOT_PRONOUN_I_RE.search(text[:m.start()]):
             continue
