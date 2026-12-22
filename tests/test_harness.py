@@ -366,6 +366,23 @@ def test_a_mutation_run_asks_the_reader_about_a_line_once(evaldir):
     assert muts and all("reader" in m and "granite" not in m for m in muts if not m.get("error"))
 
 
+def test_scoring_a_mutation_reads_only_the_mutated_line(evaldir):
+    """The unchanged line after it has a new line before it, and is not scored."""
+    stubs, asked, call = Stubs(), [], Stubs().call
+
+    def spy(purpose, messages, schema, *, name, **kw):
+        if name == "read":
+            asked.append(tuple(messages[1]["content"].rsplit("\n\nLine spoken before: ", 1)[1]
+                               .split("\nLine to check: ")))
+        return call(purpose, messages, schema, name=name, **kw)
+    stubs.call = spy
+    run_dir, _ = _run(stubs, with_mutations=True, packet_ids=["pkt-a"])
+    muts = files.read_json(run_dir / "packets" / "pkt-a.json")["mutations"]
+    mutated = {m["mutated"] for m in muts}
+    assert mutated & {line for _, line in asked}
+    assert not [q for q in asked if q[0] in mutated and q[1] not in mutated]
+
+
 def test_a_failed_reply_is_an_error_not_a_catch(evaldir):
     """Review of fix8/reader: with every reply about a mutated line cut off,
     recall read as if each had been caught."""
@@ -430,6 +447,8 @@ def test_novelty_shares_over_the_smaller_fact_and_folds_plurals():
      {"asked": 1, "accepted": 1, "names_cleared": 1}),
     ({"reader": {"ok": True}, "reader_reread": {"ok": False}},
      {"asked": 1, "accepted": 1, "reread": 1, "reread_refused": 1}),
+    ({"reader": {"ok": True}, "reader_reread": {"ok": False, "failure": "truncated: x"}},
+     {"asked": 1, "accepted": 1, "reread": 1, "reread_failed": 1}),
     ({"factcg": 0.2, "granite": {"supported": True}}, {}),       # a run made before the reader
 ])
 def test_reader_outcomes(verdicts, want):
@@ -498,10 +517,10 @@ def test_a_deleted_headline_is_restored_for_mutation_scoring():
 def test_a_failed_control_skips_mutations_without_killing_the_run(evaldir, monkeypatch):
     real = harness._verify
 
-    def verify(variant, facts, spans, ctx, *, scoring=False):
-        if scoring:   # the control is the first detection-only verification
+    def verify(variant, facts, spans, ctx, *, call=None, **kw):
+        if call is not None:   # the control is the first detection-only verification
             raise gateway.BudgetExhausted(3, gateway.TransportFault("gone", "connection"))
-        return real(variant, facts, spans, ctx, scoring=scoring)
+        return real(variant, facts, spans, ctx, call=call, **kw)
     monkeypatch.setattr(harness, "_verify", verify)
     run_dir, _ = _run(Stubs(), with_mutations=True, packet_ids=["pkt-a"])
     a = files.read_json(run_dir / "packets" / "pkt-a.json")

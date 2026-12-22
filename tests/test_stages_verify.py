@@ -556,22 +556,51 @@ def cascade(clean_checks, *sentences, bad=(PRICE,), **model):
 
 
 def test_an_accepted_line_is_read_again_behind_the_line_now_before_it(clean_checks):
-    why, model, out = cascade(clean_checks, SHIP, PRICE, FOUNDED, "Ada Moss runs Harbor Robotics.")
+    third = "The company was founded in 2019."
+    why, model, out = cascade(clean_checks, SHIP, PRICE, third, "Ada Moss runs Harbor Robotics.")
     assert why == ["", "figure_provenance", "", ""]
-    assert [q for q in model.asked() if q[1] == FOUNDED] == [(SHIP, FOUNDED), (PRICE, FOUNDED)]
+    assert [q for q in model.asked() if q[1] == third] == [(SHIP, third), (PRICE, third)]
     again = out.sentences[2].verdicts["reader_reread"]
     assert again["ok"] is True and again["before"] == SHIP
     assert "reader_reread" not in out.sentences[3].verdicts     # its line before stayed
 
 
+@pytest.mark.parametrize("before,named,pronoun", [
+    ("The idea of an Anglo-Welsh competition has been raised because the Prem is seeking to "
+     "expand to 12 teams for the 2029-30 season.",
+     "English Rugby Football Union chief executive Bill Sweeney said last month that he did not "
+     "yet understand how Welsh teams might legally leave the United Rugby Championship.",
+     "He also said he was wary of the complexities of the league becoming a cross-border "
+     "competition."),
+    ("Ministers from member states of the European Space Agency gave the green light to a "
+     "\u20ac260m fund during a summit in Rome on Tuesday.",
+     "Josef Aschbacher, the director general of the European Space Agency, said Europe has made "
+     "a historic decision.",
+     "He told ministers that an independent space programme could bring wider benefits."),
+])
+def test_a_pronoun_goes_with_the_line_that_named_it(clean_checks, before, named, pronoun):
+    """Review of fix8/reader, two stored stories: the reader took the name
+    from the article and accepted the pronoun line with nobody named."""
+    why, model, _ = cascade(clean_checks, before, named, pronoun, SHIP, bad=(named,), accept=True)
+    assert why == ["", "figure_provenance", "antecedent_deleted", ""]
+    assert (before, pronoun) not in model.asked()
+
+
 def test_a_line_refused_behind_its_new_line_before_is_deleted_and_so_on_down(clean_checks):
-    """Pronoun or not: "The company" and a credit rest on the line before too."""
+    """"The company" and a credit rest on the line before too."""
     third, last = "The company says it will grow.", "Harbor Robotics has 80 employees."
     why, model, _ = cascade(clean_checks, SHIP, PRICE, FOUNDED, third, last,
-                            read={(SHIP, FOUNDED): False, (SHIP, third): False})
+                            read={(SHIP, third): False})
     assert why == ["", "figure_provenance", "antecedent_deleted", "antecedent_deleted", ""]
-    assert {(PRICE, FOUNDED), (SHIP, FOUNDED), (FOUNDED, third), (SHIP, third),
+    assert {(PRICE, FOUNDED), (FOUNDED, third), (SHIP, third),
             (third, last), (SHIP, last)} <= set(model.asked())
+
+
+def test_an_unusable_reply_to_the_second_reading_deletes_under_its_own_reason(clean_checks):
+    last = "Harbor Robotics has 80 employees."
+    why, *_ = cascade(clean_checks, SHIP, PRICE, last, "Ada Moss runs Harbor Robotics.",
+                      read={(SHIP, last): gateway.Truncated("cut")})
+    assert why == ["", "figure_provenance", "reread_failed", ""]
 
 
 def test_a_judgment_that_points_at_a_deleted_line_goes_unread(clean_checks):
@@ -593,8 +622,14 @@ def test_a_pronoun_never_opens_the_story_after_deletions(clean_checks, second):
     assert ("", second) not in model.asked() and not out.dropped
 
 
-def test_a_new_opening_is_read_with_nothing_before_it(clean_checks):
-    named = "Harvey introduced Harvey Tenet, its first open model."
+@pytest.mark.parametrize("named", ["Harvey introduced Harvey Tenet, its first open model.",
+                                   "This week, Globex opened a plant in Ohio."])
+def test_a_new_opening_is_read_with_nothing_before_it(clean_checks, named):
+    # A time before the subject hides neither a pronoun nor "the company".
+    for line, reason in (("This week, it ships.", "antecedent_deleted"),
+                         ("This week, the company ships.", "opening_lost")):
+        why, *_ = cascade(clean_checks, SHIP, line, "Ada Moss runs Harbor Robotics.", bad=(SHIP,))
+        assert why == ["figure_provenance", reason, ""]
     why, model, _ = cascade(clean_checks, SHIP, named, "Ada Moss runs Harbor Robotics.", bad=(SHIP,))
     assert why == ["figure_provenance", "", ""] and ("", named) in model.asked()
     why, *_ = cascade(clean_checks, SHIP, named, "Ada Moss runs Harbor Robotics.", bad=(SHIP,),

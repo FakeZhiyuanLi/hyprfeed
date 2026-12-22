@@ -46,8 +46,9 @@ v1 lessons applied here:
   is wrong on the day the briefing plays (checks.facts relative_time sends
   it back). Not converted to a date: the trial converted "the week before
   last" to "in early December" and "on Tuesday" to "15 December 2026", and
-  FactCG, whose premise carries no publication date, deleted both lines,
-  one of them a story's opening. A people list gives each person the
+  verification then deleted both lines, one of them a story's opening (its
+  judge was not given the publication date; the reader is, and conversion
+  has not been tried again). A people list gives each person the
   descriptor the article gives them, copied verbatim and checked as a
   substring of the span it cites (an invented "a mathematician" for The
   Verge's reporter shipped). Roles allegation, response and thesis mark

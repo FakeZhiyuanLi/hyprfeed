@@ -62,7 +62,7 @@ from hyperfeed.checks import numbers
 from hyperfeed.eval import mutations as mutation_lib
 from hyperfeed.eval import packets as packet_lib
 from hyperfeed.providers import gateway
-from hyperfeed.records import Fact, Packet, Span, Variant, check_spans, to_dict
+from hyperfeed.records import BYLINE_SPAN_ID, Fact, Packet, Span, Variant, check_spans, to_dict
 from hyperfeed.stages import extract as extract_stage
 from hyperfeed.stages import verify as verify_stage
 from hyperfeed.stages import write as write_stage
@@ -346,11 +346,11 @@ class _Stage:
 
 
 def _verify(variant: Variant, facts: dict[str, Fact], spans: dict[int, Span], ctx: _Context,
-            *, scoring: bool = False) -> Variant:
+            *, call=None, memo: dict | None = None) -> Variant:
     return verify_stage.verify_variant(
-        variant, facts, spans, call=ctx.scoring_call if scoring else ctx.call,
+        variant, facts, spans, call=call or ctx.call,
         title=ctx.title, published=ctx.published, article_text=ctx.article_text,
-        reader_memo=ctx.reader_memo)
+        reader_memo=ctx.reader_memo if memo is None else memo)
 
 
 def _variant(kind: str, story_id: str, offered: list[Fact], title: str, facts: dict[str, Fact],
@@ -436,6 +436,27 @@ def _other_packet(packet: Packet, pool: list[Packet]) -> Packet | None:
     return None
 
 
+def _verify_mutated(mutated: Variant, line: str, facts: dict[str, Fact],
+                    spans: dict[int, Span], ctx: _Context) -> Variant:
+    """Verify a mutated story, asking the reader only about the mutated line,
+    the one that is scored. The line after it has a new line before it, so it
+    would be asked too, five times as often as the mutated ones. Its made-up
+    answer never reaches the memo real verifications read."""
+    def scored(asked: str) -> bool:
+        return line.endswith(asked)       # the reader is given it without the story's frame
+
+    def call(purpose, messages, schema, *, name, **kw):
+        if name == "read" and not scored(messages[-1]["content"].rsplit("\nLine to check: ", 1)[1]):
+            return {"assertions": [{"assertion": "not scored", "verdict": "stated",
+                                    "evidence": [i for i in spans if i != BYLINE_SPAN_ID][:1]}]}
+        return ctx.scoring_call(purpose, messages, schema, name=name, **kw)
+
+    memo = dict(ctx.reader_memo)
+    out = _verify(mutated, facts, spans, ctx, call=call, memo=memo)
+    ctx.reader_memo.update((q, a) for q, a in memo.items() if scored(q[1]))
+    return out
+
+
 def _story_checks(variant: Variant) -> set[str]:
     return {d.get("check") for d in _detail({"detail": variant.detail}).get("story_defects", [])}
 
@@ -469,7 +490,7 @@ def score_mutations(packet: Packet, verified: Variant, facts: dict[str, Fact],
     if not muts:
         return {"skipped": "no mutation applied", "other": other.id if other else None}, []
     try:
-        control = _verify(clean, facts, spans, ctx, scoring=True)
+        control = _verify(clean, facts, spans, ctx, call=ctx.scoring_call)
     except CODE_BUGS:
         raise
     except Exception as exc:  # without a control nothing can be scored
@@ -487,7 +508,7 @@ def score_mutations(packet: Packet, verified: Variant, facts: dict[str, Fact],
                  "confounded": m.original.idx in flagged}
         try:
             mutated, pos = apply_mutation(clean, m)
-            got = _verify(mutated, facts, spans, ctx, scoring=True)
+            got = _verify_mutated(mutated, m.mutated.text, facts, spans, ctx)
         except CODE_BUGS:
             raise
         except Exception as exc:
@@ -705,18 +726,19 @@ def summarise(records: list[dict]) -> dict:
 # asked = accepted + refused + failed. ("checks" counts its calls instead, and
 # a mutation run's are among them.)
 READER_COUNTS = ("asked", "accepted", "refused", "failed", "names_cleared",
-                 "memo_reused", "reread", "reread_refused")
+                 "memo_reused", "reread", "reread_refused", "reread_failed")
 
 
 def reader_outcomes(verdicts: dict) -> Counter:
     """One line's counts. failed: no usable reply, so the line blocked.
     names_cleared: accepted over name_from_elsewhere. reread: asked again
-    after the line before was deleted."""
+    after the line before was deleted (reread_failed: no usable reply)."""
     out: Counter = Counter()
     again = verdicts.get("reader_reread")
     if again:
         out["reread"] += 1
-        out["reread_refused"] += not again["ok"]
+        if not again["ok"]:
+            out["reread_failed" if again.get("failure") else "reread_refused"] += 1
     r = verdicts.get("reader")
     if not r:
         return out

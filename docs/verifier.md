@@ -27,10 +27,12 @@ Its answer is final:
 - Malformed or cut-off reply: the line blocks. Transport errors propagate.
 
 After the one repair, what still fails is deleted, and a kept line whose line
-before was deleted is settled again, in order. One the reader accepted is read
-behind the line now before it, and deleted as `antecedent_deleted` when refused.
-One that now opens the story on a pronoun goes unread, as does a judgment with a
-pronoun subject. One that opens it on "The company" goes as `opening_lost`.
+before was deleted is settled again, in order. One with a pronoun subject goes
+unread as `antecedent_deleted`: the reader takes the missing name from the
+article and accepts it. One that now opens the story on "The company" goes as
+`opening_lost`. Any other the reader accepted is read behind the line now before
+it, and deleted when refused (`antecedent_deleted`) or when the reply is
+unusable (`reread_failed`).
 
 Up to `config.READER_CONCURRENCY` calls run at once for one story. Answers are
 remembered per article by (line before, line): across the repair round, and in
@@ -39,8 +41,8 @@ the eval harness across a run.
 On the record: `verdicts["reader"]` (`ok`, `assertions`, `seconds`; `failure`
 for an unusable reply, `cached` for a remembered one), `reader_reread`, and
 `detail["reading"]` (calls and wall seconds for the story). The harness counts
-them under `reader`. In a mutation run a line that only a failed reply blocked
-is an error, not a catch.
+them under `reader`. In a mutation run only the mutated line is read, and a line
+that only a failed reply blocked is an error, not a catch.
 
 The prompt and the schema are pinned by a test. Changing either means measuring
 again. Measured 2026-12-22 on 700 labelled lines (`second-reader/` in the eval

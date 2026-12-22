@@ -22,8 +22,9 @@ One round (_check_round; verify_variant runs at most two):
 
 Then ONE repair: every blocking defect goes to the writer as DATA next to the
 draft, the reply must not echo the checker's words, and the round runs again.
-Whatever still fails is deleted. A line whose line before was deleted is read
-again behind the one a listener now hears (_after_deletions). Fewer than
+Whatever still fails is deleted. A line whose line before was deleted goes with
+it when its subject is a pronoun, and is read again behind the one a listener
+now hears otherwise (_after_deletions). Fewer than
 config.MIN_FACT_SENTENCES fact sentences left drops the story as
 "unverifiable".
 
@@ -115,9 +116,15 @@ def opening_pronoun_alone(text: str) -> bool:
     return not clause
 
 
+# "This week, Globex opened ...": a time, not a subject that points back.
+_THIS_WEEK_RE = re.compile(
+    rf"^\W*{_OPENERS}(?:this|these)\s+(?:morning|afternoon|evening|week|weekend|month|quarter"
+    r"|year|spring|summer|autumn|fall|winter|days)\s*,", re.IGNORECASE)
+
+
 def opens_on_pronoun(text: str) -> bool:
     """opening_pronoun_alone, or any demonstrative first ("That marks a
-    decline, not a gain."). For a line a deletion left with nothing before it."""
+    decline, not a gain."). For a line whose line before was deleted."""
     return opening_pronoun_alone(text) or bool(
         _OPENING_PRONOUN_RE.match((text or "").replace("\u2019", "'")))
 
@@ -997,12 +1004,14 @@ _CUT_HYPHEN_RE = re.compile(r"[-\u00ad\u2010\u2011\u2013\u2014]\s*$")
 def _after_deletions(sentences: list[Sentence], reader: _Reader) -> None:
     """Settle, in order, each kept line whose line before was deleted: every
     verdict on it was about the two lines together, and a listener now hears
-    it behind another one, or first. Opening the story now, it is deleted when
-    it points back (antecedent_deleted) or names no subject (opening_lost:
-    twenty stored stories opened on "The company ..."). A line the reader
-    accepted is read again behind the line now before it, pronoun or not: the
-    deleted line may have said whose company, or whose word, it was. A
-    judgment is never read, so one with a pronoun subject goes."""
+    it behind another one, or first. A pronoun subject goes unread
+    (antecedent_deleted): the reader fills in the name from the article, and
+    accepted "He told ministers ..." with nobody named before it. Opening the
+    story now, a line that names no subject goes too (opening_lost: twenty
+    stored stories opened on "The company ..."). Any other line the reader
+    accepted is read again behind the line now before it: the deleted one may
+    have said whose company, or whose word, it was. Refused, it goes
+    (antecedent_deleted, or reread_failed when the reply was unusable)."""
     kept, gone = "", False      # the last kept line; was the line just before deleted?
     for s in sentences:
         if s.deleted:
@@ -1010,16 +1019,16 @@ def _after_deletions(sentences: list[Sentence], reader: _Reader) -> None:
             continue
         why = ""
         if gone:
-            if not kept and opens_on_pronoun(s.text):
+            subject = _THIS_WEEK_RE.sub("", s.text)
+            if opens_on_pronoun(subject):
                 why = "antecedent_deleted"
-            elif not kept and orphan_opening(s.text):
+            elif not kept and orphan_opening(subject):
                 why = "opening_lost"
             elif s.verdicts.get("reader"):
                 [answer] = reader([(kept, s.text)])
                 s.verdicts["reader_reread"] = dict(answer, before=kept)
-                why = "" if answer["ok"] else "antecedent_deleted"
-            elif has_pronoun_subject(s.text):
-                why = "antecedent_deleted"
+                if not answer["ok"]:
+                    why = "reread_failed" if answer.get("failure") else "antecedent_deleted"
         if why:
             s.deleted, s.delete_reason = True, why
         else:

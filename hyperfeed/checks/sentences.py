@@ -944,9 +944,8 @@ def _interviewee(name: str, spans: dict[int, Span]) -> bool:
 
 
 # ------------------------------------------------------- invented specifics
-# Details a writer appends that the model step waves through: Granite reads
-# "..., the company said in a statement on Monday." as grounded whenever the
-# body is, and baseline 5 shipped 13 such tails over FactCG's failure. Each
+# Details a writer appends that a model judge waved through: baseline 5 shipped
+# 13 tails like "..., the company said in a statement on Monday.". Each
 # check below is licensed by the WHOLE article (attribution usually sits in
 # another paragraph from the fact it covers), and each claim pattern is
 # narrow on purpose: these veto without a model, so every real sentence in
