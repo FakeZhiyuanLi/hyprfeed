@@ -217,7 +217,7 @@ _NO_NAME = frozenset("he she it they we i you who this that these those one".spl
 # phrase, or after the clause it closes.
 _UNNAMED_VOICE_RE = re.compile(
     r"(?:^|,\s+|[\"\u201d]\s*)(?P<who>(?:[A-Za-z][\w'\u2019-]*\s+){1,8}?)(?:(?:also|now|later|still)\s+)?"
-    r"(?P<verb>says?|said|argues?|argued|claim(?:ed)?|warns?|warned|believes?|believed|thinks?"
+    r"(?P<verb>says?|said|argues?|argued|claim(?:ed)?|warns?|warned|believes?|believed|thinks?(?!\s+tank)"
     r"|fear(?:ed)?|contends?|contended|complains?|complained|alleges?|alleged|insists?|insisted"
     r"|object(?:ed)?|counter(?:ed)?|disagrees?|disagreed|worry)\b"
     r"|(?:\b[Aa]ccording\s+to|[,\"\u201d]\s*(?:says|said))\s+(?P<whom>[a-z][\w'\u2019-]*(?:\s+[a-z][\w'\u2019-]*){0,4})")
@@ -226,13 +226,18 @@ _ALSO_NOUNS = frozenset("claim fear object counter worry".split())
 _PLURAL_RE = re.compile(r"(?:[a-z]{2,}(?<!['\u2019])s|people|staff|police|men|women|children)$", re.I)
 # Not a subject: it holds a verb or opens a clause, or it is only a determiner.
 _NOT_SUBJECT_RE = re.compile(r"\b(?:that|which|what|how|why|when|where|whether|if|because|to|not)\b"
-                             r"|\b(?:the|an?|this|its|their|our|no|any|every)$", re.I)
-# The party, or its own people or document, spoken of without its name.
-_PARTY_NOUN_RE = re.compile(
-    r"^(?:(?:the|this|its|their|our)\s+(?:(?!other|rival|second|same)[\w-]+\s+)?(?:company|firm|startup"
+                             r"|\b(?:the|an?|this|its|their|our|no|any|every|and|but|or|then|so)$", re.I)
+# The party, or its own people or document, spoken of without its name: the
+# whole subject ("The company says"), or the end of one ("a move the company
+# says is final"), but not "critics of the company".
+_PARTY_NOUN = (
+    r"(?:(?:the|this|its|their|our)\s+(?:(?!other|rival|second|same)[\w-]+\s+)?(?:company|firm|startup"
     r"|lab|maker|publisher|museum|university|institute|organi[sz]ation|team|researchers|authors"
     r"|engineers|spokes\w+|post|blog|release|statement|announcement|report|paper|study|account"
-    r"|article|page|column)(?=$|\s+(?:in|on|at|for|from|and)\b)|(?:it|they|we|i|you|these|those|who)\b)",
+    r"|article|page|column|spec|guide|policy|website)(?=$|\s+(?:in|on|at|for|from|and)\b)"
+    r"|(?:it|they|we|i|you|these|those|who)\b)")
+_PARTY_NOUN_RE = re.compile(
+    rf"^{_PARTY_NOUN}|(?:^|\s)(?!(?:of|at|for|from|in|to|with|by|against|about)\b)[\w'\u2019-]+\s+{_PARTY_NOUN}$",
     re.I)
 
 
@@ -255,7 +260,7 @@ def _unnamed_voice(text: str, party: str) -> bool:
                 _NOT_SUBJECT_RE.search(who)
                 or m.group("verb") in _ALSO_NOUNS and not _PLURAL_RE.search(who)):
             continue
-        if not _PARTY_NOUN_RE.match(who) and not _party_named(who, party):
+        if not _PARTY_NOUN_RE.search(who) and not _party_named(who, party):
             return True
     return False
 

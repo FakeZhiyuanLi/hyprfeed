@@ -13,7 +13,10 @@ the same name and where neither is a plain shortening of the other ("Google"
 for "Google DeepMind" is a shortening; "Gemini Robotics 2" for "Gemini
 Robotics ER 2" is not). A name sharing nothing with the source's is more
 likely honest paraphrase than misattribution, and a deterministic veto has
-to be right every time, so it declines the ambiguous case.
+to be right every time, so it declines the ambiguous case. A leading token
+that is a place ("California", "English") is not a shared name either
+(place_led): the sentence checks ask about such names as names never
+written, not as near misses.
 
 Names: multi-word runs of capitalised tokens, single-token org and product
 names ("Grok", "Meta", "OpenAI", "iPhone"), hyphenated or versioned
@@ -540,6 +543,41 @@ def _shortening(a: str, b: str) -> bool:
     return long_[:len(short)] == short
 
 
+# Places and their adjectives. A name that shares only one of these as its
+# leading token with another shares a place, not a name: baseline 7 judged
+# "California Supreme Court" a near miss of "California Anti-Death Penalty
+# Coalition" and "English Rugby Football Union" one of "English Prem".
+_PLACES = frozenset("""
+alabama alaska arizona arkansas california colorado connecticut delaware florida
+georgia hawaii idaho illinois indiana iowa kansas kentucky louisiana maine maryland
+massachusetts michigan minnesota mississippi missouri montana nebraska nevada ohio
+oklahoma oregon pennsylvania tennessee texas utah vermont virginia washington
+wisconsin wyoming
+america american americas britain british england english scotland scottish wales
+welsh ireland irish northern uk us usa europe european eu asia asian africa african
+australia australian canada canadian mexico mexican brazil brazilian argentina
+china chinese japan japanese korea korean india indian pakistan russia russian
+ukraine ukrainian france french germany german italy italian spain spanish portugal
+dutch netherlands belgium belgian swiss switzerland austria austrian sweden swedish
+norway norwegian denmark danish finland finnish poland polish greece greek turkey
+turkish israel israeli iran iranian iraq saudi egypt egyptian nigeria nigerian kenya
+taiwan taiwanese singapore vietnam indonesia philippines thailand
+london paris berlin tokyo beijing moscow brussels dublin edinburgh rome madrid
+sydney toronto chicago boston seattle atlanta dallas houston miami denver phoenix
+detroit oakland sacramento manhattan brooklyn hollywood
+federal national state global international
+""".split())
+
+
+def place_led(a: str, b: str) -> bool:
+    """Do `a` and `b` share ONLY a leading place word ("California Supreme
+    Court" / "California Anti-Death Penalty Coalition")?"""
+    ta, tb = _norm_tokens(a), _norm_tokens(b)
+    if not ta or not tb or ta[0] != tb[0] or ta[0] not in _PLACES:
+        return False
+    return len(ta) < 2 or len(tb) < 2 or ta[1] != tb[1]
+
+
 def near_miss(name: str, candidates: Iterable[str], *,
               known: Iterable[str] | None = None) -> str | None:
     """The candidate `name` nearly is, or None.
@@ -632,6 +670,8 @@ if __name__ == "__main__":
     assert near_miss("Gemini Robotics 2", ["Gemini Robotics ER 2"]) == "Gemini Robotics ER 2"
     assert near_miss("ER 2", ["Gemini Robotics ER 2"]) is None
     assert near_miss("Google", ["Google DeepMind"]) is None
+    assert place_led("California Supreme Court", "California Anti-Death Penalty Coalition")
+    assert not place_led("Gemini Robotics 2", "Gemini Robotics ER 2")
     assert near_miss("Ars Technica", ["Gemini Robotics ER 2"]) is None
     spans = [Span(1, "Gemini Robotics 2 includes three models."),
              Span(2, "Gemini Robotics ER 2 identifies key moments with almost "

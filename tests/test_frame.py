@@ -200,6 +200,10 @@ def test_the_party_is_named_again_after_someone_else_speaks():
     ("Northwind Cloud's engineers say the button is safe.", False),
     ("The outage changed which tools customers say they trust.", False),
     ("The claim is false.", False),
+    ("The button is out, a move the company says is final.", False),
+    ("The button is out, a tool it says is safe.", False),
+    ("The spec goes further, and says the button should be locked.", False),
+    ("The ostensible think tank praised the button.", False),
     ("The company denied that claim.", False),
     ("The button is ready.", False),
 ])
@@ -695,7 +699,7 @@ def test_under_the_frame_a_publisher_line_may_say_who_believes_it(asana):
     frame) it is the customer's view inside that credit, as fix6 reads
     "OpenAI says ... Asana believes"."""
     facts, spans = asana
-    line = "The experience changed which projects Asana believes are practical to take on."
+    line = "After the experience, Asana believes other projects are practical to take on."
     bare = vf._check_sentence(Sentence(0, line, "fact", ["f3"]), facts, spans, None)
     assert any(d.check == "speaker_swap" and d.blocking for d in bare)
     out = verify(framed([("Asana removed Enzyme in two weeks with Codex.", ["f1"]),
@@ -805,3 +809,57 @@ def test_the_noun_notes_credits_no_one():
     line = "Asana's team used Codex to connect meeting notes, decisions and guidelines."
     assert wr._uncredited(line, [f]) == [f]
     assert wr._uncredited("OpenAI notes that Asana's team used Codex.", [f]) == []
+
+
+def test_the_frame_with_the_causal_check_and_the_second_look():
+    """fix7/premise and fix7/frame on one story: the opening joins two facts
+    with a cause no source sentence states and is deleted, a line the premise
+    states as we is kept by the second look, and the frame is spoken before
+    that line, which was scored without it."""
+    spans = {0: Span(0, "This article was published by OpenAI."),
+             1: Span(1, "Contoso opened its Ashford warehouse on June 3."),
+             2: Span(2, "Nobody expected much of the pilot."),
+             3: Span(3, "Dockworkers in Lisbon tested a new badge reader."),
+             4: Span(4, "We wrote the inventory software in two weeks."),
+             5: Span(5, "The software cost about $12,000.")}
+    facts = {f.id: check_fact(f, spans) for f in [
+        Fact("f1", "Contoso opened its Ashford warehouse on June 3.", "event", [1],
+             names=["Contoso", "Ashford"]),
+        Fact("f2", "Dockworkers in Lisbon tested a new badge reader.", "event", [3], names=["Lisbon"]),
+        Fact("f3", "OpenAI wrote the inventory software in two weeks.", "event", [4],
+             voice="publisher", attribution="OpenAI", names=["OpenAI"]),
+        Fact("f4", "The software cost about $12,000.", "figure", [5], voice="publisher",
+             attribution="OpenAI")]}
+    assert all(f.ok for f in facts.values()), {k: f.checks for k, f in facts.items()}
+    caused = ("Contoso opened its Ashford warehouse because dockworkers in Lisbon tested a new "
+              "badge reader.")
+    ours = "Inventory software was written in two weeks."
+    cost = "The software cost about $12,000 last week."
+    pairs = []
+
+    def factcg(asked):
+        pairs.extend(asked)
+        return [0.2 if c == ours and not p.startswith("This article") else 0.9 for p, c in asked]
+
+    def call(purpose, messages, schema, *, name, **kw):
+        if name == "causal_link":
+            items = json.loads(messages[-1]["content"].split("Items:\n", 1)[1])
+            assert [it["sentence"] for it in items] == [caused]
+            return {"items": [{"i": 0, "cause": "a", "effect": "b", "evidence": "",
+                               "link": "not_stated"}]}
+        assert name == "repair", name
+        raise gateway.BadJSON("x", "{")
+
+    v = Variant("s1", "full", list(facts), "Contoso opened its Ashford warehouse", [],
+                [Sentence(0, caused, "fact", ["f1", "f2"]), Sentence(1, ours, "fact", ["f3"]),
+                 Sentence(2, cost, "fact", ["f4"])], frame=FRAME, frame_party="OpenAI")
+    out = vf.verify_variant(v, facts, spans, call=call, factcg=factcg,
+                            granite=lambda d, c: {"supported": d.startswith("This article")},
+                            granite_budget=vf.GraniteBudget())
+    first, second, third = out.sentences
+    assert first.deleted and first.verdicts["blocking"] == ["causal_link"]
+    assert second.text == FRAME + " " + ours and not second.deleted
+    assert second.verdicts["speaker_context"]["granite"]["supported"]
+    assert third.text == cost and not third.deleted
+    assert json.loads(out.detail)["frame"]["sentence"] == 1
+    assert not any(FRAME in c for _, c in pairs)

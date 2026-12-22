@@ -54,10 +54,13 @@ class Model:
     decontext_retry call; a sentence it does not name gets its decontext
     answer again (a model that repeats itself)."""
 
-    def __init__(self, decontext=None, repair=None, retry=None):
+    def __init__(self, decontext=None, repair=None, retry=None, causal=None):
         self.decontext = decontext or {}
         self.retry = retry or {}
         self.repair = list(repair or [])
+        # causal_link: sentence -> "stated" | "not_stated" (default stated),
+        # or an Exception raised for the whole call.
+        self.causal = causal or {}
         self.calls = []
 
     def __call__(self, purpose, messages, schema, *, name, **kw):
@@ -77,6 +80,12 @@ class Model:
                 if answer is not None:  # None: leave this item out of the reply
                     out.append({"i": item["i"], "standalone": answer[0], "kind": answer[1]})
             r = {"items": out}
+        elif name == "causal_link":
+            if isinstance(self.causal, Exception):
+                raise self.causal
+            items = json.loads(messages[-1]["content"].split("Items:\n", 1)[1])
+            r = {"items": [{"i": it["i"], "cause": "c", "effect": "e", "evidence": "",
+                            "link": self.causal.get(it["sentence"], "stated")} for it in items]}
         else:
             assert name == "repair"
             r = self.repair.pop(0)
@@ -998,7 +1007,9 @@ def test_deleting_an_antecedent_deletes_the_pronoun_sentence_after_it(clean_chec
                            ("That makes it a young company.", "context", []),
                            ("The company has 80 employees.", "fact", ["f3"])])
     clean_checks["bad"]["The arm costs $4,000."] = "figure_provenance"
-    model = Model(decontext={"It was founded in 2019.": ("Harbor was founded in 2019.", "claim"),
+    # A descriptive subject is never spoken in the pronoun's place.
+    model = Model(decontext={"It was founded in 2019.": ("The arm maker was founded in 2019.",
+                                                         "claim"),
                              "That makes it a young company.": ("Harbor is a young company.", "judgment")},
                   repair=[gateway.Truncated("cut")])
     out, *_ = run(v, model=model)
@@ -1006,6 +1017,82 @@ def test_deleting_an_antecedent_deletes_the_pronoun_sentence_after_it(clean_chec
         (False, ""), (True, "figure_provenance"), (True, "antecedent_deleted"),
         (True, "antecedent_deleted"), (False, "")]
     assert not out.dropped
+
+
+# A kept line that names Harbor Robotics without making it the subject.
+_PARK = "Ada Park says Harbor Robotics will ship its Tern 3 arm in March."
+
+
+def _cascade(clean_checks, third, standalone, *, bad_rewrite=False, first=None):
+    v = variant(sentences=[(first or "Harbor Robotics will ship its Tern 3 arm in March.", "fact",
+                            ["f1"]),
+                           ("The arm costs $4,000.", "fact", ["f2"]),
+                           (third, "fact", ["f3"])])
+    clean_checks["bad"]["The arm costs $4,000."] = "figure_provenance"
+    if bad_rewrite:
+        clean_checks["bad"][standalone] = "name_from_elsewhere"
+    model = Model(decontext={third: (standalone, "claim")}, repair=[gateway.Truncated("cut")])
+    out, *_ = run(v, model=model)
+    return out.sentences[2]
+
+
+def test_a_passed_rewrite_naming_an_earlier_subject_is_spoken_instead(clean_checks):
+    """Baseline 7 cut Aschbacher's "He said every year of delay ..." when the
+    line before went, though its rewrite "Aschbacher said ..." had passed."""
+    s = _cascade(clean_checks, "It was founded in 2019.", "Harbor Robotics was founded in 2019.",
+                 first=_PARK)
+    assert not s.deleted and s.text == "Harbor Robotics was founded in 2019."
+    assert s.verdicts["antecedent_deleted_but"]["spoken"] == "It was founded in 2019."
+
+
+@pytest.mark.parametrize("third, standalone, kw", [
+    # The rewrite fails a deterministic check as a spoken line.
+    ("It was founded in 2019.", "Harbor Robotics was founded in 2019.", {"bad_rewrite": True}),
+    # A pronoun left in the line still points past the deleted one.
+    ("He said it is hard to control.", "Harbor Robotics said it is hard to control.", {}),
+    # A name no kept line has given the listener.
+    ("He was founded in 2019.", "Bo Smith was founded in 2019.", {}),
+])
+def test_a_rewrite_is_not_spoken_unless_it_stands_alone(clean_checks, third, standalone, kw):
+    s = _cascade(clean_checks, third, standalone, first=_PARK, **kw)
+    assert s.deleted and s.delete_reason == "antecedent_deleted"
+
+
+def test_a_pronoun_that_still_lands_on_the_kept_line_before_is_kept(clean_checks):
+    """Harvey's "It also incorporates ..." after a deleted line: the rewrite
+    names Harvey Tenet, the subject of the kept line before it."""
+    s = _cascade(clean_checks, "It also has a gripper.", "Harvey Tenet also has a gripper.",
+                 first="According to Harvey, Harvey Tenet ships in March.")
+    assert not s.deleted and s.text == "It also has a gripper."
+    assert s.verdicts["antecedent_deleted_but"] == {"resolved_by": 0}
+
+
+def test_an_expletive_it_has_nothing_to_resolve(clean_checks):
+    s = _cascade(clean_checks, "It is unclear how many arms will ship.",
+                 "It is unclear how many arms will ship.")
+    assert not s.deleted and s.verdicts["antecedent_deleted_but"] == {"expletive": True}
+
+
+@pytest.mark.parametrize("third", [
+    "It is likely to cost less than $1,000.",
+    "It is unlikely to ship before 2027.",
+    "It was easy to set up in testing.",
+    "It is hard to repair without special tools.",
+    "It was difficult to tell apart from a human.",
+    "It is possible to run entirely offline.",
+])
+def test_an_it_before_an_infinitive_refers_to_the_deleted_line(clean_checks, third):
+    """Review of fix7/vetoes: "It is hard to repair" is the deleted line's
+    gripper, and the rewrite said so; kept, it would be spoken about the
+    arm in the line before."""
+    s = _cascade(clean_checks, third, third.replace("It ", "The arm's gripper ", 1))
+    assert s.deleted and s.delete_reason == "antecedent_deleted", s
+
+
+def test_an_it_the_rewrite_resolved_is_not_expletive(clean_checks):
+    s = _cascade(clean_checks, "It is unclear whether it will ship.",
+                 "Whether the arm's gripper will ship is unclear.")
+    assert s.deleted and s.delete_reason == "antecedent_deleted", s
 
 
 def test_failing_headline_is_removed(clean_checks):
@@ -1190,7 +1277,8 @@ def test_a_story_defect_repeating_a_sentence_defect_counts_once(clean_checks):
 QUOTED = re.compile(r'["“][^"”\n]*\s[^"”\n]*["”]')
 
 
-@pytest.mark.parametrize("prompt", [vf.DECONTEXT_SYSTEM, vf.DECONTEXT_RETRY_SYSTEM, vf.REPAIR_SYSTEM])
+@pytest.mark.parametrize("prompt", [vf.DECONTEXT_SYSTEM, vf.DECONTEXT_RETRY_SYSTEM, vf.REPAIR_SYSTEM,
+                                    vf.CAUSAL_SYSTEM])
 def test_prompts_have_no_worked_examples(prompt):
     assert QUOTED.findall(prompt) == []
     for marker in ("for example", "e.g.", "such as", "for instance", "like this"):
@@ -1685,3 +1773,363 @@ def test_a_cut_headline_whose_repair_fails_falls_back_to_a_bullet(clean_checks):
     d = json.loads(out.detail)
     assert d["headline_deleted"] == CUT_HEADLINES[0] and "headline_cut" in d["headline"]["blocking"]
     assert out.headline == "The Tern 3 ships in March."
+
+
+# ------------------------------------------------- fix7/premise: speaker context
+# The second look: a line failing on entailment ALONE is scored once more with
+# the byline (and who "we" is) in front of its premise, and both models must
+# pass it. Nothing else changes.
+
+PUB_SPANS = {
+    0: Span(0, "This article was published by Harbor Robotics."),
+    1: Span(1, "Harbor Robotics ships its Tern 3 arm in March."),
+    2: Span(2, "The Tern 3 is an arm that we built with Oslo Labs for small shops."),
+    3: Span(3, "It was becoming a bottleneck for our customers."),
+    4: Span(4, "\u201cWe love it,\u201d said Ada Moss of Oslo Labs."),
+}
+PUB_FACTS = {
+    "f1": Fact("f1", "Harbor Robotics will ship the Tern 3 arm in March.", "event", [1]),
+    "f2": Fact("f2", "Harbor Robotics built the Tern 3 with Oslo Labs for small shops.", "event", [2]),
+    "f3": Fact("f3", "The old arm was becoming a bottleneck for customers.", "claim", [3]),
+}
+BUILT = "Harbor Robotics built the Tern 3 with Oslo Labs for small shops."
+BYLINE = "This article was published by Harbor Robotics."
+
+
+def pub_run(sentence, fact_ids, *, factcg, granite=None, model=None, budget=None,
+            spans=None, facts=None):
+    v = Variant("s1", "full", ["f1", "f2", "f3"], "Harbor ships the Tern 3 in March",
+                [Sentence(0, "The Tern 3 ships in March.", "fact", ["f1"])],
+                [Sentence(0, "Harbor Robotics ships the Tern 3 arm in March.", "fact", ["f1"]),
+                 Sentence(1, sentence, "fact", fact_ids)])
+    granite = granite or Granite()
+    model = model or Model(repair=[gateway.BadJSON("x", "{")])
+    budget = budget if budget is not None else vf.GraniteBudget()
+    out = vf.verify_variant(v, facts or PUB_FACTS, spans or PUB_SPANS, call=model, factcg=factcg,
+                            granite=granite, granite_budget=budget)
+    return out.sentences[1], factcg, granite, model, budget
+
+
+def test_publisher_context_says_who_we_is_only_outside_quotes():
+    head = vf.publisher_context([BUILT], [1, 2, 3], PUB_SPANS)
+    assert head.startswith(BYLINE) and "we, us and our mean Harbor Robotics" in head
+    # A quoted we is the speaker's, not the publisher's.
+    assert vf.publisher_context(["Oslo Labs loves it."], [4], PUB_SPANS) == ""
+    # A line crediting the publisher by name gets the byline alone.
+    assert vf.publisher_context(["Harbor Robotics says it ships in March."], [1], PUB_SPANS) == BYLINE
+    assert vf.publisher_context(["The arm ships in March."], [1], PUB_SPANS) == ""
+    # Already in the premise, or no byline: nothing to add.
+    assert vf.publisher_context([BUILT], [0, 2], PUB_SPANS) == ""
+    assert vf.publisher_context([BUILT], [2], {k: s for k, s in PUB_SPANS.items() if k}) == ""
+
+
+def test_dropped_hedges_reads_the_sentence_the_claim_rests_on():
+    texts = [PUB_SPANS[2].text, PUB_SPANS[3].text]
+    assert vf.dropped_hedges("The old arm had become a bottleneck for customers.", texts) == ["becoming"]
+    assert vf.dropped_hedges("The old arm was becoming a bottleneck for customers.", texts) == []
+    # A hedge in a neighbouring sentence the claim does not rest on is not its hedge.
+    assert vf.dropped_hedges(BUILT, texts) == []
+
+
+def test_dropped_hedges_reads_every_sentence_a_fused_claim_rests_on():
+    """Stored run 20261221T133451Z: the removal sentence matches best, and
+    the blocker comes from the next sentence, which says was becoming."""
+    texts = ["Codex helped Asana's engineers remove Enzyme, an outdated testing system.",
+             "Their old testing tool, Enzyme, had fallen out of active maintenance and was "
+             "becoming a blocker to modernizing Asana's frontend stack."]
+    fused = ("Codex helped Asana's engineers remove Enzyme, an outdated testing system that had "
+             "become a blocker to modernizing the frontend stack, according to OpenAI.")
+    assert vf.dropped_hedges(fused, texts) == ["becoming"]
+    assert vf.dropped_hedges(fused.replace("had become", "was becoming"), texts) == []
+
+
+def test_a_true_publisher_voice_line_is_kept_by_the_second_look(clean_checks):
+    """Baseline 7 deleted Harvey's own "a Kimi K3 base that we post-trained",
+    written with Harvey for we: FactCG 0.36, Granite no, both on a premise
+    that never says who we is."""
+    factcg = ScoreByPremise({("we, us and our mean", BUILT): 0.81, (None, BUILT): 0.36})
+    s, factcg, granite, _, _ = pub_run(BUILT, ["f2"], factcg=factcg,
+                                       granite=Granite(default=False))
+    assert s.verdicts["final"] == "fail"  # Granite says no on the bare premise and in context
+    factcg2 = ScoreByPremise({("we, us and our mean", BUILT): 0.81, (None, BUILT): 0.36})
+
+    class ContextGranite(Granite):
+        def __call__(self, document, claim):
+            self.calls.append((document, claim))
+            return {"supported": document.startswith(BYLINE), "raw": "", "seconds": 0.1}
+
+    s, _, granite, _, budget = pub_run(BUILT, ["f2"], factcg=factcg2, granite=ContextGranite())
+    assert s.verdicts["final"] == "pass" and not s.deleted
+    assert s.verdicts["entailment"] == "supported"
+    rec = s.verdicts["speaker_context"]
+    assert rec["context"].startswith(BYLINE) and rec["factcg"] == 0.81
+    assert rec["granite"]["supported"] is True
+    # The context is only ever in front of the premise: the claim is unchanged.
+    assert [c for _, c in granite.calls] == [BUILT, BUILT]
+
+
+def test_the_second_look_needs_granite_even_when_factcg_is_high(clean_checks):
+    factcg = ScoreByPremise({("we, us and our mean", BUILT): 0.95, (None, BUILT): 0.2})
+    s, _, granite, _, _ = pub_run(BUILT, ["f2"], factcg=factcg, granite=Granite(default=False))
+    assert s.deleted and s.verdicts["speaker_context"]["granite"]["supported"] is False
+    assert s.verdicts["blocking"] == ["entailment"]
+
+
+def test_the_second_look_cannot_change_a_passing_line(clean_checks):
+    factcg = ScoreByPremise({("we, us and our mean", BUILT): 0.1, (None, BUILT): 0.9})
+    s, factcg, granite, _, _ = pub_run(BUILT, ["f2"], factcg=factcg)
+    assert s.verdicts["final"] == "pass" and "speaker_context" not in s.verdicts
+    assert not any("we, us and our mean" in p for p, _ in factcg.pairs)
+
+
+def test_the_second_look_skips_a_line_that_drops_a_source_hedge(clean_checks):
+    hard = "The old arm had become a bottleneck for customers."
+    factcg = ScoreByPremise({(None, hard): 0.3}, default=0.9)
+    s, factcg, *_ = pub_run(hard, ["f3"], factcg=factcg, granite=Granite(default=False))
+    assert s.deleted and "becoming" in s.verdicts["speaker_context"]["skipped"]
+    assert not any(p.startswith(BYLINE) for p, c in factcg.pairs if c == hard)
+
+
+@pytest.mark.parametrize("plan", [
+    "we plan to build", "we will build", "we hope to build", "we intend to build",
+    "we expect to build", "we want to build", "we aim to build", "we are going to build",
+    "we\u2019ll build", "we would build", "we seek to build", "we are set to build",
+    "we are preparing to build", "Harbor plans to build", "Harbor expects to build",
+])
+def test_a_plan_said_as_done_is_a_dropped_hedge(plan):
+    """Review of fix7/premise: only third-person forms were listed, and the
+    byline lifted "Harvey post-trained" for "we plan to post-train", "we
+    will", "we hope to" and "we intend to" over both models' bars."""
+    texts = [f"The Tern 3 is an arm that {plan} with Oslo Labs for small shops."]
+    assert vf.dropped_hedges(BUILT, texts) != []
+    # A claim that keeps any plan or forecast word keeps the tense.
+    for kept in ("Harbor Robotics plans to build the Tern 3 with Oslo Labs for small shops.",
+                 "Harbor Robotics will build the Tern 3 with Oslo Labs for small shops."):
+        assert vf.dropped_hedges(kept, texts) == []
+
+
+def test_a_plan_in_a_sentence_the_claim_also_rests_on_skips_the_second_look():
+    """The cost of the guard, on purpose: a plan in any sentence the claim
+    shares enough words with counts, though the claim may not take its verb
+    from there. A wrong skip only leaves a line deleted, as before the second
+    look existed; a wrong pass ships a plan as a done deed."""
+    texts = ["Harbor Robotics will ship its Tern 3 arm in March.", PUB_SPANS[2].text]
+    assert vf.dropped_hedges(BUILT, texts) == ["will"]
+
+
+def test_a_proposed_fact_said_as_done_skips_the_second_look():
+    facts = {"f2": Fact("f2", BUILT, "event", [2], status="proposed"),
+             "f3": Fact("f3", "x", "claim", [3], status="rumored")}
+    assert vf.unhedged_status([BUILT], ["f2"], facts) == ["proposed"]
+    assert vf.unhedged_status(["Harbor Robotics will build the Tern 3."], ["f2"], facts) == []
+    assert vf.unhedged_status(["The arm reportedly ships."], ["f3"], facts) == []
+    assert vf.unhedged_status(["The arm ships."], ["f3"], facts) == ["rumored"]
+    assert vf.unhedged_status([BUILT], ["f1"], PUB_FACTS) == []
+
+
+class BylineGranite(Granite):
+    """Says yes only to a premise that opens with the byline: the second look."""
+
+    def __call__(self, document, claim):
+        self.calls.append((document, claim))
+        return {"supported": document.startswith(BYLINE), "raw": "", "seconds": 0.1}
+
+
+def test_the_plan_tests_would_pass_without_the_guard(clean_checks):
+    """Control for the two tests below: the same scores keep a done deed."""
+    factcg = ScoreByPremise({("we, us and our mean", BUILT): 0.9, (None, BUILT): 0.25})
+    s, *_ = pub_run(BUILT, ["f2"], factcg=factcg, granite=BylineGranite())
+    assert s.verdicts["final"] == "pass" and s.verdicts["speaker_context"]["factcg"] == 0.9
+
+
+@pytest.mark.parametrize("plan", ["we plan to build", "we will build", "we hope to build"])
+def test_the_second_look_keeps_no_plan_said_as_done(clean_checks, plan):
+    spans = dict(PUB_SPANS)
+    spans[2] = Span(2, f"The Tern 3 is an arm that {plan} with Oslo Labs for small shops.")
+    factcg = ScoreByPremise({("we, us and our mean", BUILT): 0.9, (None, BUILT): 0.25})
+    s, factcg, granite, *_ = pub_run(BUILT, ["f2"], factcg=factcg, spans=spans,
+                                     granite=BylineGranite())
+    assert s.deleted and "drops a source hedge" in s.verdicts["speaker_context"]["skipped"]
+    assert not any(p.startswith(BYLINE) for p, c in factcg.pairs if c == BUILT)
+
+
+def test_the_second_look_skips_a_proposed_fact_said_as_done(clean_checks):
+    facts = dict(PUB_FACTS)
+    facts["f2"] = Fact("f2", BUILT, "event", [2], status="proposed")
+    factcg = ScoreByPremise({("we, us and our mean", BUILT): 0.9, (None, BUILT): 0.25})
+    s, factcg, *_ = pub_run(BUILT, ["f2"], factcg=factcg, facts=facts, granite=BylineGranite())
+    assert s.deleted and "marked proposed" in s.verdicts["speaker_context"]["skipped"]
+
+
+def test_the_second_look_skips_a_line_with_another_blocking_defect(clean_checks):
+    clean_checks["bad"][BUILT] = "near_miss_name"
+    factcg = ScoreByPremise({("we, us and our mean", BUILT): 0.95, (None, BUILT): 0.2})
+    s, factcg, *_ = pub_run(BUILT, ["f2"], factcg=factcg, granite=Granite(default=False))
+    assert s.deleted and "speaker_context" not in s.verdicts
+    assert not any(p.startswith(BYLINE) for p, c in factcg.pairs if c == BUILT)
+
+
+def test_the_second_look_skips_a_credit_swap(clean_checks, monkeypatch):
+    monkeypatch.setattr(vf, "_credit_swap", lambda sentence, facts, spans: ["credits Ada Moss"])
+    factcg = ScoreByPremise({("we, us and our mean", BUILT): 0.95, (None, BUILT): 0.2})
+    s, factcg, granite, *_ = pub_run(BUILT, ["f2"], factcg=factcg)
+    assert s.deleted and "speaker_context" not in s.verdicts and granite.calls == []
+
+
+def test_the_second_look_spends_budget_and_fails_closed_without_it(clean_checks):
+    factcg = ScoreByPremise({("we, us and our mean", BUILT): 0.95, (None, BUILT): 0.2})
+    s, _, granite, _, budget = pub_run(BUILT, ["f2"], factcg=factcg, budget=vf.GraniteBudget(1),
+                                       granite=Granite(default=False))
+    # The one check went to the first look (FactCG failed); none is left for the second.
+    assert s.deleted and s.verdicts["speaker_context"]["granite"] == "granite_skipped_budget"
+    assert budget.remaining == 0
+
+
+def test_the_preceding_line_is_never_put_in_the_premise(clean_checks):
+    """Measured and refused: the line before, as text, as its cited
+    sentences, or scored together with this one, put 13 to 25 of 36
+    labelled-false deletions at or over FactCG's bar (2 without it)."""
+    factcg = ScoreByPremise({(None, BUILT): 0.2})
+    pub_run(BUILT, ["f2"], factcg=factcg, granite=Granite(default=False))
+    before = "Harbor Robotics ships the Tern 3 arm in March."
+    assert not any(before in p for p, c in factcg.pairs if c == BUILT)
+    assert any(p.startswith(BYLINE) for p, c in factcg.pairs if c == BUILT)  # the second look ran
+
+
+# ------------------------------------------------- fix7/premise: causal links
+
+TRUMP = ("Democrats flipped Senate seats in six states, leaving them with their largest House "
+         "majority in more than three decades.")
+TRUMP_SPANS = {
+    1: Span(1, "Republicans lose control of the House and Senate, as Democrats flip Senate seats "
+               "in Texas, Iowa, Kansas, North Carolina, South Carolina and Ohio."),
+    2: Span(2, "The elections leave Democrats with their largest majority in the House in more "
+               "than three decades."),
+}
+
+
+@pytest.mark.parametrize("text,connective", [
+    (TRUMP, "leaving"),
+    ("Earlier estimates put the tools at 126,000 years old, so the new analysis moves them back.", "so"),
+    ("The incident that led to the slowdown prompted a review.", "led to"),
+    ("The launch slipped because the chip was late.", "because"),
+    ("The fee became a civil matter, which means a fine.", "which means"),
+    ("Because the chip was late, the launch slipped.", "because"),
+    ("Because of the late chip, the launch slipped.", "because of"),
+    ("As a result of the late chip, the launch slipped.", "as a result of"),
+])
+def test_causal_links_are_found(text, connective):
+    assert [c for c, _, _ in vf.causal_links(text)] == [connective]
+
+
+@pytest.mark.parametrize("text", [
+    "The company is building the arm so that small shops can afford it.",
+    "So far the arm has shipped in Oslo.",
+    "Before leaving office, the mayor signed the bill.",
+    "The so-called Tern 3 arm ships in March.",
+    "Harbor has sold so many arms that it is hiring.",
+    # The cause of an opening "As a result" or "So" is the line before.
+    "As a result, the launch slipped.",
+    "So the launch slipped.",
+    "Because the chip was late.",
+])
+def test_non_causal_uses_are_not_links(text):
+    assert vf.causal_links(text) == []
+
+
+def test_a_link_the_source_does_not_carry_is_routed():
+    assert [c for c, _, _ in vf.unstated_causal_links(TRUMP, TRUMP_SPANS)] == ["leaving"]
+
+
+def test_one_shared_word_is_not_a_stated_link():
+    """Review of fix7/premise: "Ohio" and "Democrats" both sit in the
+    seat-flipping sentence, and the House majority comes from the next one."""
+    line = ("Democrats flipped Senate seats in Texas, Iowa and Ohio, leaving Democrats with their "
+            "largest House majority in decades.")
+    assert [c for c, _, _ in vf.unstated_causal_links(line, TRUMP_SPANS)] == ["leaving"]
+
+
+def test_an_opening_because_is_routed_unless_the_source_says_it():
+    line = "Because Democrats flipped Senate seats in six states, they hold their largest House majority."
+    assert [c for c, _, _ in vf.unstated_causal_links(line, TRUMP_SPANS)] == ["because"]
+    spans = {1: Span(1, "The launch slipped because the chip was late.")}
+    assert vf.unstated_causal_links("Because the chip was late, the launch slipped.", spans) == []
+
+
+def test_a_link_inside_one_source_sentence_is_not_routed():
+    spans = {1: Span(1, "The launch slipped because the chip was late.")}
+    assert vf.unstated_causal_links("The launch slipped because the chip arrived late.", spans) == []
+
+
+def test_a_link_the_source_makes_across_sentences_is_not_routed():
+    """The Decoder transcript: "...a proving language called Lean... So it
+    does appear to hold." The article's own So is its link."""
+    spans = {1: Span(1, "In math, there is a proving language called Lean."),
+             2: Span(2, "You run the proofs through it."),
+             3: Span(3, "So it does appear to hold.")}
+    line = "The proofs have been published in Lean, a proving language, so it does appear to hold."
+    assert vf.unstated_causal_links(line, spans) == []
+    # The same two sentences with no linking word are routed.
+    spans[3] = Span(3, "It does appear to hold.")
+    assert vf.unstated_causal_links(line, spans) != []
+
+
+def causal_run(sentence, model, spans=TRUMP_SPANS, factcg=None, granite=None):
+    facts = {"f1": Fact("f1", "Democrats flip Senate seats in six states.", "event", [1]),
+             "f2": Fact("f2", "The elections leave Democrats with their largest House majority.",
+                        "event", [2])}
+    v = Variant("s1", "full", ["f1", "f2"], "Democrats win both chambers",
+                [Sentence(0, sentence, "fact", ["f1", "f2"])],
+                [Sentence(0, "Democrats flipped Senate seats in six states.", "fact", ["f1"]),
+                 Sentence(1, sentence, "fact", ["f1", "f2"])])
+    return vf.verify_variant(v, facts, spans, call=model, factcg=factcg or FactCG(),
+                             granite=granite or Granite(), granite_budget=vf.GraniteBudget())
+
+
+def test_an_unstated_causal_link_is_blocking_and_repaired_or_deleted(clean_checks):
+    model = Model(causal={TRUMP: "not_stated"}, repair=[gateway.BadJSON("x", "{")])
+    out = causal_run(TRUMP, model)
+    s = out.sentences[1]
+    assert s.deleted and s.verdicts["blocking"] == ["causal_link"]
+    assert s.verdicts["causal_link"]["link"] == "not_stated"
+    assert out.bullets[0].deleted  # the bullet says the same
+    problems = json.loads(out.detail)["repair"]["problems"]
+    assert {p["check"] for p in problems} == {"causal_link"}
+    [call] = model.named("causal_link")  # one batched call for the round
+    items = json.loads(call["messages"][-1]["content"].split("Items:\n", 1)[1])
+    assert {it["sentence"] for it in items} == {TRUMP} and len(items) == 1
+    assert items[0]["connective"] == "leaving" and "elections leave" in items[0]["article"]
+
+
+def test_a_stated_causal_link_passes(clean_checks):
+    out = causal_run(TRUMP, Model(causal={TRUMP: "stated"}))
+    assert out.sentences[1].verdicts["final"] == "pass"
+    assert out.sentences[1].verdicts["causal_link"]["link"] == "stated"
+
+
+def test_a_failed_causal_call_fails_closed(clean_checks):
+    model = Model(causal=gateway.BadJSON("x", "{"), repair=[gateway.BadJSON("x", "{")])
+    out = causal_run(TRUMP, model)
+    s = out.sentences[1]
+    assert s.deleted and s.verdicts["blocking"] == ["causal_link"]
+    assert s.verdicts["causal_link"]["link"] is None and s.verdicts["causal_link"]["failure"]
+    problems = json.loads(out.detail)["repair"]["problems"]
+    assert any("could not be checked" in p["detail"] for p in problems)
+
+
+def test_a_line_already_failing_is_not_asked_about_its_link(clean_checks):
+    out = causal_run(TRUMP, Model(causal={TRUMP: "not_stated"}, repair=[gateway.BadJSON("x", "{")]),
+                     factcg=FactCG({TRUMP: 0.1}), granite=Granite(default=False))
+    assert "causal_link" not in out.sentences[1].verdicts
+    assert out.sentences[1].verdicts["blocking"] == ["entailment"]
+
+
+def test_the_causal_answer_is_not_asked_twice_across_rounds(clean_checks):
+    other = "Democrats flipped Senate seats in six states."
+    bad_other = repaired_reply([(other, "fact", ["f1"]), (TRUMP, "fact", ["f1", "f2"])])
+    clean_checks["bad"][other] = "figure_unsourced"   # forces a repair round
+    model = Model(causal={TRUMP: "stated"}, repair=[bad_other])
+    causal_run(TRUMP, model)
+    asked = [json.loads(c["messages"][-1]["content"].split("Items:\n", 1)[1])
+             for c in model.named("causal_link")]
+    assert sum(len(a) for a in asked) == 1

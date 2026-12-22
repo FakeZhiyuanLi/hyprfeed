@@ -17,7 +17,13 @@ status_conflict() refuses only what the source contradicts:
   D. the claim says it was only PREVIEWED, and the source says the same
      thing was released then, with no pre-release stage or preview material
      (a trailer, first images) in sight (preview_conflict).
-A source that merely does not mention status contradicts nothing. Pure.
+A source that merely does not mention status contradicts nothing.
+
+hedge_upgrade() and hedge_dropped() refuse a claim that asserts what its
+source only hedges: a modal made "will", "reportedly" made "officially",
+"appears to be trying" made "is trying", "seemingly encouraged" made
+"encouraged", "nearly doubled" made "doubled", "almost none" made "none",
+and "within evaluation variance" dropped from a quality match. Pure.
 """
 
 from __future__ import annotations
@@ -627,7 +633,7 @@ def _content_words(text: str, verb_root: str) -> set[str]:
 
 
 def _said_plainly(v: str, claim: str, subject: str, hedged: str,
-                  span_texts: Iterable[str]) -> bool:
+                  span_texts: Iterable[str], near: re.Pattern = _HEDGE_NEAR_RE) -> bool:
     """Do the spans also say VERB with no hedge, in a sentence that shares a
     content word with the claim's words before its verb AND shares more of
     the claim's content words than the hedged sentence does? Then the claim
@@ -654,7 +660,7 @@ def _said_plainly(v: str, claim: str, subject: str, hedged: str,
                 continue
             for m in verb.finditer(sent):
                 before = " ".join(re.findall(r"\S+", sent[:m.start()])[-3:])
-                if not _HEDGE_NEAR_RE.search(before):
+                if not near.search(before):
                     return True
     return False
 
@@ -711,3 +717,297 @@ def hedge_upgrade(claimed_text: str, span_texts: Iterable[str]) -> str | None:
             if re.search(rf"\b{_verb_re(m.group(1))}\b", t, re.I):
                 return f"the source says {m.group(0)!r}; the sentence says it has already happened"
     return None
+
+
+# ------------------------------------------------------------ dropped hedges
+# Baseline 7 planted a hedge drop in 24 stories and caught 3: "appears to be
+# trying" said as "is trying", "seemingly encouraged" as "encouraged",
+# "nearly doubled its prices" as "doubled its prices", "almost none of them"
+# as "none of them". FactCG scored the true hedged lines and their mutants
+# alike, and Granite called the mutants grounded. hedge_upgrade's rule 3
+# looked only at "reportedly"-type adverbs and switched itself off whenever
+# the line said "says", which nearly every line of a vendor post does; and a
+# credit does not keep the speaker's own hedge ("OpenAI says the impact has
+# been limited" for OpenAI's "appears to have been limited").
+#
+# Each rule aligns the hedge on the word it governs, as hedge_upgrade does.
+# The constraints come from a replay of prototypes over every kept line of
+# baselines 6 and 7: a noun after "appear to be" ("what appear to be
+# screenshots") convicted "shared screenshots", and "appears to have been
+# copied" convicted the attributive "the copied articles". So a participle
+# after be needs a copula before it in the claim, a noun or adjective needs
+# the copula AND the next word, a word used before a determiner's noun is
+# never convicted, and the claim's subject must share a word with the hedged
+# sentence's. A plain statement elsewhere in the article still licenses the
+# line (_said_plainly), and a hedged duplicate never counts as plain.
+
+_EPISTEMIC_SRC_RE = re.compile(
+    r"\b(?P<cue>appears?|appeared|seems?|seemed)\s+to\s+(?:(?P<aux>be|have\s+been|have)\s+)?"
+    r"(?P<art>(?:a|an|the)\s+)?(?P<w1>[a-z][\w-]*)(?:\s+(?P<w2>[a-z][\w-]*))?"
+    r"|\b(?P<adv>seemingly|ostensibly|apparently)\s+(?P<a1>[a-z][\w-]*)(?:\s+(?P<a2>[a-z][\w-]*))?",
+    re.I)
+# What still hedges the claim: an epistemic word anywhere in it. A credit
+# ("says", "according to", "reports") is not one.
+_EPISTEMIC_KEPT_RE = re.compile(
+    r"\b(?:appear\w*|seem\w*|apparent\w*|ostensib\w*|purported\w*|supposed\w*|reportedly|"
+    r"alleged\w*|likely|unlikely|possibl\w*|probabl\w*|perhaps|maybe|may|might|could|would|"
+    r"looks?\s+like|looked\s+like|looks?\s+to|suggest\w*|believ\w*|thinks?|thought|assess\w*|"
+    r"estimat\w*|suspect\w*|presum\w*|unclear|unconfirmed|indicat\w*|evidently|reckon\w*|"
+    r"guess\w*|purport\w*)\b", re.I)
+_EPISTEMIC_NEAR_RE = re.compile(
+    rf"{_HEDGE_NEAR_RE.pattern}|\b(?:appear\w*|seem\w*|ostensibl\w*|looks?\s+like)\b", re.I)
+_COPULA = r"(?:is|are|was|were|be|been|being|has\s+been|have\s+been|had\s+been)"
+_DETERMINERS = frozenset("the a an its their his her our your this that these those some any "
+                         "every each no".split())
+_IRREGULAR_PARTICIPLES = frozenset("""done made gone seen known shown taken given written built
+held kept left lost paid sent sold told found thought brought bought caught taught run set put
+cut hit hurt shut spread led met read won hidden stolen broken chosen spoken frozen driven
+risen fallen grown thrown drawn worn torn sworn forgotten gotten begun become come overcome
+had been""".split())
+_IRREGULAR_PAST_OF = {"give": "gave", "take": "took", "make": "made", "come": "came",
+                      "see": "saw", "get": "got", "go": "went", "do": "did", "know": "knew",
+                      "find": "found", "become": "became", "leave": "left", "bring": "brought",
+                      "hold": "held", "run": "ran", "lose": "lost", "keep": "kept",
+                      "begin": "began", "tell": "told", "say": "said", "pay": "paid",
+                      "send": "sent", "build": "built", "spend": "spent", "win": "won",
+                      "fall": "fell", "grow": "grew", "rise": "rose", "think": "thought",
+                      "feel": "felt", "mean": "meant", "write": "wrote", "buy": "bought",
+                      "sell": "sold", "have": "had", "lead": "led", "draw": "drew"}
+_FUNCTION_WORDS = frozenset("""to of in on at by for from with as and or but that than the a an
+is are was were be been it its this these those""".split())
+
+
+def _participle(word: str) -> bool:
+    w = word.lower()
+    return w in _IRREGULAR_PARTICIPLES or (len(w) > 4 and w.endswith(("ed", "en", "ing")))
+
+
+def _forms(word: str) -> str:
+    """A regex for the inflections of `word`, irregular pasts included."""
+    w = word.lower()
+    alts = [_verb_re(w)]
+    if w in _IRREGULAR_PAST_OF:
+        alts.append(re.escape(_IRREGULAR_PAST_OF[w]))
+    return "(?:" + "|".join(alts) + ")"
+
+
+def _content(word: str | None) -> bool:
+    return bool(word) and len(word) >= 4 and word.lower() not in _FUNCTION_WORDS \
+        and word.lower() not in _SUBJECT_STOP
+
+
+def _attributive(claim: str, pos: int) -> bool:
+    """Is the word at `pos` used before a noun, after a determiner ("the
+    copied articles")?"""
+    prev = re.findall(r"[A-Za-z]+", claim[:pos])[-1:]
+    return bool(prev) and prev[0].lower() in _DETERMINERS
+
+
+def _same_subject(claim_before: str, source_before: str, root: str) -> bool:
+    return bool(_content_words(claim_before, root) & _content_words(source_before, root))
+
+
+def _hedge_kept_or_plain(word: str, claim: str, pos: int, hedged: str,
+                         article: list[str]) -> bool:
+    return bool(_EPISTEMIC_KEPT_RE.search(claim)) or _said_plainly(
+        word, claim, claim[:pos], hedged, article, near=_EPISTEMIC_NEAR_RE)
+
+
+# "appear to" also means to show up to someone: "will appear to Plus
+# subscribers first", "appears to all users", "appeared before the
+# committee to answer questions". Only a verb after "to" makes it a hedge.
+_NOT_AFTER_APPEAR_TO = frozenset("""all every each everyone everybody anyone anybody users user
+people customers subscribers readers viewers visitors players members developers them him her
+us me you some many most both few several any no""".split())
+_APPEAR_BEFORE_RE = re.compile(
+    r"\bappear\w*\s+(?:\w+\s+){0,3}?(?:before|in\s+court|in\s+front\s+of|at\s+(?:a|the)\s+hearing)\b"
+    r"|\bbefore\s+(?:the\s+|a\s+)?(?:\w+\s+)?(?:committee|court|judge|congress|senate|panel|"
+    r"lawmakers|parliament|jury|tribunal|commission|subcommittee)\b", re.I)
+_CLAUSE_END_RE = re.compile(r"[,;:—–()]|\b(?:but|while|whereas|although|though|yet)\b", re.I)
+
+
+def _object_words(text: str) -> list[str]:
+    """The first content words after a predicate, up to its clause's end."""
+    clause = _CLAUSE_END_RE.split(text, maxsplit=1)[0]
+    return [w.lower()[:5] for w in re.findall(r"[A-Za-z][\w-]*", clause) if _content(w)][:3]
+
+
+def _object_figures(text: str) -> set[str]:
+    clause = re.split(r"[;:—–()]|,\s|\b(?:but|while|whereas|although|though|yet)\b",
+                      text, maxsplit=1, flags=re.I)[0]
+    return set(re.findall(r"\d[\d,.]*\d|\d", clause))
+
+
+def _epistemic_drop(t: str, src: str, article: list[str]) -> str | None:
+    for m in _EPISTEMIC_SRC_RE.finditer(src):
+        start = m.start("cue") if m.group("cue") else m.start("adv")
+        if re.search(r"(?:\bnot|n'?t|\bnever|\bno)\s+(?:\w+\s+)?$", src[max(0, start - 16):start], re.I):
+            continue            # "does not appear to", "can't quite seem to": a hedge on a negation
+        sent = _sentence_at(src, start)
+        if m.group("cue") and not m.group("aux") and (
+                m.group("art") or m.group("w1")[0].isupper()
+                or m.group("w1").lower() in _NOT_AFTER_APPEAR_TO
+                or (m.group("cue").lower().startswith("appear") and _APPEAR_BEFORE_RE.search(sent))):
+            continue            # "appear to Plus subscribers": shown to them, not a hedge
+        opens = [x.end() for x in _SENT_SPLIT_RE.finditer(src) if x.end() <= start]
+        source_before = src[opens[-1] if opens else 0:start]
+        if m.group("cue"):
+            aux = " ".join((m.group("aux") or "").lower().split())
+            w1, w2 = m.group("w1"), m.group("w2")
+        else:
+            aux, w1, w2 = "adverb", m.group("a1"), m.group("a2")
+        if w1.lower() in _NOT_A_VERB or w1.lower() in ("have", "been", "being", "not") \
+                or w1.lower().endswith("ly"):
+            continue
+        if aux in ("be", "have been"):
+            if _participle(w1):
+                pat = rf"\b{_COPULA}\s+(?:\w+ly\s+|not\s+|also\s+|still\s+|now\s+)?{_forms(w1)}\b"
+            elif w2:
+                pat = (rf"\b{_COPULA}\s+(?:(?:a|an|the)\s+)?{re.escape(w1)}\s+{re.escape(w2)}\b")
+            else:
+                continue
+        elif aux == "have":
+            if not _participle(w1):
+                continue
+            pat = rf"\b(?:has\s+|have\s+|had\s+)?{re.escape(w1)}\b"
+        else:   # "appears to contain", "seemingly encouraged"
+            pat = rf"\b{_forms(w1)}\b"
+        if _content(w2) and not (aux in ("be", "have been") and not _participle(w1)):
+            pat += rf"(?:\s+[\w-]+)?\s+{re.escape(w2)}\b"
+        for c in re.finditer(pat, t, re.I):
+            word_at = c.start() + (len(c.group(0)) - len(c.group(0).lstrip()))
+            verb = re.search(rf"{_forms(w1)}|{re.escape(w1)}", c.group(0), re.I)
+            vpos = c.start() + (verb.start() if verb else 0)
+            if _attributive(t, vpos) or re.search(r"\bto\s+$", t[:vpos], re.I):
+                continue
+            if not _content(w2) and not _same_subject(t[:word_at], source_before, _root(w1)):
+                continue
+            said_obj = _object_words(src[m.end():])
+            claim_obj = _object_words(t[c.end():])
+            if said_obj and claim_obj and not set(said_obj) & set(claim_obj):
+                continue        # "the first seems to have come from Iran, the second from Russia"
+            said_fig, claim_fig = _object_figures(src[m.end():]), _object_figures(t[c.end():])
+            if said_fig and claim_fig and not said_fig & claim_fig:
+                continue        # "apparently scored 80%" says nothing of a line's "scored 70%"
+            said = verb.group(0) if verb else w1
+            if _hedge_kept_or_plain(said, t, vpos, sent, article):
+                continue
+            cue = m.group("cue") or m.group("adv")
+            return (f"the source says {' '.join(m.group(0).split())!r}; the sentence drops "
+                    f"{cue.lower()!r} and states it as fact")
+    return None
+
+
+# "nearly doubled its prices", "almost none of them": an approximator on a
+# word, matched on the word AND the one after it, downward only (a dropped
+# "more than doubled" leaves a weaker claim, not a wrong one).
+_NEAR_WORD_RE = re.compile(
+    r"\b(?P<h>nearly|almost|close\s+to|just\s+under|not\s+quite|virtually|practically)\s+"
+    r"(?P<w>doubl\w*|tripl\w*|quadrupl\w*|halv\w*|twice|thrice|\w+fold|none|half)"
+    r"\s+(?P<n>[\w-]+)", re.I)
+# A downward hedge the claim may keep in other words: "fewer than half" for
+# "nearly half".
+_APPROX_BEFORE_RE = re.compile(
+    r"\b(?:nearly|almost|about|around|roughly|approximately|near|close\s+to|some|more\s+than|"
+    r"less\s+than|fewer\s+than|over|under|below|just|virtually|practically|not\s+quite|"
+    r"not\s+even|short\s+of|shy\s+of|barely|upwards\s+of|more|less|fewer)\s+(?:\w+\s+)?$", re.I)
+
+
+def _word_stem(word: str) -> str:
+    w = word.lower()
+    for stem in ("doubl", "tripl", "quadrupl", "halv"):
+        if w.startswith(stem):
+            return stem
+    return w
+
+
+def _near_word_drop(t: str, src: str, article: list[str]) -> str | None:
+    for m in _NEAR_WORD_RE.finditer(src):
+        w, nxt = m.group("w"), m.group("n")
+        # Matched on what is doubled ("nearly doubled its PRICES"), not on
+        # the word after the verb: "doubled its revenue" is another claim.
+        obj = _object_words(src[m.start("n"):])[:1]
+        if obj:
+            pat = re.compile(rf"\b{re.escape(_word_stem(w))}\w*(?:\s+[^\s,;:.]+){{0,4}}?\s+"
+                             rf"{re.escape(obj[0])}\w*", re.I)
+        else:
+            pat = re.compile(rf"\b{re.escape(_word_stem(w))}\w*\s+{re.escape(nxt)}\b", re.I)
+        hits = [c for c in pat.finditer(t) if not _APPROX_BEFORE_RE.search(t[max(0, c.start() - 40):c.start()])]
+        if not obj:
+            opens = [x.end() for x in _SENT_SPLIT_RE.finditer(src) if x.end() <= m.start()]
+            source_before = src[opens[-1] if opens else 0:m.start()]
+            hits = [c for c in hits if _same_subject(t[:c.start()], source_before, _word_stem(w))]
+        if not hits:
+            continue
+        flat = any(not _APPROX_BEFORE_RE.search(a[max(0, x.start() - 40):x.start()])
+                   for a in map(_plain, article) for x in pat.finditer(a))
+        if flat:
+            continue
+        return (f"the source says {' '.join(m.group(0).split())!r}; the sentence drops "
+                f"{' '.join(m.group('h').lower().split())!r}")
+    return None
+
+
+# "match Q5_K_M quality within evaluation variance": the qualifier is the
+# claim. Bound to the predicate and its object, so the same article's
+# unqualified "match Q4_K_M quality" for other checkpoints licenses nothing.
+_VARIANCE_RE = re.compile(
+    r"\bwithin\s+(?:the\s+)?(?:[\w-]+\s+){0,2}(?:variance|noise|margin\s+of\s+error|error\s+bars?)\b",
+    re.I)
+_MATCH_RE = re.compile(r"\b(match(?:es|ed|ing)?|equal(?:s|led|ed|ling|ing)?)\s+([\w.-]+)", re.I)
+_QUALIFIED_RE = re.compile(
+    r"\b(?:variance|noise|margin|within|comparabl\w*|roughly|approximately|essentially|"
+    r"effectively|statistically|on\s+par|nearly|almost|close\s+to|about|around|similar)\b", re.I)
+
+
+def _qualifier_drop(t: str, src: str, article: list[str]) -> str | None:
+    for sent in _SENT_SPLIT_RE.split(src):
+        q = _VARIANCE_RE.search(sent)
+        if not q:
+            continue
+        for p in _MATCH_RE.finditer(sent[:q.start()]):
+            obj = p.group(2).rstrip(".,")
+            pat = re.compile(rf"\bmatch\w*\s+{re.escape(obj)}\b|\bequal\w*\s+{re.escape(obj)}\b", re.I)
+            for c in pat.finditer(t):
+                clause = re.split(r"[;,]", t[c.start():])[0]
+                if _QUALIFIED_RE.search(clause) or _QUALIFIED_RE.search(t[max(0, c.start() - 30):c.start()]):
+                    continue
+                plain = any(pat.search(s) and not _VARIANCE_RE.search(s)
+                            and not _QUALIFIED_RE.search(s)
+                            for a in article for s in _SENT_SPLIT_RE.split(_plain(a)))
+                if plain:
+                    continue
+                return (f"the source says {' '.join((p.group(0) + ' ... ' + q.group(0)).split())!r}; "
+                        f"the sentence drops {' '.join(q.group(0).split())!r}")
+    return None
+
+
+def hedge_dropped(claimed_text: str, span_texts: Iterable[str],
+                  article_texts: Iterable[str] = ()) -> str | None:
+    """Why the claim states as fact what its source hedges with "appears
+    to", "seems to", "seemingly", "apparently", a downward "nearly" on a
+    multiple or quantifier, or "within evaluation variance"; or None.
+
+    `span_texts` are the spans the hedge must be in (the citation window);
+    `article_texts` are where a plain statement of the same claim is looked
+    for (the whole article: it licenses the line). Not switched off by a
+    credit: "X says" does not keep X's own hedge."""
+    span_texts = list(span_texts)
+    t = _plain(claimed_text)
+    src = _plain(" ".join(span_texts))
+    if not t.strip() or not src.strip():
+        return None
+    article = list(article_texts) or span_texts
+    return (_epistemic_drop(t, src, article) or _near_word_drop(t, src, article)
+            or _qualifier_drop(t, src, article))
+
+
+if __name__ == "__main__":
+    assert hedge_dropped("OpenAI says the impact has been limited.",
+                         ["The operation's impact appears to have been limited."])
+    assert hedge_dropped("The impact was likely limited.",
+                         ["The operation's impact appears to have been limited."]) is None
+    assert hedge_dropped("One provider doubled its prices.", ["One provider nearly doubled its prices."])
+    assert hedge_dropped("Sharing screenshots of offers.",
+                         ["Sharing what appear to be screenshots of offers."]) is None
+    print("hedge_dropped OK")
