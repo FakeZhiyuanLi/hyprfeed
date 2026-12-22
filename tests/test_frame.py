@@ -795,7 +795,7 @@ class Model:
             ok = line not in REFUTED
             return {"assertions": [{"assertion": line, "evidence": [1] if ok else [],
                                     "verdict": "stated" if ok else "not_stated"}]}
-        if name.startswith("decontext"):
+        if name == "decontext":
             items = json.loads(messages[-1]["content"].split("Items:\n", 1)[1])
             return {"items": [{"i": it["i"], "standalone": it["sentence"], "kind": "judgment"}
                               for it in items]}
@@ -803,10 +803,6 @@ class Model:
         if isinstance(r, Exception):
             raise r
         return r
-
-
-def scorer(scores=None, default=0.9):
-    return lambda pairs: [(scores or {}).get(c, default) for _, c in pairs]
 
 
 REFUTED: set[str] = set()   # lines the reader refuses
@@ -818,8 +814,8 @@ def framed(sentences, frame=FRAME):
                    frame=frame, frame_party="OpenAI")
 
 
-def verify(v, facts, spans, *, scores=None, repair=()):
-    return vf.verify_variant(v, facts, spans, call=Model(repair), factcg=scorer(scores))
+def verify(v, facts, spans, *, repair=()):
+    return vf.verify_variant(v, facts, spans, call=Model(repair))
 
 
 def test_the_frame_is_spoken_before_the_first_surviving_line(asana):
@@ -842,7 +838,7 @@ def test_the_frame_is_spoken_before_the_first_surviving_line(asana):
     first = "Asana removed Enzyme in two weeks with Codex."
     REFUTED.add(first)
     try:
-        out = verify(v, facts, spans, scores={first: 0.01}, repair=[gateway.BadJSON("x", "{")])
+        out = verify(v, facts, spans, repair=[gateway.BadJSON("x", "{")])
     finally:
         REFUTED.clear()
     assert out.sentences[0].deleted and out.sentences[1].text == FRAME + " Asana's migration cost about $12,000."
@@ -885,20 +881,19 @@ def test_a_swapped_speaker_is_still_caught_under_the_frame(asana):
         == [d.check for d in framed_ if d.check == "speaker_swap"] == ["speaker_swap"]
 
 
-def test_an_allegation_said_as_fact_is_not_rescued(asana):
+def test_an_allegation_said_as_fact_is_recorded(asana):
     facts, spans = asana
     facts = {**facts, "f5": Fact("f5", "OpenAI said Contoso copied the migration code.", "claim",
                                  [1], voice="publisher", attribution="OpenAI", role="allegation")}
     said = Sentence(0, "Contoso copied the migration code.", "fact", ["f5"])
     got = vf._spoken_defects(said, facts)
     assert [(d.check, d.blocking) for d in got] == [("allegation_uncredited", False)]
-    assert "allegation_uncredited" in vf._NO_RESCUE_CHECKS
     for ok in ("OpenAI says Contoso copied the migration code.",
                "Contoso allegedly copied the migration code."):
         assert vf._spoken_defects(Sentence(0, ok, "fact", ["f5"]), facts) == []
 
 
-def test_a_hole_asks_for_a_repair_bars_a_rescue_and_deletes_nothing_itself(asana):
+def test_a_hole_asks_for_a_repair_and_deletes_nothing_itself(asana):
     facts, spans = asana
     hole = "Asana removed Enzyme in two weeks with."
     v = framed([(hole, ["f1"]), ("Asana's migration cost about $12,000.", ["f2"])])
@@ -908,9 +903,6 @@ def test_a_hole_asks_for_a_repair_bars_a_rescue_and_deletes_nothing_itself(asana
     assert [(p["where"], p["check"]) for p in asked] == [("sentence 0", "name_dropped")]
     assert not out.sentences[0].deleted and out.sentences[0].verdicts["final"] == "pass"
     assert any(d["check"] == "name_dropped" for d in out.sentences[0].verdicts["deterministic"])
-    # The reader would accept it, and is not asked to overrule FactCG here.
-    out = verify(v, facts, spans, scores={hole: 0.1}, repair=failed)
-    assert out.sentences[0].deleted and out.sentences[0].delete_reason == "entailment"
 
 
 @pytest.mark.parametrize("line,orphan", [
@@ -935,7 +927,7 @@ def test_a_response_deleted_after_the_writer_gave_it_is_recorded(asana):
     assert "response_missing" not in json.loads(verify(v, facts, spans).detail)
     REFUTED.add(answer)
     try:
-        out = verify(v, facts, spans, scores={answer: 0.01}, repair=[gateway.BadJSON("x", "{")])
+        out = verify(v, facts, spans, repair=[gateway.BadJSON("x", "{")])
     finally:
         REFUTED.clear()
     assert out.sentences[1].deleted and json.loads(out.detail)["response_missing"] == ["f2"]
@@ -971,9 +963,9 @@ def test_a_time_asks_for_no_repair_and_never_costs_a_line(asana):
         seen.append((name, messages[-1]["content"]))
         return model(purpose, messages, schema, name=name, **kw)
     v = framed([("Asana removed Enzyme in nine weeks with Codex.", ["f1"]), (TIMED, ["f2"]), moss])
-    out = vf.verify_variant(v, facts, spans, call=call, factcg=scorer())
+    out = vf.verify_variant(v, facts, spans, call=call)
     assert [s.text for s in out.sentences] == [FRAME + " " + OPENED, TIMED, moss[0]]
-    asked = [c for n, c in seen if not n.startswith("decontext")]
+    asked = [c for n, c in seen if n == "repair"]
     assert len(asked) == 1 and "deictic" not in asked[0] and "later day" not in asked[0]
 
 
@@ -993,11 +985,10 @@ def test_the_noun_notes_credits_no_one():
     assert wr._uncredited("OpenAI notes that Asana's team used Codex.", [f]) == []
 
 
-def test_the_frame_with_the_causal_check_and_the_reader():
-    """fix7/premise and fix7/frame on one story: the opening joins two facts
-    with a cause no source sentence states and is deleted, a line the article
-    states as we is kept by the reader, and the frame is spoken before that
-    line, which was scored and read without it."""
+def test_the_reader_reads_the_line_without_the_frame():
+    """The opening joins two facts with a cause no source sentence states and
+    is refused; the line behind it is read again, first now, and the frame is
+    spoken before that line, which was read without it."""
     spans = {0: Span(0, "This article was published by OpenAI."),
              1: Span(1, "Contoso opened its Ashford warehouse on June 3."),
              2: Span(2, "Nobody expected much of the pilot."),
@@ -1017,39 +1008,30 @@ def test_the_frame_with_the_causal_check_and_the_reader():
               "badge reader.")
     ours = "Inventory software was written in two weeks."
     cost = "The software cost about $12,000 last week."
-    pairs, read = [], []
-
-    def factcg(asked):
-        pairs.extend(asked)
-        return [0.2 if c == ours else 0.9 for p, c in asked]
+    read = []
 
     def call(purpose, messages, schema, *, name, **kw):
-        if name == "causal_link":
-            items = json.loads(messages[-1]["content"].split("Items:\n", 1)[1])
-            assert [it["sentence"] for it in items] == [caused]
-            return {"items": [{"i": 0, "cause": "a", "effect": "b", "evidence": "",
-                               "link": "not_stated"}]}
         if name == "read":
             read.append(messages[-1]["content"])
-            return {"assertions": [{"assertion": "a", "evidence": [4], "verdict": "stated"}]}
+            verdict = "not_stated" if read[-1].endswith(caused) else "stated"
+            return {"assertions": [{"assertion": "a", "evidence": [4], "verdict": verdict}]}
         assert name == "repair", name
         raise gateway.BadJSON("x", "{")
 
     v = Variant("s1", "full", list(facts), "Contoso opened its Ashford warehouse", [],
                 [Sentence(0, caused, "fact", ["f1", "f2"]), Sentence(1, ours, "fact", ["f3"]),
                  Sentence(2, cost, "fact", ["f4"])], frame=FRAME, frame_party="OpenAI")
-    out = vf.verify_variant(v, facts, spans, call=call, factcg=factcg)
+    out = vf.verify_variant(v, facts, spans, call=call)
     first, second, third = out.sentences
-    assert first.deleted and first.verdicts["blocking"] == ["causal_link"]
+    assert first.deleted and first.verdicts["blocking"] == ["entailment"]
     assert second.text == FRAME + " " + ours and not second.deleted
-    assert second.verdicts["reader"]["ok"]
-    # Read behind the opening, then again once the opening was deleted.
-    assert [t.split("\n\nLine spoken before: ")[1] for t in read] == [
-        f"{caused}\nLine to check: {ours}", f"(none)\nLine to check: {ours}"]
-    assert all(t.startswith("Article, published by OpenAI:\n[1] ") for t in read)
+    assert second.verdicts["reader_reread"]["ok"] and second.verdicts["reader_reread"]["before"] == ""
+    asked = [t.split("\n\nLine spoken before: ")[1] for t in read]
+    assert {f"{caused}\nLine to check: {ours}", f"(none)\nLine to check: {ours}"} <= set(asked)
+    assert all(t.startswith("Article, published by OpenAI on an unknown date:\n[1] ") for t in read)
     assert third.text == cost and not third.deleted
     assert json.loads(out.detail)["frame"]["sentence"] == 1
-    assert not any(FRAME in c for _, c in pairs) and not any(FRAME in t for t in read)
+    assert not any(FRAME in t for t in read)
 
 
 def test_a_site_that_hosts_other_peoples_posts_takes_no_own_account_frame():

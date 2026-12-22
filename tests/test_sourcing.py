@@ -359,7 +359,7 @@ def test_an_unsigned_column_reporting_is_advisory_and_arguing_is_fine():
 
 def test_verify_records_an_unbound_credit_near_its_party_as_advisory():
     # Kao is named in the next sentence, so the reading cannot rule out a
-    # frame it does not know: advisory, which still stops a Granite rescue.
+    # frame it does not know: advisory.
     from hyperfeed.stages import verify
     spans = spans_of(KAO, outlet="ProPublica")
     f7 = fact("Federal law barred contributions over $2,600, and Kao estimated he spent close "
@@ -368,7 +368,6 @@ def test_verify_records_an_unbound_credit_near_its_party_as_advisory():
                     "than $2,600 to a candidate during a primary.", "fact", ["f1"])
     got = verify._credit_defects(s, {"f1": f7}, spans)
     assert [(d.check, d.blocking) for d in got] == [("attribution_unbound", False)]
-    assert "attribution_unbound" in verify._NO_RESCUE_CHECKS
     assert verify._credit_defects(Sentence(1, s.text, "context", []), {"f1": f7}, spans) == []
 
 

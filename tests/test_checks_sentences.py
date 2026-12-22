@@ -187,12 +187,10 @@ def _pub_defects(text: str, facts: dict) -> set:
 def test_crediting_the_publisher_the_byline_names_is_advisory():
     """A post whose text never names its publisher (only the byline, span 0,
     does) gave the true "Liquid AI says ..." a blocking name from elsewhere,
-    because the fact's text left the name out. The entailment premise then
-    gains the byline."""
+    because the fact's text left the name out."""
     said = "Liquid AI says the DSpark draft checkpoints are available in GGUF format."
     d = _pub_defects(said, _pub_fact())
     assert ("name_from_elsewhere", False) in d and not [x for x in d if x[1]], d
-    assert 0 in sentences.anchor_span_ids([said], ["f1"], _pub_fact(), PUB_SPANS, window=0)
     d = _pub_defects("According to Liquid AI, the DSpark draft checkpoints are "
                      "available in GGUF format.", _pub_fact())
     assert not [x for x in d if x[1]], d
@@ -212,10 +210,6 @@ def test_the_publisher_licenses_only_a_credit_it_was_checked_to_give():
     d = _pub_defects("Google says the DSpark draft checkpoints are available in GGUF "
                      "format.", _pub_fact("Google"))
     assert ("name_from_elsewhere", True) in d, d
-    # (DSpark, which the fact carries, still anchors its first mention.)
-    assert sentences.anchor_span_ids(
-        ["Google says the DSpark draft checkpoints are in GGUF format."], ["f1"],
-        _pub_fact("Google"), PUB_SPANS, window=0) == {1}
 
 
 def test_a_name_absent_from_the_source_is_blocking():
@@ -1533,7 +1527,7 @@ _RUGBY = ["This article was published by BBC News.",
 def test_a_name_for_what_the_cited_span_only_refers_to_is_advisory():
     """'its English counterpart' is the RFU, which the article names four
     spans later: baseline 7 deleted 'The WRU has approached the RFU' as a
-    name borrowed from elsewhere. FactCG judges it, with RFU's span."""
+    name borrowed from elsewhere. The reader judges it."""
     # The extractor resolved the phrase, as it did in the stored run; the
     # sentence's "RFU" is that name's initials.
     fact = Fact("f1", "The WRU has approached the English Rugby Football Union to make the "
@@ -1541,10 +1535,6 @@ def test_a_name_for_what_the_cited_span_only_refers_to_is_advisory():
     d = _b7(_RUGBY, [fact], "The WRU has approached the RFU to make the case.")
     assert ("name_from_elsewhere", False) in {(x.check, x.blocking) for x in d}, d
     assert not [x for x in d if x.blocking], d
-    assert 5 in sentences.anchor_span_ids(["The WRU has approached the RFU to make the case."],
-                                          ["f1"], {"f1": check_fact(fact, {i: Span(i, t) for i, t
-                                                                           in enumerate(_RUGBY)})},
-                                          {i: Span(i, t) for i, t in enumerate(_RUGBY)})
 
 
 @pytest.mark.parametrize("texts, fact_text, claim", [

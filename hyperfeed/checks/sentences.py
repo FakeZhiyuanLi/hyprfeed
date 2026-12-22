@@ -75,7 +75,7 @@ from hyperfeed.checks.facts import BLOCKING_FACT_CHECKS
 from hyperfeed.checks.prose import Defect
 from hyperfeed.records import BYLINE_SPAN_ID, SENTENCE_TYPES, Fact, Sentence, Span
 
-__all__ = ["Defect", "anchor_span_ids", "check_sentence", "quoted_in"]
+__all__ = ["Defect", "check_sentence", "quoted_in"]
 
 _QUOTED_RE = re.compile(r"[“\"]([^”\"]+)[”\"]|‘(.+?)’(?![A-Za-z])")
 
@@ -417,8 +417,7 @@ def _carried(cited_facts: list[Fact]) -> str:
 # Baseline 6 deleted true lines for names it could not find, or found only
 # outside the citation, when the source gives the same name another way.
 # Each rule below is narrow: it only says where the name IS, or makes
-# name_from_elsewhere advisory, so FactCG (with the name's span anchored by
-# anchor_span_ids) still judges the claim.
+# name_from_elsewhere advisory; the reader (stages/verify.py) judges the claim.
 
 # "Ing" and "ed" only, never "ly": Kelly, Emily and Billy are first names.
 # Fred, Ted, Sterling and Reed still match, so the source must ALSO use the
@@ -651,8 +650,8 @@ def _resolves_pronoun(name, text: str, cited: set[int], spans: dict[int, Span],
     ("if Europe stands still" over "If we stand still", Aschbacher speaking
     for Europe one span earlier): the same two words follow both, and the
     name is in one of the ANTECEDENT_SPANS spans before the citation, where
-    an antecedent sits. Which antecedent is right is FactCG's to judge with
-    the name's span anchored; it is not a name from nowhere. A "we" counts
+    an antecedent sits. Which antecedent is right is the reader's to judge;
+    it is not a name from nowhere. A "we" counts
     only inside a quote: the publisher's own "We built ..." is the
     publisher, and resolving it to any earlier name ("GPU Management built")
     is how an entity swap would pass."""
@@ -890,9 +889,8 @@ def _fills_reference(name, text: str, cited_texts: Sequence[str],
     English counterpart to make"), or say "<noun> at NAME" where the span
     says "Company <noun>" ("Researchers at Adversa" over "Company
     researchers"), AND does the source tie that name to that phrase
-    (_tied_to_phrase)? Which referent is right stays FactCG's to judge,
-    with the name's span anchored; this only says the name is not one
-    borrowed from nowhere."""
+    (_tied_to_phrase)? Which referent is right is the reader's to judge;
+    this only says the name is not one borrowed from nowhere."""
     possessive = bool(re.match(r"['’]s\b", text[name.end:]))
     after = [_loose(w) for w, _, _ in _toks(re.sub(r"^['’]s\b", "", text[name.end:]))[:2]]
     claim_before = [w for w, _, _ in _toks(text[:name.start])]
@@ -1649,42 +1647,6 @@ def _credited_publisher(name: str, text: str, cited_facts: list[Fact],
                 and _mentioned(name, f.attribution, known):
             return True
     return False
-
-
-def anchor_span_ids(claims: Sequence[str], fact_ids: Sequence[str], facts: dict[str, Fact],
-                    spans: dict[int, Span], window: int = config.CITATION_WINDOW) -> set[int]:
-    """The span that first names each name a claim uses, when the cited spans
-    (+/- window) never name it but a cited fact carries it. That is the
-    advisory name_from_elsewhere case: the source says "It achieves ..." and
-    named the subject paragraphs earlier, and the extractor resolved it. A
-    verifier shown only the cited spans cannot resolve "It" and fails a true
-    claim: 27 of the 63 FactCG deletions in the first full M1 baseline were
-    this. A name no cited fact carries gets no anchor; check_sentence already
-    blocks it."""
-    cited_facts = [facts[f] for f in fact_ids if f in facts]
-    cited = {i for f in cited_facts for i in f.span_ids if i in spans}
-    if not cited:
-        return set()
-    window_ids = _window_ids(cited, spans, window)
-    all_spans = [spans[k] for k in sorted(spans)]
-    known = [n for s in all_spans for n in names_mod.names_in(s.text)]
-    carried = _carried(cited_facts)
-    pairs = names_mod.acronym_pairs(s.text for s in all_spans)
-    out: set[int] = set()
-    for claim in claims:
-        for name in names_mod.name_spans(claim or ""):
-            found = {s.id for s in all_spans if _mentioned(name.text, s.text, known)}
-            if not found:
-                found = _found_in_parts(name, claim or "", spans, known)
-            if _where(found, cited, window_ids) == "elsewhere" \
-                    and (_mentioned(name.text, carried, known)
-                         or names_mod.written_as_acronym(name.text, carried, pairs)
-                         or _credited_publisher(name.text, claim or "", cited_facts,
-                                                spans, known)
-                         or _resolved_elsewhere(name, claim or "", cited_facts, spans,
-                                                cited, found, known)):
-                out.add(min(found))
-    return out
 
 
 # How the old splitter broke a sentence inside a name: after a closing quote
