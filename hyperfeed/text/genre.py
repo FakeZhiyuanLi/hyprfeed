@@ -25,9 +25,10 @@ Each rule is narrow and says which line of the article it read (evidence):
 - interview: a URL path segment podcast/interview, or an opening line in
   which the narrator says who they are talking with.
 - opinion: a URL path segment naming commentary, opinion or a column; a page
-  whose first line is the label "Opinion" or "Commentary"; a closing author bio ("X is the author of ...", "X is a columnist ...");
-  or first-person singular narration, outside quotation marks, in the
-  article's opening lines and again later.
+  whose first line is the label "Opinion" or "Commentary"; a closing author
+  bio ("X is the author of ...", "X is a columnist ..."); or first-person
+  singular narration, outside quotation marks, in the article's opening
+  lines and again later.
 - vendor_post / customer_story: only for a publisher that is not a news
   outlet (the caller says which). A customer story's title makes another
   organisation its subject and has it use something ("Asana cleared ...
