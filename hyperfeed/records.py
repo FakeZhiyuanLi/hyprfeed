@@ -130,6 +130,11 @@ class Variant:
     sentences: list[Sentence] = field(default_factory=list)
     dropped: str = ""        # "" or a drop kind: thin, undraftable, unverifiable, ...
     detail: str = ""
+    # fix7/frame: the lead-in spoken once before the first sentence of a story
+    # whose source is one party's own account (checks.spoken), and that party.
+    # Lines under it carry no credit of their own.
+    frame: str = ""
+    frame_party: str = ""
 
 
 @dataclass

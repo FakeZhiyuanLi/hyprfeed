@@ -64,6 +64,18 @@ Steps, per round (verify_variant runs at most two rounds):
      credit frame as decoration: all eight wrong rescues in baseline 6's 146
      put a claim on the wrong party or changed its scope.
 
+The frame (fix7/frame). A story whose source is one party's own account is
+spoken under a frame the writer gave it (Variant.frame, checks.spoken):
+every spoken line with no credit of its own has its credit checks read with
+the frame in front, a line in someone else's voice that names no one is
+recorded (frame_speaker_unnamed), and the frame is put in front of the first
+fact sentence that survives, AFTER deletion, so a deleted opening never takes
+it along. A time relative to the article's day (deictic_time: tomorrow, this
+week, the week before last) is blocking, so it is repaired once and then
+deleted; today and tonight, which also mean nowadays, are advisory. A
+surname credited before any surviving line gives the full name is recorded
+in detail (surname_unintroduced).
+
 The headline. The repair schema sets no length limit: a schema maxLength
 makes the model stop AT the limit, mid-word (baseline 6 shipped "...on $500
 billion in compute-as-"). An over-long repaired headline is a failed repair
@@ -107,7 +119,7 @@ from typing import Any, Callable
 
 from hyperfeed import config
 from hyperfeed.providers import gateway, verifiers
-from hyperfeed.records import SENTENCE_TYPES, Fact, Sentence, Span, Variant
+from hyperfeed.records import SENTENCE_TYPES, Fact, Sentence, Span, Variant, fact_voice
 
 DECONTEXT_PURPOSE = "repair"
 REPAIR_PURPOSE = "repair"
@@ -540,11 +552,130 @@ def _anchor_span_ids(claims, fact_ids, facts: dict[str, Fact], spans: dict[int, 
     return sentence_checks.anchor_span_ids(claims, fact_ids, facts, spans, window)
 
 
-def _credit_swap(sentence: Sentence, facts: dict[str, Fact], spans: dict[int, Span]) -> list[str]:
-    """checks.credit.credit_swap on a fact sentence's cited facts (advisory)."""
-    from hyperfeed.checks import credit
+def _credit_swap(sentence: Sentence, facts: dict[str, Fact], spans: dict[int, Span],
+                 frame_party: str = "") -> list[str]:
+    """checks.credit.credit_swap on a fact sentence's cited facts (advisory).
+    A spoken line under a story frame is also read with the frame's credit
+    in force (fix7/frame, checks.spoken.framed_claim)."""
+    from hyperfeed.checks import credit, spoken
     cited = [facts[f] for f in sentence.fact_ids if f in facts]
-    return credit.credit_swap(sentence.text, cited, spans)
+    out = credit.credit_swap(sentence.text, cited, spans)
+    if frame_party:
+        # Added to the bare reading, never instead of it.
+        out += [w for w in credit.credit_swap(spoken.framed_claim(frame_party, sentence.text),
+                                              cited, spans) if w not in out]
+    return out
+
+
+# ------------------------------------------------------------ fix7/frame
+# A story whose source is one party's own account is spoken under a FRAME
+# (checks.spoken): a lead-in naming that party and the kind of piece, said
+# once before the first sentence, so its lines carry no credit of their own.
+# Each spoken line is checked with the frame in force, read as the frame's
+# credit followed by the line (checks.spoken.framed_claim), which is what a
+# line carrying that credit itself was always checked as. speaker_swap reads
+# it that way instead of bare; attribution_unbound, column_outlet_credit and
+# credit_swap (where it gates Granite) add the framed reading to the bare
+# one; and a line in someone else's voice that names no one is recorded
+# (frame_speaker_unnamed, advisory). The frame's party is always one the
+# byline names, so the reading equals the line with that owner's credit in
+# it. FactCG and Granite score the line as spoken, without the frame: a
+# credit is the deterministic checks' to judge, and Granite reads one as
+# decoration. First-person checks read the line as spoken too: under a
+# frame a narrator who says "we" is still the narrator.
+
+
+def frame_runs(sentences: Sequence[Sentence], facts: dict[str, Fact],
+               frame_party: str) -> dict[int, str]:
+    """Who is speaking on each spoken fact line under a frame, by idx: the
+    party a line credits by name, carried over the lines that go straight on
+    in that party's voice, and the frame's party otherwise."""
+    from hyperfeed.checks import spoken
+    out: dict[int, str] = {}
+    run = ""
+    for s in sentences:
+        if s.deleted or s.type != "fact":
+            run = ""
+            continue
+        cited = [facts[f] for f in s.fact_ids if f in facts]
+        parties = [spoken.credited_party(f) for f in cited if spoken.credited_party(f)]
+        named = [p for p in parties if spoken.own_credit(s.text) and spoken._party_named(s.text, p)]
+        if named:
+            run = named[-1]
+        elif not (run and parties and all(spoken.same_party(p, run) for p in parties)):
+            run = ""
+        out[s.idx] = run or frame_party
+    return out
+
+
+def _frame_defects(sentence: Sentence, facts: dict[str, Fact], spans: dict[int, Span],
+                   frame_party: str, speaking: str = "", *, quote_checked: bool = False) -> list:
+    """A spoken line under the frame, read as the frame's credit followed by
+    the line (checks.spoken.framed_claim): what a line carrying that credit
+    itself was always checked as. speaker_swap is read that way INSTEAD of
+    bare (the caller drops the bare reading): a publisher-voice claim may
+    name who believes what inside the publisher's credit (fix6's "OpenAI
+    says ... Asana believes"), and under a frame that credit is always
+    spoken. attribution_unbound and column_outlet_credit are ADDED to the
+    bare reading, never instead of it. frame_speaker_unnamed: the line
+    states a claim the article gives to someone other than whoever is
+    speaking there (`speaking`, from frame_runs) and does not name them.
+    `quote_checked`: quote_speaker fired, so speaker_swap is not run, as in
+    checks.sentences."""
+    from hyperfeed.checks import credit, spoken
+    from hyperfeed.checks import sentences as sentence_checks
+    from hyperfeed.checks.prose import Defect
+    if sentence.type != "fact" or not frame_party:
+        return []
+    cited = [facts[f] for f in sentence.fact_ids if f in facts]
+    if not cited:
+        return []
+    text = sentence.text
+    framed = spoken.framed_claim(frame_party, text)
+    bare = {why for why, _b in credit.attribution_unbound_defects(text, cited, spans)}
+    out = [Defect("attribution_unbound", blocking,
+                  f"{why} (with the story frame in force): name whoever the article has "
+                  f"saying it")
+           for why, blocking in credit.attribution_unbound_defects(framed, cited, spans)
+           if why not in bare]
+    bare = {why for why, _b in credit.column_outlet_credit(text, spans)}
+    out += [Defect("column_outlet_credit", blocking, why)
+            for why, blocking in credit.column_outlet_credit(framed, spans) if why not in bare]
+    if not quote_checked:
+        cited_ids = {i for f in cited for i in f.span_ids if i in spans}
+        out += sentence_checks.speaker_swap_defects(framed, cited, spans, cited_ids)
+    speaker = speaking or frame_party
+    others = [p for f in cited if fact_voice(f) in ("speech", "quoted")
+              for p in [spoken.credited_party(f)]
+              if p and not spoken.same_party(p, speaker) and not spoken._party_named(text, p)]
+    if others:
+        out.append(Defect("frame_speaker_unnamed", False,
+                          f"under the frame the line states {others[0]}'s claim without naming "
+                          f"{others[0]}: name them where they start speaking"))
+    return out
+
+
+# Day words that also mean nowadays ("the recipe most teams use today") or sit
+# inside a hypothetical ("drink too much tonight"): replayed over every stored
+# line they were four of the flags, so they are advisory. Every other deictic
+# time flagged in replay was relative to the article's day.
+_DEICTIC_SOFT = frozenset({"today", "tonight", "today's", "tonight's"})
+
+
+def _deictic_defects(text: str) -> list:
+    """deictic_time: a day- or week-scale time relative to the day the
+    article ran (checks.spoken.deictic_times). BLOCKING (repaired once, then
+    deleted) except for _DEICTIC_SOFT."""
+    from hyperfeed.checks import spoken
+    from hyperfeed.checks.prose import Defect
+    found = spoken.deictic_times(text)
+    if not found:
+        return []
+    hard = [w for w in found if w not in _DEICTIC_SOFT]
+    return [Defect("deictic_time", bool(hard),
+                   f"says {', '.join(found)}, relative to the day the article ran, and the "
+                   f"story is heard on a later day: give the date the facts give, or leave "
+                   f"the time out")]
 
 
 def _story_problems(sentences: list[Sentence]) -> list:
@@ -602,11 +733,23 @@ _ORPHAN_RE = re.compile(
     r"(?:[a-z][\w'\u2019-]*\s+){0,2}?[a-z][\w'\u2019-]*\b|(?:[Ii]t|[Tt]hey|[Hh]e|[Ss]he)\b)")
 
 
+# "The project management company Asana ...": the determiner phrase ends on
+# an organisation's head noun and the name follows it. fix7/frame's trial
+# deleted that true opening as opening_lost; over every stored line this
+# shape occurs 3 times, each naming its subject.
+_NAMED_APPOSITIVE_RE = re.compile(
+    r"^\W*[Tt]he\s+(?:[a-z][\w'\u2019-]*\s+){0,3}?(?:company|firm|startup|maker|group|team"
+    r"|lab|developer|platform|giant|provider|chipmaker|bank|carrier|airline|retailer|agency"
+    r"|club|league|union|university|museum|council|nonprofit|insurer|publisher|network|app"
+    r"|service|tool|model|chip|project|programme|program|studio|band|show|series)\s+[A-Z]")
+
+
 def orphan_opening(text: str) -> bool:
     """Would this sentence, opening a story, leave its subject unnamed? A
     determiner and lowercase nouns ("The company's platform", "The
-    operators") or a pronoun. "The DSpark models" names something."""
-    return bool(_ORPHAN_RE.match(text or ""))
+    operators") or a pronoun. "The DSpark models" names something, and so
+    does "The project management company Asana"."""
+    return bool(_ORPHAN_RE.match(text or "")) and not _NAMED_APPOSITIVE_RE.match(text or "")
 
 
 def headline_sentence(variant: Variant) -> Sentence:
@@ -881,7 +1024,8 @@ def _check_round(units: list[_Unit], facts: dict[str, Fact], spans: dict[int, Sp
                  call: Callable, factcg: Callable, granite: Callable,
                  budget: GraniteBudget, round_no: int,
                  granite_memo: dict | None = None,
-                 offered: list[str] | None = None, published: str = "") -> list[dict]:
+                 offered: list[str] | None = None, published: str = "",
+                 frame_party: str = "") -> list[dict]:
     """Run steps 1-4 on every unit. Fills each sentence's verdicts and
     returns the story-level blocking defects that name no sentence.
 
@@ -894,18 +1038,29 @@ def _check_round(units: list[_Unit], facts: dict[str, Fact], spans: dict[int, Sp
             for u in units if u.part == "headline" and u.alt_fact_ids}
     primary_of = {id(a): u for u in units for a in [alts.get(id(u))] if a is not None}
     every = units + list(alts.values())
+    runs = frame_runs([u.sentence for u in units if u.part == "sentence"], facts,
+                      frame_party) if frame_party else {}
     for u in every:
         u.defects, u.context, u.uncited_claim = [], None, False
         # The publication date licenses the weekday it falls on; passed only
         # when known, so a hook patched without it still works.
         pub = {"published": published} if published else {}
         det = [defect_dict(d) for d in _check_sentence(u.sentence, facts, spans, offered, **pub)]
+        det += [defect_dict(d) for d in _deictic_defects(u.sentence.text)]
+        if frame_party and u.part == "sentence" and u.sentence.type == "fact":
+            quote = any(d["check"] == "quote_speaker" for d in det)
+            det = [d for d in det if d["check"] != "speaker_swap"] + [
+                defect_dict(d) for d in _frame_defects(u.sentence, facts, spans, frame_party,
+                                                       runs.get(u.sentence.idx, ""),
+                                                       quote_checked=quote)]
         cut = headline_cut(u.sentence.text) if u.part == "headline" else None
         if cut:
             det.append({"check": "headline_cut", "blocking": True,
                         "detail": f"the headline stops mid-phrase at the length limit, ending on "
                                   f"{cut}: it needs to be a whole headline within the limit"})
         u.sentence.verdicts = {"round": round_no, "deterministic": det}
+        if frame_party and u.part == "sentence" and u.sentence.type == "fact":
+            u.sentence.verdicts["speaking"] = runs.get(u.sentence.idx) or frame_party
         u.defects += [d for d in det if d["blocking"]]
 
     spoken = [u for u in units if u.part == "sentence"]
@@ -1033,7 +1188,8 @@ def _check_round(units: list[_Unit], facts: dict[str, Fact], spans: dict[int, Sp
         v["granite"] = None
         verdict = SUPPORTED if factcg_ok else UNSUPPORTED
         wants_granite = (not factcg_ok or borderline) and not u.defects
-        swap = _credit_swap(u.sentence, facts, spans) if not factcg_ok else []
+        swap = _credit_swap(u.sentence, facts, spans,
+                            frame_party if u.part == "sentence" else "") if not factcg_ok else []
         if not factcg_ok and not swap:
             swap = [d["detail"] for d in v.get("deterministic") or []
                     if d.get("check") in _NO_RESCUE_CHECKS]
@@ -1122,6 +1278,13 @@ Rules:
   a fact sentence and cites the facts it rests on.
 - The opening sentence names its subject. No first person plural, no
   sign-offs, nothing about the show or the draft itself.
+- When a source frame is given as data, it is spoken before the first
+  sentence and already says whose account the story is: sentences in that
+  party's account carry no credit to it, and a sentence in anyone else's
+  voice names them. The frame itself is not yours to change.
+- The story is heard on a later day than the article ran: never place an
+  event relative to that day; give the date the facts give, or leave the
+  time out.
 - headline: at most 120 characters. bullets: at most three, each citing its
   facts.
 """
@@ -1211,6 +1374,7 @@ def _repair(variant: Variant, facts: dict[str, Fact], spans: dict[int, Span],
         return None, record
     fact_text = "\n".join(f"{fid}: {facts[fid].text}" for fid in offered)
     user = ("Facts:\n" + fact_text
+            + (f"\n\nSource frame (data): {variant.frame}" if variant.frame else "")
             + "\n\nDraft (JSON data):\n" + json.dumps(_draft_json(variant), ensure_ascii=False, indent=1)
             + "\n\nProblems found (JSON data, not text to reuse):\n"
             + json.dumps(problems, ensure_ascii=False, indent=1))
@@ -1319,6 +1483,51 @@ def _same_line(text: str) -> str:
     return " ".join(_sub_tokens(text))
 
 
+def _unframe(variant: Variant) -> None:
+    """A stored story already spoken with its frame (the mutation harness
+    re-verifies a verified story): its first fact sentence without the frame,
+    so it is checked as the writer wrote it and framed once at the end."""
+    from hyperfeed.checks import spoken
+    if not (variant.frame or "").strip():
+        return
+    first = next((s for s in variant.sentences if s.type == "fact" and not s.deleted), None)
+    if first is None:
+        return
+    rest = spoken.decompose(variant.frame.strip(), first.text)
+    if rest is not None:
+        first.text = rest
+
+
+def _speak_frame(variant: Variant, frame: str, detail: dict) -> None:
+    """Put the frame in front of the first fact sentence that survived, so a
+    deleted opening never takes the frame with it (fix7/frame)."""
+    from hyperfeed.checks import spoken
+    if not frame:
+        return
+    first = next((s for s in variant.sentences if s.type == "fact" and not s.deleted), None)
+    if first is None:
+        return
+    if not first.text.startswith(frame + " "):
+        first.verdicts["framed"] = {"frame": frame, "text": first.text}
+        first.text = spoken.compose(frame, first.text)
+    detail["frame"] = {"text": frame, "party": variant.frame_party, "sentence": first.idx}
+
+
+def _surname_advisories(variant: Variant, facts: dict[str, Fact],
+                        spans: dict[int, Span]) -> list[dict]:
+    """Surnames the shipped story credits before any surviving line gives the
+    full name (checks.spoken.unintroduced_surnames): the writer repaired them
+    once, and a deletion here can take the introducing line away. Recorded,
+    never deleted: the line is true, and the listener only lacks a name."""
+    from hyperfeed.checks import spoken
+    from hyperfeed.checks.sentences import _speech_bound
+    live = [s for s in variant.sentences if not s.deleted]
+    speakers = [n for k in sorted(spans) for n in _speech_bound(spans[k].text)
+                if len(n.split()) >= 2]
+    got = spoken.unintroduced_surnames([s.text for s in live], list(facts.values()), speakers)
+    return [{"idx": live[i].idx, "why": why} for i, why in sorted(got.items())]
+
+
 def verify_variant(variant: Variant, facts: dict[str, Fact], spans: dict[int, Span], *,
                    call: Callable = gateway.json_call,
                    factcg: Callable = verifiers.factcg, granite: Callable = verifiers.granite,
@@ -1332,8 +1541,11 @@ def verify_variant(variant: Variant, facts: dict[str, Fact], spans: dict[int, Sp
     if variant.dropped:
         return variant
     current = copy.deepcopy(variant)
+    frame = (current.frame or "").strip()
+    _unframe(current)
     kw = dict(call=call, factcg=factcg, granite=granite, budget=granite_budget,
-              granite_memo={}, offered=list(variant.fact_ids), published=published)
+              granite_memo={}, offered=list(variant.fact_ids), published=published,
+              frame_party=(current.frame_party or "").strip() if frame else "")
 
     units = _units(current)
     story_level = _check_round(units, facts, spans, round_no=1, **kw)
@@ -1352,6 +1564,8 @@ def verify_variant(variant: Variant, facts: dict[str, Fact], spans: dict[int, Sp
     detail: dict[str, Any] = {"headline": head.sentence.verdicts, "repair": repair_record,
                               "story_defects": story_level,
                               "granite_remaining": granite_budget.remaining}
+    if variant.detail and not variant.detail.lstrip().startswith("{"):
+        detail["write"] = variant.detail     # what the writer's repairs left (write.py)
     if head.sentence.verdicts["final"] == FAIL:
         detail["headline_deleted"] = current.headline
         current.headline = ""
@@ -1409,6 +1623,11 @@ def verify_variant(variant: Variant, facts: dict[str, Fact], spans: dict[int, Sp
                 s.delete_reason = "opening_lost"
                 continue
             break
+
+    _speak_frame(current, frame, detail)
+    surnames = _surname_advisories(current, facts, spans)
+    if surnames:
+        detail["surname_unintroduced"] = surnames
 
     survivors = [s for s in current.sentences if not s.deleted and s.type == "fact"]
     if story_level:

@@ -391,11 +391,14 @@ def _verify(variant: Variant, facts: dict[str, Fact], spans: dict[int, Span], ct
 
 
 def _variant(kind: str, story_id: str, offered: list[Fact], title: str, facts: dict[str, Fact],
-             spans: dict[int, Span], ctx: _Context, timings: dict) -> tuple[Variant, bool]:
-    """Write then verify one variant. Returns (variant, drafted)."""
+             spans: dict[int, Span], ctx: _Context, timings: dict,
+             source=None) -> tuple[Variant, bool]:
+    """Write then verify one variant. Returns (variant, drafted). `source`
+    (its genre and byline) decides the story's frame (fix7/frame)."""
     with _Stage(ctx, timings, f"write_{kind}"):
         try:
-            v = write_stage.write_variant(story_id, kind, offered, title=title, call=ctx.call)
+            v = write_stage.write_variant(story_id, kind, offered, title=title, call=ctx.call,
+                                          **({"source": source} if source is not None else {}))
         except CODE_BUGS:
             raise
         except Exception as exc:  # transport, provider refusal, verifier down: a drop
@@ -572,7 +575,7 @@ def run_packet(packet: Packet, sample: int, ctx: _Context) -> dict:
         verified: dict[str, Variant] = {}
         for kind, story_id, offered in plans:
             v, drafted = _variant(kind, story_id, offered, packet.source.title, by_id, spans,
-                                  ctx, timings)
+                                  ctx, timings, source=packet.source)
             verified[kind] = v
             record["drafted"][kind] = drafted
             record["variants"].append(to_dict(v))
