@@ -281,3 +281,13 @@ def test_a_possessive_is_only_read_between_tokens():
     assert not mentions("Apple's project on self-driving cars.", "Apple Self-driving Project")
     assert not mentions("Applesauce self-driving project.", "Apple Self-driving Project")
     assert not mentions("Apple self-drivingproject.", "Apple Self-driving Project")
+
+
+def test_a_shared_place_word_is_not_a_shared_name():
+    from hyperfeed.checks.names import place_led
+    assert place_led("California Supreme Court", "California Anti-Death Penalty Coalition")
+    assert place_led("English Rugby Football Union", "English Prem")
+    # Sharing more than the place is sharing a name.
+    assert not place_led("New York Times", "New York Post")
+    assert not place_led("China Mobile Hong Kong", "China Mobile")
+    assert not place_led("Gemini Robotics 2", "Gemini Robotics ER 2")

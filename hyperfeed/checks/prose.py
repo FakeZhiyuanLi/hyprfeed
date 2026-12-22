@@ -28,8 +28,11 @@ the double-quote pattern never saw. A straight single mark is also an
 apostrophe, so it counts as a quotation mark only at a word's edge, and a
 quote in it (or one whose closing mark is missing) exempts its first person
 only when the quoted words are in the source verbatim. A line that drops the
-marks is the narrator speaking: v1 told listeners "some members told us this
-post seems like AI".
+marks is the narrator speaking, unless the first person sits inside what a
+speech verb reports someone else said ("claiming that China was ... ripping
+us off so badly") and the words around it are the source's own, verbatim
+(_reported_verbatim, baseline 7). v1 told listeners "some members told us
+this post seems like AI": there "us" is the verb's object, and still fires.
 """
 
 from __future__ import annotations
@@ -228,6 +231,72 @@ def _speech_unquoted(text: str, source_text: str) -> str:
     return "".join(out)
 
 
+# Reported speech without quote marks. Baseline 7 deleted "... footage of
+# Trump on the campaign trail claiming that China was raping the country and
+# ripping us off so badly" (the source: claiming that China was "raping our
+# country" and "ripping us off so badly"), and a Schmitt quote whose nested
+# 'mowed down' broke the straight-mark pairing. A first person is the
+# speaker's, not the narrator's, when it sits inside the complement of a
+# speech verb whose subject is someone else, and the words around it are the
+# source's own, verbatim and in quotation marks there. "Some members told us this post seems like AI"
+# stays the narrator: there "us" is the verb's object, not inside what was
+# said.
+_REPORTING_VERB_RE = re.compile(
+    r"\b(?:said|says|say|saying|told|tells|telling|claimed|claims|claim|claiming|argued"
+    r"|argues|arguing|warned|warns|warning|wrote|writes|writing|added|adds|insisted|insists"
+    r"|insisting|declared|declares|stated|states|asked|asks|joked|jokes|joking|quipped"
+    r"|explained|explains|noted|notes|recalled|recalls|calling|called|describing"
+    r"|described|complained|complaining|boasted|boasting|vowed|vowing|promised|promising)\b",
+    re.I)
+REPORTED_MIN_WORDS = 4
+_WORD_RE = re.compile(r"[a-z0-9]+(?:'[a-z]+)*")
+
+
+def _wordlist(text: str) -> list[str]:
+    return _WORD_RE.findall((text or "").lower().replace("’", "'").replace("‘", "'"))
+
+
+def _reported_verbatim(text: str, at: int, source_text: str) -> bool:
+    """Is the first person at offset `at` inside what someone else is
+    reported to have said, in the source's own words?"""
+    if not source_text or _misquoted(text, source_text):
+        # One quote the source never says makes the line's reporting suspect
+        # (test_one_misquote_in_straight_marks_exempts_none_of_them).
+        return False
+    head = text[:at]
+    verbs = [v for v in _REPORTING_VERB_RE.finditer(head)
+             if not re.search(r"[.!?;]\s", head[v.end():])]
+    if not verbs:
+        return False
+    v = verbs[-1]
+    if (_wordlist(head[:v.start()])[-1:] or [""])[0] in ("i", "we", "us", "me"):
+        return False
+    gap = head[v.end():]
+    opened = re.match(r"\s*(?:that\b|[:,]|['\"“‘])", gap)
+    between = _wordlist(gap)
+    if not opened and len(between) < 2:
+        return False        # "told us": the narrator is the object
+    if between[:1] == ["that"]:
+        between = between[1:]
+    lead, tail = between[-2:], _wordlist(text[at:])[:4]
+    window = lead + tail
+    if len(window) < REPORTED_MIN_WORDS:
+        return False
+    # The source must QUOTE those words: a first-party post's own "we
+    # trained the model" is the publisher narrating, and "OpenAI says that
+    # we trained" is the narrator taking its voice.
+    low = (source_text or "").lower().replace("\u2019", "'").replace("\u2018", "'")
+    words = list(_WORD_RE.finditer(low))
+    quoted = [(m.start(), m.end()) for m in _QUOTED_RE.finditer(source_text or "")]
+    n, k = len(window), len(lead)
+    for i in range(len(words) - n + 1):
+        if [w.group(0) for w in words[i:i + n]] == window:
+            pos = words[i + k].start()
+            if any(a < pos < b for a, b in quoted):
+                return True
+    return False
+
+
 def _words(text: str) -> list[str]:
     return re.findall(r"[a-z0-9]+(?:'[a-z]+)?", (text or "").lower().replace("’", "'"))
 
@@ -324,6 +393,8 @@ def sentence_problems(text: str, *, source_text: str = "",
         # a real echo later in the same sentence.
         first_person = name in ("first_person_plural", "first_person_singular")
         for m in re.finditer(pattern, spoken if first_person else own):
+            if first_person and _reported_verbatim(raw, m.start(), source_text):
+                continue
             if first_person or not _in_source(m.group(0), source_low):
                 out.append(Defect(name, blocking,
                                   f"the narrator says {m.group(0)!r}"))

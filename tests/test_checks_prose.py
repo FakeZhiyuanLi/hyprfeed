@@ -471,6 +471,11 @@ _KIMMEL = ("Or, in other words, \u201cto protect us from them, basically\u201d, 
     "I don't like, I must be honest.'",
     "Kimmel said the lobbying is \u2018to protect us from them, basically\u2019.",
     "Kimmel said the lobbying is 'to protect us from them, basically.",   # closing mark lost
+    # Reported speech with the marks dropped, in the speaker's own words:
+    # baseline 7's Trump "claiming that China was raping the country and
+    # ripping us off so badly" was labelled supported.
+    "Kimmel said the lobbying is to protect us from them, basically.",
+    "He showed footage of Trump claiming that China was raping our country.",
 ])
 def test_first_person_in_a_verbatim_quote_is_not_the_narrator(text):
     found = {d.check for d in sentence_problems(text, source_text=_KIMMEL)}
@@ -483,8 +488,12 @@ def test_first_person_in_a_verbatim_quote_is_not_the_narrator(text):
     # Apostrophes are not quotation marks.
     "The companies' plan, as we know, is 'ambitious'.",
     "In the '90s we built the companies' first datacenters.",
-    # The marks dropped: v1 told listeners "some members told us".
-    "Kimmel said the lobbying is to protect us from them, basically.",
+    # Reported, but not in the speaker's words.
+    "Kimmel said the lobbying is to protect us all from ourselves.",
+    # The narrator as the object of the speech verb: v1's "some members told us".
+    "Some members told us the lobbying is to protect them from them, basically.",
+    # The narrator reporting itself.
+    "We said the lobbying is to protect us from them, basically.",
 ])
 def test_the_narrators_own_first_person_still_fires(text):
     found = {d.check for d in sentence_problems(text, source_text=_KIMMEL)}
@@ -508,3 +517,31 @@ def test_one_misquote_in_straight_marks_exempts_none_of_them():
     assert not {d.check for d in sentence_problems(ok, source_text=source)} \
         & {"first_person_plural"}
     assert "first_person_plural" in {d.check for d in sentence_problems(bad, source_text=source)}
+
+
+def test_a_nested_quote_in_a_verbatim_quote_is_still_the_speakers():
+    """Baseline 7: Schmitt's quote carries 'mowed down' in its own marks,
+    which broke the straight-mark pairing and left his 'we' to the narrator."""
+    source = ("You\u2019ve got a quote here from a researcher in Zurich named Johannes Schmitt "
+              "who says, \u201cWe might be headed toward a situation where the math problems get "
+              "\u2018mowed down\u2019 by AI, but we don\u2019t actually push the field forward.\u201d")
+    line = ("Johannes Schmitt, a researcher in Zurich, said: 'We might be headed toward a "
+            "situation where the math problems get 'mowed down' by AI, but we don't actually "
+            "push the field forward.'")
+    found = {d.check for d in sentence_problems(line, source_text=source)}
+    assert "first_person_plural" not in found, found
+    assert "first_person_plural" in {d.check for d in sentence_problems(
+        line.replace("push the field", "move the field"), source_text=source)}
+
+
+def test_reported_speech_needs_the_source_to_quote_it():
+    """A first-party post's own "we" is the publisher narrating: reporting it
+    without marks puts the narrator in its voice."""
+    post = "This article was published by OpenAI. We trained the model on public data."
+    assert "first_person_plural" in {d.check for d in sentence_problems(
+        "OpenAI says that we trained the model on public data.", source_text=post)}
+
+
+def test_reported_speech_needs_the_source():
+    assert "first_person_plural" in checks(
+        "Trump claimed that China was ripping us off so badly.")

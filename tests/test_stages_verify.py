@@ -998,7 +998,9 @@ def test_deleting_an_antecedent_deletes_the_pronoun_sentence_after_it(clean_chec
                            ("That makes it a young company.", "context", []),
                            ("The company has 80 employees.", "fact", ["f3"])])
     clean_checks["bad"]["The arm costs $4,000."] = "figure_provenance"
-    model = Model(decontext={"It was founded in 2019.": ("Harbor was founded in 2019.", "claim"),
+    # A descriptive subject is never spoken in the pronoun's place.
+    model = Model(decontext={"It was founded in 2019.": ("The arm maker was founded in 2019.",
+                                                         "claim"),
                              "That makes it a young company.": ("Harbor is a young company.", "judgment")},
                   repair=[gateway.Truncated("cut")])
     out, *_ = run(v, model=model)
@@ -1006,6 +1008,82 @@ def test_deleting_an_antecedent_deletes_the_pronoun_sentence_after_it(clean_chec
         (False, ""), (True, "figure_provenance"), (True, "antecedent_deleted"),
         (True, "antecedent_deleted"), (False, "")]
     assert not out.dropped
+
+
+# A kept line that names Harbor Robotics without making it the subject.
+_PARK = "Ada Park says Harbor Robotics will ship its Tern 3 arm in March."
+
+
+def _cascade(clean_checks, third, standalone, *, bad_rewrite=False, first=None):
+    v = variant(sentences=[(first or "Harbor Robotics will ship its Tern 3 arm in March.", "fact",
+                            ["f1"]),
+                           ("The arm costs $4,000.", "fact", ["f2"]),
+                           (third, "fact", ["f3"])])
+    clean_checks["bad"]["The arm costs $4,000."] = "figure_provenance"
+    if bad_rewrite:
+        clean_checks["bad"][standalone] = "name_from_elsewhere"
+    model = Model(decontext={third: (standalone, "claim")}, repair=[gateway.Truncated("cut")])
+    out, *_ = run(v, model=model)
+    return out.sentences[2]
+
+
+def test_a_passed_rewrite_naming_an_earlier_subject_is_spoken_instead(clean_checks):
+    """Baseline 7 cut Aschbacher's "He said every year of delay ..." when the
+    line before went, though its rewrite "Aschbacher said ..." had passed."""
+    s = _cascade(clean_checks, "It was founded in 2019.", "Harbor Robotics was founded in 2019.",
+                 first=_PARK)
+    assert not s.deleted and s.text == "Harbor Robotics was founded in 2019."
+    assert s.verdicts["antecedent_deleted_but"]["spoken"] == "It was founded in 2019."
+
+
+@pytest.mark.parametrize("third, standalone, kw", [
+    # The rewrite fails a deterministic check as a spoken line.
+    ("It was founded in 2019.", "Harbor Robotics was founded in 2019.", {"bad_rewrite": True}),
+    # A pronoun left in the line still points past the deleted one.
+    ("He said it is hard to control.", "Harbor Robotics said it is hard to control.", {}),
+    # A name no kept line has given the listener.
+    ("He was founded in 2019.", "Bo Smith was founded in 2019.", {}),
+])
+def test_a_rewrite_is_not_spoken_unless_it_stands_alone(clean_checks, third, standalone, kw):
+    s = _cascade(clean_checks, third, standalone, first=_PARK, **kw)
+    assert s.deleted and s.delete_reason == "antecedent_deleted"
+
+
+def test_a_pronoun_that_still_lands_on_the_kept_line_before_is_kept(clean_checks):
+    """Harvey's "It also incorporates ..." after a deleted line: the rewrite
+    names Harvey Tenet, the subject of the kept line before it."""
+    s = _cascade(clean_checks, "It also has a gripper.", "Harvey Tenet also has a gripper.",
+                 first="According to Harvey, Harvey Tenet ships in March.")
+    assert not s.deleted and s.text == "It also has a gripper."
+    assert s.verdicts["antecedent_deleted_but"] == {"resolved_by": 0}
+
+
+def test_an_expletive_it_has_nothing_to_resolve(clean_checks):
+    s = _cascade(clean_checks, "It is unclear how many arms will ship.",
+                 "It is unclear how many arms will ship.")
+    assert not s.deleted and s.verdicts["antecedent_deleted_but"] == {"expletive": True}
+
+
+@pytest.mark.parametrize("third", [
+    "It is likely to cost less than $1,000.",
+    "It is unlikely to ship before 2027.",
+    "It was easy to set up in testing.",
+    "It is hard to repair without special tools.",
+    "It was difficult to tell apart from a human.",
+    "It is possible to run entirely offline.",
+])
+def test_an_it_before_an_infinitive_refers_to_the_deleted_line(clean_checks, third):
+    """Review of fix7/vetoes: "It is hard to repair" is the deleted line's
+    gripper, and the rewrite said so; kept, it would be spoken about the
+    arm in the line before."""
+    s = _cascade(clean_checks, third, third.replace("It ", "The arm's gripper ", 1))
+    assert s.deleted and s.delete_reason == "antecedent_deleted", s
+
+
+def test_an_it_the_rewrite_resolved_is_not_expletive(clean_checks):
+    s = _cascade(clean_checks, "It is unclear whether it will ship.",
+                 "Whether the arm's gripper will ship is unclear.")
+    assert s.deleted and s.delete_reason == "antecedent_deleted", s
 
 
 def test_failing_headline_is_removed(clean_checks):
