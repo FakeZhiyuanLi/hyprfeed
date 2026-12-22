@@ -1704,7 +1704,7 @@ def test_a_cut_headline_whose_repair_fails_falls_back_to_a_bullet(clean_checks):
 
 PUB_SPANS = {
     0: Span(0, "This article was published by Harbor Robotics."),
-    1: Span(1, "Harbor Robotics will ship its Tern 3 arm in March."),
+    1: Span(1, "Harbor Robotics ships its Tern 3 arm in March."),
     2: Span(2, "The Tern 3 is an arm that we built with Oslo Labs for small shops."),
     3: Span(3, "It was becoming a bottleneck for our customers."),
     4: Span(4, "\u201cWe love it,\u201d said Ada Moss of Oslo Labs."),
@@ -1718,7 +1718,8 @@ BUILT = "Harbor Robotics built the Tern 3 with Oslo Labs for small shops."
 BYLINE = "This article was published by Harbor Robotics."
 
 
-def pub_run(sentence, fact_ids, *, factcg, granite=None, model=None, budget=None):
+def pub_run(sentence, fact_ids, *, factcg, granite=None, model=None, budget=None,
+            spans=None, facts=None):
     v = Variant("s1", "full", ["f1", "f2", "f3"], "Harbor ships the Tern 3 in March",
                 [Sentence(0, "The Tern 3 ships in March.", "fact", ["f1"])],
                 [Sentence(0, "Harbor Robotics ships the Tern 3 arm in March.", "fact", ["f1"]),
@@ -1726,8 +1727,8 @@ def pub_run(sentence, fact_ids, *, factcg, granite=None, model=None, budget=None
     granite = granite or Granite()
     model = model or Model(repair=[gateway.BadJSON("x", "{")])
     budget = budget if budget is not None else vf.GraniteBudget()
-    out = vf.verify_variant(v, PUB_FACTS, PUB_SPANS, call=model, factcg=factcg, granite=granite,
-                            granite_budget=budget)
+    out = vf.verify_variant(v, facts or PUB_FACTS, spans or PUB_SPANS, call=model, factcg=factcg,
+                            granite=granite, granite_budget=budget)
     return out.sentences[1], factcg, granite, model, budget
 
 
@@ -1811,6 +1812,77 @@ def test_the_second_look_skips_a_line_that_drops_a_source_hedge(clean_checks):
     assert not any(p.startswith(BYLINE) for p, c in factcg.pairs if c == hard)
 
 
+@pytest.mark.parametrize("plan", [
+    "we plan to build", "we will build", "we hope to build", "we intend to build",
+    "we expect to build", "we want to build", "we aim to build", "we are going to build",
+    "we\u2019ll build", "we would build", "we seek to build", "we are set to build",
+    "we are preparing to build", "Harbor plans to build", "Harbor expects to build",
+])
+def test_a_plan_said_as_done_is_a_dropped_hedge(plan):
+    """Review of fix7/premise: only third-person forms were listed, and the
+    byline lifted "Harvey post-trained" for "we plan to post-train", "we
+    will", "we hope to" and "we intend to" over both models' bars."""
+    texts = [f"The Tern 3 is an arm that {plan} with Oslo Labs for small shops."]
+    assert vf.dropped_hedges(BUILT, texts) != []
+    # A claim that keeps any plan or forecast word keeps the tense.
+    for kept in ("Harbor Robotics plans to build the Tern 3 with Oslo Labs for small shops.",
+                 "Harbor Robotics will build the Tern 3 with Oslo Labs for small shops."):
+        assert vf.dropped_hedges(kept, texts) == []
+
+
+def test_a_plan_in_a_sentence_the_claim_also_rests_on_skips_the_second_look():
+    """The cost of the guard, on purpose: a plan in any sentence the claim
+    shares enough words with counts, though the claim may not take its verb
+    from there. A wrong skip only leaves a line deleted, as before the second
+    look existed; a wrong pass ships a plan as a done deed."""
+    texts = ["Harbor Robotics will ship its Tern 3 arm in March.", PUB_SPANS[2].text]
+    assert vf.dropped_hedges(BUILT, texts) == ["will"]
+
+
+def test_a_proposed_fact_said_as_done_skips_the_second_look():
+    facts = {"f2": Fact("f2", BUILT, "event", [2], status="proposed"),
+             "f3": Fact("f3", "x", "claim", [3], status="rumored")}
+    assert vf.unhedged_status([BUILT], ["f2"], facts) == ["proposed"]
+    assert vf.unhedged_status(["Harbor Robotics will build the Tern 3."], ["f2"], facts) == []
+    assert vf.unhedged_status(["The arm reportedly ships."], ["f3"], facts) == []
+    assert vf.unhedged_status(["The arm ships."], ["f3"], facts) == ["rumored"]
+    assert vf.unhedged_status([BUILT], ["f1"], PUB_FACTS) == []
+
+
+class BylineGranite(Granite):
+    """Says yes only to a premise that opens with the byline: the second look."""
+
+    def __call__(self, document, claim):
+        self.calls.append((document, claim))
+        return {"supported": document.startswith(BYLINE), "raw": "", "seconds": 0.1}
+
+
+def test_the_plan_tests_would_pass_without_the_guard(clean_checks):
+    """Control for the two tests below: the same scores keep a done deed."""
+    factcg = ScoreByPremise({("we, us and our mean", BUILT): 0.9, (None, BUILT): 0.25})
+    s, *_ = pub_run(BUILT, ["f2"], factcg=factcg, granite=BylineGranite())
+    assert s.verdicts["final"] == "pass" and s.verdicts["speaker_context"]["factcg"] == 0.9
+
+
+@pytest.mark.parametrize("plan", ["we plan to build", "we will build", "we hope to build"])
+def test_the_second_look_keeps_no_plan_said_as_done(clean_checks, plan):
+    spans = dict(PUB_SPANS)
+    spans[2] = Span(2, f"The Tern 3 is an arm that {plan} with Oslo Labs for small shops.")
+    factcg = ScoreByPremise({("we, us and our mean", BUILT): 0.9, (None, BUILT): 0.25})
+    s, factcg, granite, *_ = pub_run(BUILT, ["f2"], factcg=factcg, spans=spans,
+                                     granite=BylineGranite())
+    assert s.deleted and "drops a source hedge" in s.verdicts["speaker_context"]["skipped"]
+    assert not any(p.startswith(BYLINE) for p, c in factcg.pairs if c == BUILT)
+
+
+def test_the_second_look_skips_a_proposed_fact_said_as_done(clean_checks):
+    facts = dict(PUB_FACTS)
+    facts["f2"] = Fact("f2", BUILT, "event", [2], status="proposed")
+    factcg = ScoreByPremise({("we, us and our mean", BUILT): 0.9, (None, BUILT): 0.25})
+    s, factcg, *_ = pub_run(BUILT, ["f2"], factcg=factcg, facts=facts, granite=BylineGranite())
+    assert s.deleted and "marked proposed" in s.verdicts["speaker_context"]["skipped"]
+
+
 def test_the_second_look_skips_a_line_with_another_blocking_defect(clean_checks):
     clean_checks["bad"][BUILT] = "near_miss_name"
     factcg = ScoreByPremise({("we, us and our mean", BUILT): 0.95, (None, BUILT): 0.2})
@@ -1864,6 +1936,9 @@ TRUMP_SPANS = {
     ("The incident that led to the slowdown prompted a review.", "led to"),
     ("The launch slipped because the chip was late.", "because"),
     ("The fee became a civil matter, which means a fine.", "which means"),
+    ("Because the chip was late, the launch slipped.", "because"),
+    ("Because of the late chip, the launch slipped.", "because of"),
+    ("As a result of the late chip, the launch slipped.", "as a result of"),
 ])
 def test_causal_links_are_found(text, connective):
     assert [c for c, _, _ in vf.causal_links(text)] == [connective]
@@ -1875,6 +1950,10 @@ def test_causal_links_are_found(text, connective):
     "Before leaving office, the mayor signed the bill.",
     "The so-called Tern 3 arm ships in March.",
     "Harbor has sold so many arms that it is hiring.",
+    # The cause of an opening "As a result" or "So" is the line before.
+    "As a result, the launch slipped.",
+    "So the launch slipped.",
+    "Because the chip was late.",
 ])
 def test_non_causal_uses_are_not_links(text):
     assert vf.causal_links(text) == []
@@ -1882,6 +1961,21 @@ def test_non_causal_uses_are_not_links(text):
 
 def test_a_link_the_source_does_not_carry_is_routed():
     assert [c for c, _, _ in vf.unstated_causal_links(TRUMP, TRUMP_SPANS)] == ["leaving"]
+
+
+def test_one_shared_word_is_not_a_stated_link():
+    """Review of fix7/premise: "Ohio" and "Democrats" both sit in the
+    seat-flipping sentence, and the House majority comes from the next one."""
+    line = ("Democrats flipped Senate seats in Texas, Iowa and Ohio, leaving Democrats with their "
+            "largest House majority in decades.")
+    assert [c for c, _, _ in vf.unstated_causal_links(line, TRUMP_SPANS)] == ["leaving"]
+
+
+def test_an_opening_because_is_routed_unless_the_source_says_it():
+    line = "Because Democrats flipped Senate seats in six states, they hold their largest House majority."
+    assert [c for c, _, _ in vf.unstated_causal_links(line, TRUMP_SPANS)] == ["because"]
+    spans = {1: Span(1, "The launch slipped because the chip was late.")}
+    assert vf.unstated_causal_links("Because the chip was late, the launch slipped.", spans) == []
 
 
 def test_a_link_inside_one_source_sentence_is_not_routed():
