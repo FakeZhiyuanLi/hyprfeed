@@ -35,7 +35,12 @@ Each rule is narrow and says which line of the article it read (evidence):
 
 The author is taken only from a line that gives it: a closing bio, a "By X"
 or "Written by X" line. "Additional reporting by X" names a contributor, not
-the author.
+the author. A bio can still be a quoted expert's, so `column` says apart what
+may be ANNOUNCED about an opinion piece (_author_proven): "signed" when its
+URL labels it opinion and the author is proven, "labelled" when only the URL
+is sure, "" when the genre itself is inferred from a bio or from first-person
+prose. Three reviews broke rules that read speech verbs to tell the two
+apart; this asks for proof instead, and says less without it.
 """
 
 from __future__ import annotations
@@ -92,6 +97,7 @@ class SourceMeta:
     genre: str
     author: str = ""
     origin: str = ""             # the issuing organisation of a republished release
+    column: str = ""             # "signed" / "labelled": see Source.column
     evidence: list[str] = field(default_factory=list)
 
 
@@ -160,57 +166,34 @@ def _body(spans: list[Span]) -> list[Span]:
     return [s for s in spans if len(s.text.split()) >= 4]
 
 
-# Third-person speech. "called" and "told" also name a work ("a podcast called
-# The Ward", "told the story of ..."): neither is speech there. "argues" is
-# left out: it is how a standfirst credits the writer.
-_SAID = (r"(?:said|says|added|adds|warned|warns|noted|notes|explained|explains"
-         r"|told(?!\s+(?:the|a|her|his)\s+(?:story|tale)\b)|tells(?!\s+(?:the|a|her|his)\s+(?:story|tale)\b)"
-         r"|called(?!\s+(?:[A-Z\"\u201c\u2018']|for\b)))")
-_ADVERB = r"(?:(?:also|later|then|previously|once|recently)\s+)?"
-_ENDS_RE = re.compile(r"[.!?][\"\u201d\u2019)]*$")
-# A bio's own business, where "she argued" is about a book and not a quotation.
-_WORK_RE = re.compile(r"\b(?:books?|novels?|memoir|author|podcast|newsletter|columns?|columnist"
-                      r"|essays?|film|documentary)\b", re.I)
+# What may follow the author's own bio line: more of the bio.
+_BIO_MORE_RE = re.compile(r"^(?:He|She|They)\s+(?:lives|teaches|works|writes)\s+(?:in|at|for|about)\b")
 
 
-def _quoted_expert(name: str, bio: Span, spans: list[Span]) -> bool:
-    """Is the person in this closing line one the article QUOTES, not its
-    author ("Jane Doe is a professor of law at UCLA who has followed the
-    case." then "She called the ruling unusual")? Only on clear proof: in a
-    whole sentence of the body, a third-person speech verb next to its
-    subject, which is the full name, the surname, or, in the sentence right
-    after the bio, he or she. Taking an author away puts a column's argument
-    out as news reporting, so everything else leaves the bio as it reads:
-    a "podcast called ..." in it, a related headline after it ("Mayor says
-    ..."), someone else speaking, and a standfirst that credits the writer
-    ("..., argues Jane Smith")."""
-    first, surname = name.split()[0], name.split()[-1]
-    who = rf"(?:{re.escape(name)}|{re.escape(surname)})"
-    subject = re.compile(rf"(?P<lead>[\w.'\u2019-]+\s+)?(?<![\w-]){who}\s+{_ADVERB}{_SAID}\b")
-    after_quote = re.compile(rf"[,.?!][\"\u201d\u2019]\s+(?:said|says|added|adds|warned)"
-                             rf"\s+{who}\b")
-    pronoun = re.compile(rf"(?:^|[\"\u201d]\s+|,\s+)(?:He|She|he|she)\s+{_ADVERB}{_SAID}\b")
-    body = _body(spans)
-    for i, s in enumerate(body):
-        t = s.text.strip()
-        if s.id == bio.id or not _ENDS_RE.search(t):
-            continue        # the bio, or a headline: a link to another story
-        # The first lines may be a standfirst, which names the writer.
-        if i == 0 or (i == 1 and not re.search(r"[\"\u201c\u201d]", t)):
-            continue
-        for m in subject.finditer(t):
-            lead = (m.group("lead") or "").strip()
-            if name in m.group(0) or not lead[:1].isupper() or lead == first or lead.rstrip(".") in _TITLES \
-                    or lead.lower() in ("but", "and", "as", "on", "in", "yet", "still"):
-                return True         # not "Bob Smith said", another Smith
-        if after_quote.search(t):
-            return True
-        if i and body[i - 1].id == bio.id and pronoun.search(t) and not _WORK_RE.search(t):
-            return True
-    return False
-
-
-_TITLES = frozenset({"Mr", "Mrs", "Ms", "Dr", "Prof", "Professor", "Sir", "Dame", "Judge", "Justice"})
+def _author_proven(name: str, spans: list[Span]) -> bool:
+    """May a labelled column be announced as `name`'s? On a byline of theirs
+    alone in the opening lines; or on their bio when it closes the article
+    and nothing suggests a person the article quotes or is about: no other
+    bio or byline, their surname nowhere else, no quotation right before it.
+    In doubt no: the frame then names the outlet and no author."""
+    if not name:
+        return False
+    bylines = [m for s in spans[:4] if (m := _BYLINE_RE.match(s.text.strip()))]
+    if any(m.group("name") != name or not m.group(0).rstrip(" .").endswith(name) for m in bylines):
+        return False
+    bios = [k for k, s in enumerate(spans) if k >= len(spans) - 6 and _BIO_RE.match(s.text.strip())]
+    if not bios:
+        return bool(bylines)
+    k = bios[-1]
+    if len(bios) > 1 or _BIO_RE.match(spans[k].text.strip()).group("name") != name:
+        return False
+    if bylines:
+        return True
+    surname = re.compile(rf"(?<!\w){re.escape(name.split()[-1])}(?!\w)", re.I)
+    return (re.match(r"\s+is\b", spans[k].text.strip()[len(name):]) is not None
+            and all(_BIO_MORE_RE.match(s.text.strip()) for s in spans[k + 1:])
+            and not any(surname.search(s.text) for i, s in enumerate(spans) if i != k)
+            and not (k and re.search(r"[\"\u201c\u201d]", spans[k - 1].text)))
 
 
 def describe(source: Source, *, news_outlet: bool = True) -> SourceMeta:
@@ -222,7 +205,7 @@ def describe(source: Source, *, news_outlet: bool = True) -> SourceMeta:
 
     for s in reversed(spans):
         m = _BIO_RE.match(s.text.strip()) if s.id > len(spans) - 6 else None
-        if m and not _quoted_expert(m.group("name"), s, spans):
+        if m:
             meta.author = m.group("name").strip()
             meta.evidence.append(f"author bio [{s.id}]")
             break
@@ -273,6 +256,8 @@ def describe(source: Source, *, news_outlet: bool = True) -> SourceMeta:
         return meta
     if OPINION_SEGMENTS & set(segs[:-1]):
         meta.genre = "opinion"
+        if "letters" not in segs[:-1]:     # a reader's letter is no column
+            meta.column = "signed" if _author_proven(meta.author, spans) else "labelled"
         meta.evidence.append("url section")
         return meta
     if meta.author and "author bio" in meta.evidence[0]:
@@ -301,17 +286,18 @@ if __name__ == "__main__":
                      ["The club folded last week, and nobody noticed.", "It mattered.",
                       "Leander Schaerlaeckens is the author of The Long Game, out now.",
                       "He teaches at Marist University."]))
-    assert (m.genre, m.author) == ("opinion", "Leander Schaerlaeckens"), m
+    assert (m.genre, m.author, m.column) == ("opinion", "Leander Schaerlaeckens", ""), m
     m = describe(src("https://www.sciencedaily.com/releases/2026/12/x.htm", "T",
                      ["Scientists found old tools in a cave.", "Materials provided by Field Museum."]))
     assert (m.genre, m.origin) == ("press_release", "Field Museum"), m
     column = ["The county should not sell the hospital.", "It would leave 40,000 people without care.",
-              "Jane Smith is a writer and the host of a podcast called The Ward.",
-              "Mayor says the sale will go ahead"]
-    assert describe(src("https://x.org/a/b", "T", column)).author == "Jane Smith"
-    column[2:] = ["Jane Smith is a professor of law who has followed the case.",
-                  "She called the ruling unusual."]
-    assert describe(src("https://x.org/a/b", "T", column)).author == ""
+              "Jane Smith is a professor of law who has followed the case."]
+    for more, proof in (([], "signed"), (["She teaches at Yale."], "signed"),
+                        (["She argues the sale will not last."], "labelled"),
+                        (["Mayor says the sale will go ahead"], "labelled")):
+        m = describe(src("https://x.org/opinion/b", "T", column + more))
+        assert (m.genre, m.author, m.column) == ("opinion", "Jane Smith", proof), m
+        assert describe(src("https://x.org/a/b", "T", column + more)).column == ""
     assert describe(src("https://www.theverge.com/podcast/1/x", "T", ["Hi."])).genre == "interview"
     assert describe(src("https://openai.com/index/asana", "Asana cleared 5 years of work with Codex",
                         ["Asana used Codex.", "Asana saved time.", "Asana is happy."]),

@@ -59,6 +59,8 @@ class Source:
     genre: str = ""          # one of GENRES, "" when not read (text.genre)
     author: str = ""         # the writer the article names (a column's author), or ""
     origin: str = ""         # the organisation that issued a republished release, or ""
+    column: str = ""         # what the page proves of an opinion piece (text.genre): "signed"
+                             # (labelled, and `author` is sure), "labelled", or "" (inferred)
 
 
 @dataclass

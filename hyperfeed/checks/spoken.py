@@ -18,8 +18,12 @@ changes speaker names the new one.
 The frame is checked against the packet, never taken on trust:
 - the party comes from the source's genre and byline (frame_party): the
   publisher of a vendor post or customer story, the issuer of a release
-  (never the wire that carries it), a column's author. A news story, an
-  interview or a release with no known issuer has no frame.
+  (never the wire that carries it), a column's author when the page proves
+  who that is (Source.column). A column whose URL labels it and whose author
+  is not sure gets a fixed frame that names the outlet and claims no
+  authorship; one known only by a closing bio or by first-person prose gets
+  none, and neither does a news story, an interview or a release with no
+  known issuer.
 - the frame names that party in full, gives the piece to no one else, says
   what kind of piece it is (a word of the genre's own, and of no other's),
   carries no figure, names no one the story's facts or title do not, and
@@ -104,10 +108,14 @@ def frame_party(source: Source | None) -> str:
         # and its claims are credited line by line.
         return (source.origin or "").strip()
     if source.genre == "opinion":
-        if (source.author or "").strip():
+        # source.column (text.genre) is what the page proves: a labelled
+        # column whose author is sure, a labelled column, or neither. A genre
+        # or an author read from a closing bio alone is good enough to credit
+        # a line with and not to be announced as fact before the story.
+        if source.column == "signed" and (source.author or "").strip():
             return source.author.strip()
         bare = re.sub(r"^the\s+", "", outlet, flags=re.I)
-        return f"the {bare} opinion column" if bare else ""
+        return f"the {bare} opinion column" if source.column and bare else ""
     return outlet
 
 
@@ -123,11 +131,11 @@ def source_line(source: Source | None) -> str:
         "customer_story": f"a story {outlet} published about a customer using its product",
         "press_release": (f"a press release issued by {party}" if party
                           else "a press release from an issuer the page does not name"),
-        "opinion": (f"an opinion column by {source.author.strip()}"
-                    if (source.author or "").strip() else "an unsigned opinion column"),
+        "opinion": (f"an opinion column by {party}" if source.column == "signed"
+                    else "an opinion column" if source.column else ""),
         "interview": "an interview",
     }.get(source.genre, "news reporting")
-    line = f"Source: published by {outlet}; it is {kind}."
+    line = f"Source: published by {outlet}" + (f"; it is {kind}." if kind else ".")
     if party:
         line += (f" The whole article is {party}'s own account: give the story a source_frame "
                  f"crediting {party}.")
@@ -201,11 +209,13 @@ def frame_problems(frame: str, party: str, genre: str, allowed: Sequence[str] = 
         return []
     if not f:
         return [f"the source is {party}'s own account and the story has no source_frame"]
+    if column_outlet(party):
+        return [] if f == fallback_frame(party, genre) else [
+            "the page does not prove who wrote the column: only the packet's own frame is used"]
     out = []
-    column = re.match(r"(?i)the (.+) opinion column$", party)
     # In full: the frame is where the listener first hears the party, and a
     # surname in it could be someone else's.
-    if not names_mod.mentions(f, column.group(1) if column else party):
+    if not names_mod.mentions(f, party):
         out.append(f"the source_frame does not name {party}, whose account the article is")
     kind = _KIND_RE.get(genre)
     if kind is not None and not kind.search(f):
@@ -281,8 +291,7 @@ update report reports reported write-up writeup customer customers case study
 products product work company organisation organization using uses use used
 tells told telling says said say writes wrote written published publishes issued issues
 press news release releases statement opinion column columns columnist op-ed oped commentary
-essay argues argued argue reporting describes described describe sets out lays unsigned
-signed showcase s how one ones some that where when who whose at into
+essay argues argued argue reporting describes described describe sets out lays showcase s how one ones some that where when who whose at into
 every each all are am be been being was were has have had
 team teams staff people telling shows""".split())
 
@@ -297,11 +306,17 @@ def fallback_frame(party: str, genre: str) -> str:
     if genre == "press_release":
         return f"This is from a press release issued by {party}."
     if genre == "opinion":
-        m = re.match(r"(?i)the (.+) opinion column$", party)
-        if m:
-            return f"This is an unsigned opinion column published by {m.group(1)}."
-        return f"This is an opinion column by {party}."
+        outlet = column_outlet(party)
+        return (f"This is an opinion column published by {outlet}." if outlet
+                else f"This is an opinion column by {party}.")
     return ""
+
+
+def column_outlet(party: str) -> str:
+    """The outlet of a column whose author is not proven ("the CalMatters
+    opinion column", frame_party); "" for any other party."""
+    m = re.match(r"(?i)the (.+) opinion column$", party or "")
+    return m.group(1) if m else ""
 
 
 def compose(frame: str, line: str) -> str:
@@ -322,32 +337,9 @@ def decompose(frame: str, text: str) -> str | None:
 # The party as a credit writes it: a name of up to four capitalised words,
 # nothing else (no parenthesis, no clause).
 _PARTY_WORDS = r"(?:[Tt]he\s+)?[A-Z][\w.&'\u2019-]*(?:\s+[A-Z][\w.&'\u2019-]*){0,3}"
-# Verbs that only report: taking one away leaves the reported clause saying
-# what it said. Never a verb that carries the claim itself or the speaker's
-# stand on it (denied, announced, added, expects, believes, hopes, urged): the
-# first version took those too, and "Northwind Cloud denied that customer data
-# was taken" came out as "Customer data was taken", "OpenAI announced a price
-# cut" as "A price cut".
-_SAYS = r"(?:says|said)"
-_SAYS_THAT = r"(?:says|said|reports|reported|states|stated|writes|wrote|notes|noted)\s+that"
-# In a column under its own frame, an argument is what the frame says follows.
-# Anywhere else "argues" is the party's stand on something disputed, and stays.
-_ARGUES_THAT = r"(?:argues|argued)\s+that"
-# After an explicit "that": what shows it introduces a clause and is not the
-# clause's own subject or determiner ("says that leaves open a window", "says
-# that process took a week").
-_AFTER_THAT = (r"(?=[A-Z0-9$\u00a3\u20ac]|(?:the|a|an|all|each|every|most|many|some|no|not|only"
-               r"|both|when|if|once)\b)")
-# What a reported clause never opens with here: a word whose referent only the
-# credit gives, a predicate with no subject, or something other than a clause
-# ("said in March that", "says to", "says otherwise", "said up to").
-_KEEP_AFTER_RE = re.compile(
-    r"(?:it|its|it's|they|their|them|he|she|his|her|this|that|these|those|we|our|i|my|you|your"
-    r"|the\s+(?:company|firm|startup|lab|team|post|maker|publisher)"
-    r"|is|are|was|were|has|have|had|will|would|could|can|may|might|should|must|did|does|do"
-    r"|in|on|at|to|for|from|by|with|of|as|about|after|before|during|since|until|over|under"
-    r"|up|more|less|fewer|nearly|almost|roughly|around|so|yes|no\s*[.,]|otherwise|goodbye"
-    r"|last|next|earlier|later|also|recently|publicly|only|[a-z]+ed|[a-z]+ing|[a-z]+ly)\b", re.I)
+_MONTHS = (r"January|February|March|April|May|June|July|August|September|October|November"
+           r"|December")
+_WEEKDAYS = r"Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday"
 _AUX_RE = re.compile(r"\b(?:is|are|was|were|has|have|had|will|would|could|can|cannot|may|might"
                      r"|should|must|did|does|do|isn't|aren't|wasn't|weren't|hasn't|haven't"
                      r"|won't|can't|doesn't|don't|didn't)\b")
@@ -355,186 +347,60 @@ _PAST_RE = re.compile(r"\b(?:[a-z]{2,}ed|ran|made|took|gave|got|built|found|grew
                       r"|came|saw|led|held|kept|won|lost|wrote|began|became|brought|bought|sold"
                       r"|left|met|paid|sent|spent|told|used|beat|broke|chose|drew|drove|showed"
                       r"|shrank|spoke|stood|thought|cut|cost|hit|put|set)\b")
-_THIRD_RE = re.compile(r"\b[a-z]{2,}(?<!s)(?<!u)(?<!i)s\b")
-# A second predicate or clause that leans on the credit's subject: "... and
-# that", "... and says", "... and expects".
+
+# The one shape strip_frame_credit takes a credit from.
+_CREDITED_LINE_RE = re.compile(
+    rf"^(?P<party>{_PARTY_WORDS})\s+(?P<verb>says(?:\s+that)?|argues\s+that)\s+(?P<clause>.+\.)$")
+# What the clause opens on: a determiner, a possessive or a proper name.
+_DETERMINER_RE = re.compile(
+    r"(?:the|an?|each|every|some|no|most|both|all"
+    rf"|(?!(?:{_WEEKDAYS}|{_MONTHS})\b)[A-Z][\w.&-]*(?:\s+[A-Z][\w.&-]*)*['\u2019]s)\s+"
+    r"(?!(?:to|about|along|at|in|on|by|for|from|with)\b)[\w$\u00a3\u20ac-]+")
+_PROPER_NAME_RE = re.compile(
+    rf"(?!(?:{_WEEKDAYS}|{_MONTHS})\b)[A-Z][\w.&-]*(?:\s+[A-Z\d][\w.&-]*)*(?=\s)")
+# Any second clause, aside or quotation: whose it is, only the credit may say.
+# A comma inside a figure is not one.
+_NOT_SIMPLE_RE = re.compile(
+    r"[;:()\[\]\"\u201c\u201d\u2018\u2014\u2013\u2026]|,(?!\d{3})|\s-|--|(?<!\w)'|[.!?]\s"
+    r"|\b(?:and|but|or|nor|yet|while|because|so|which|who|whom|whose|that|what|how|why|when"
+    r"|where|whether|if|as|than|although|though|since|until|unless|before|after|once|without"
+    r"|despite|citing|adding|blaming|saying)\b", re.I)
+# Words read from the party the credit names, or from the saying: a pronoun,
+# its people, those it deals with, what it answers and where it said it.
 _LEANS_RE = re.compile(
-    rf"\b(?:and|but|or|yet|while|though|although|which|because|so)\s+(?:also\s+|now\s+|still\s+|then\s+)?"
-    rf"(?:that\b|{_CREDIT_VERBS}\b|(?:plans|planned|intends|wants|wanted|aims|aimed|needs"
-    rf"|recommends|recommended|promises|promised|offers|calls|called|considers|sees|is|was|has"
-    rf"|had|will)\b)", re.I)
-_BACKREF_RE = re.compile(r"\b(?:it|its|it's|itself|they|their|theirs|them|themselves|he|him|his"
-                         r"|himself|she|her|hers|herself|we|our|us|ours|i|my|me"
-                         r"|the\s+(?:company|firm|startup|lab|publisher|maker|columnist|author))\b"
-                         r"|,\s+an?\s+(?:\w+\s+)?(?:claim|statement|assertion|argument|view"
-                         r"|position|charge|estimate)\b",
-                         re.I)
-_QUOTE_RE = re.compile(r"[\"\u201c\u201d]|(?<!\w)['\u2018]")
-# A fronted phrase that belongs to the reported clause, not to the saying:
-# "In a post, OpenAI says" and "In March, OpenAI said" place the saying.
-_FRONT_RE = re.compile(r"^(?:When|If|Once|Where|For|On|Under|With|Without|In)\b")
-_FRONT_OF_SAYING_RE = re.compile(
-    r"\b(?:post|posts|blog|paper|report|statement|interview|announcement|filing|article|column"
-    r"|letter|email|e-mail|release|memo|study|note|page|update|account|story|response|reply"
-    r"|speech|video|talk|testimony|january|february|march|april|may|june|july|august"
-    r"|september|october|november|december|monday|tuesday|wednesday|thursday|friday|saturday"
-    r"|sunday|today|yesterday|tomorrow|week|month|year|then|turn|addition|contrast"
-    r"|comparison|particular|fact|short|all|rivals?|critics?)\b|\b(?:19|20)\d\d\b", re.I)
+    r"\b(?:it|its|itself|they|their|theirs|them|themselves|he|him|his|himself|she|her|hers"
+    r"|herself|we|us|our|ours|i|me|my|mine|you|your|yours|this|these|those|here"
+    r"|others?|another|own|former|latter|same|opposite|team"
+    r"|(?:company|firm|startup|lab|board|management|chief|executive|ceo|cfo|cto|president"
+    r"|chair\w*|(?:co-?)?founder|boss|head|director|manager|spokes\w+|staff|employee|worker"
+    r"|maker|publisher|group|organi[sz]ation|agency|author|columnist|writer|researcher"
+    r"|scientist|engineer|lawyer|attorney|official|leader|member|office|nonprofit|investor"
+    r"|shareholder|owner|parent|subsidiary|headquarters|rival"
+    r"|competitor|partner|customer|client|supplier|vendor|predecessor|successor"
+    r"|word|name|thing|truth|lot|claim|allegation|accusation|lawsuit|complaint"
+    r"|post|blog|statement|filing|interview|memo|letter|email|report|paper|announcement"
+    r"|release|testimony|court|speech|thread|podcast)s?)\b", re.I)
+# A past or third-person form is the clause's verb only with an object after
+# it: "the tool cut costs", never "a tool used in Europe".
+_THIRD_RE = re.compile(r"\b[a-z]{2,}(?<!s)(?<!u)(?<!i)s\b")
+_OBJECT_NEXT_RE = re.compile(r"\s+(?!(?:by|in|on|at|for|with|from|to|of|under|over|during)\b)"
+                             r"[\w$\u00a3\u20ac]")
 
 
-# What a clause may open on once a credit with no "that" is gone: a determiner
-# or a possessive, or a proper name (_opens_on_name). Everything else a "said"
-# can be followed by ("said Tuesday that", "said little about", "says why",
-# "said again that", "said via email that") is left with its credit, because
-# without "that" nothing marks where the reported clause begins. A list of the
-# openings NOT to take, tried first, missed one after another.
-_OPENER_RE = re.compile(
-    r"(?:the|an?|each|every|another|some|no|most|both|all)\s+"
-    r"(?!(?:of|to|about|along|at|in|on|by|for|from|with|and|or|but|so|as|too|then|how|what|why|that|thing"
-    r"|[\w-]+ly)\b)[\w$\u00a3\u20ac\"-]", re.I)
-_MONTHS = (r"January|February|March|April|May|June|July|August|September|October|November"
-           r"|December")
-_WEEKDAYS = r"Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday"
-_DAY_NAME_RE = re.compile(rf"(?:{_MONTHS}|{_WEEKDAYS}|Christmas|Easter|Thanksgiving|Halloween"
-                          r"|Ramadan|Today|Tonight|Tomorrow|Yesterday)s?\b", re.I)
-# Before a clause's verb: a time ("said the next day the tool was
-# back") or a thing said ("said a few words", "says the opposite"), either of
-# which can belong to the saying.
-_SAYING_NOUN_RE = re.compile(
-    r"\b(?:seconds?|minutes?|hours?|days?|nights?|mornings?|afternoons?|evenings?|weeks?"
-    r"|weekends?|months?|quarters?|years?|decades?|times?|moments?|summer|winter|spring|autumn"
-    r"|words?|names?|insults?|vows?|things?|lot|deal|bit|same|opposite|contrary|following|prayers?|phrases?|lines?"
-    r"|truth|least|more|less|much|little|few|way|goodbye|farewell|hello|thanks|sorry"
-    rf"|{_MONTHS}|{_WEEKDAYS})\b", re.I)
-# Where the main clause's own words end and a subordinate or relative clause
-# may begin: only a verb before it can be the main one.
-_SUBORDINATE_RE = re.compile(
-    r"\b(?:that|which|who|whom|whose|what|how|why|when|where|while|as|if|because|since|although"
-    r"|though|whether|until|till|unless|once|before|after|than)\b|[:;(\u2014\u2013]")
-_STRONG_PAST_RE = re.compile(
-    r"\b(?:ran|took|gave|grew|fell|rose|went|came|saw|began|became|wrote|broke|chose|drew|drove"
-    r"|showed|shrank|spoke)\b")
-# A past form that is also a participle ("the tool used in Europe") is taken
-# for the verb only where an object or adverb follows it.
-_OBJECT_NEXT_RE = re.compile(
-    r"\s+(?!(?:by|in|on|at|for|with|from|to|of|under|over|during|and|or|but|that|when|while|as|if)\b)"
-    r"[\w$\u00a3\u20ac]")
-_NOT_A_SUBJECT = frozenset("""a an the of for to by in on at with from and or but as than two three
-other most many some all both its their his her more""".split())
-_PLURAL_VERBS = frozenset("""include match add recover provide need use support reduce generalize
-remain outperform""".split())
-# What takes a "that" clause of its own inside the reported clause, and a
-# relative clause on a noun: the only later "that" which does not hang on the
-# credit ("said costs fell and, in Europe, that hiring stopped").
-_TAKES_THAT_RE = re.compile(
-    r"\b(?:shows?|showed|shown|means?|meant|finds?|found|suggests?|suggested|ensures?|ensured"
-    r"|proves?|proved|argues?|is|so|such|fact|evidence|signs?|idea)\s+$", re.I)
-_RELATIVE_THAT_RE = re.compile(
-    r"\b(?:an?|the|any|every|each|no|some|another|one)\s+(?:[\w.'\u2019-]+\s+){1,5}$", re.I)
-_VERB_NEXT_RE = re.compile(
-    rf"\s+(?:[a-z]+ly\s+)?(?:(?:is|are|was|were|has|have|had|will|would|can|could|may|might|must"
-    r"|did|does|do)\b|[a-z]{2,}(?<!s)(?<!u)(?<!i)s\s|[a-z]{2,}ed\s)")
-
-
-def _whole_clause(clause: str) -> bool:
-    """Does `clause` stand alone as a sentence once its credit is gone: a
-    subject, then a finite verb, and nothing that leans on the credit? Read
-    narrowly, because a wrong yes ships a fragment and a wrong no only leaves
-    a credit in place."""
-    c = clause.strip()
-    if not c or not c[:1].isalnum() or _KEEP_AFTER_RE.match(c) or _DAY_NAME_RE.match(c):
+def _simple_clause(clause: str) -> bool:
+    """One clause that reads the same with nobody credited: it opens on a
+    determiner, a possessive or a name, has its own finite verb (right after
+    a name), and holds no second clause and no word that leans on the party."""
+    if _NOT_SIMPLE_RE.search(clause) or _LEANS_RE.search(clause):
         return False
-    if _LEANS_RE.search(c) or _BACKREF_RE.search(c) or _QUOTE_RE.search(c) or _that_hangs(c):
+    name = _PROPER_NAME_RE.match(clause)
+    opens = _DETERMINER_RE.match(clause) or name
+    if not opens:
         return False
-    after = re.sub(r"^\S+", "", c, count=1)
-    if _AUX_RE.search(after) or _PAST_RE.search(after):
-        return True
-    # "Replit routes it to Sol": a plural noun looks the same, so a clause
-    # opening on a figure ("16 hours a week") is not taken for one.
-    return bool(_THIRD_RE.search(after)) and not re.match(r"[\d$\u00a3\u20ac]", c)
-
-
-def _that_hangs(clause: str) -> bool:
-    """A later "that" which may introduce a second reported clause, or the
-    first one ("said Tuesday that", "said the same day that")."""
-    named = not _OPENER_RE.match(clause)
-    for m in re.finditer(r"\bthat\b", clause):
-        before = clause[:m.start()]
-        if _TAKES_THAT_RE.search(before):
-            continue
-        noun = _RELATIVE_THAT_RE.search(before)
-        if noun and _VERB_NEXT_RE.match(clause[m.end():]) \
-                and _main_verb(before[:noun.start()], named=named) is not None:
-            continue
-        return True
-    return False
-
-
-def _main_verb(text: str, *, named: bool = False) -> int | None:
-    """Where the first finite verb after the subject starts, before any
-    subordinate clause; None without one. The subject takes a determiner and
-    a noun, or a proper name (`named`), after which a verb form cannot be a
-    plural noun's or a participle's."""
-    end = _SUBORDINATE_RE.search(text)
-    head = text[:end.start()] if end else text
-    skip = re.match(r"\S+" if named else r"\S+\s+\S+", head)
-    if not skip:
-        return None
-    at = skip.end()
-    found = [m.start() for rx in (_AUX_RE, _STRONG_PAST_RE)
-             for m in rx.finditer(head, at)]
-    found += [m.start() for m in _PAST_RE.finditer(head, at)
-              if named or _OBJECT_NEXT_RE.match(text[m.end():])]
-    found += [k for k in _agreeing(head, text) if k >= at]
-    if named:
-        found += [m.start() for m in _THIRD_RE.finditer(head, at)]
-    return min(found, default=None)
-
-
-def _agreeing(head: str, text: str) -> list[int]:
-    """Where a present-tense verb agrees with the noun before it and has an
-    object after it: "the loop answers more questions", "the checkpoints
-    match Q5 quality". Not "for teams in Europe"."""
-    words = [w for w in re.finditer(r"\S+", head) if w.group(0).lower() != "also"]
-    out = []
-    for noun, verb in zip(words, words[1:]):
-        n, v = noun.group(0), verb.group(0)
-        if not n[-1:].isalnum() or n.lower() in _NOT_A_SUBJECT \
-                or not _OBJECT_NEXT_RE.match(text[verb.end():]):
-            continue
-        if v in _PLURAL_VERBS if n.endswith("s") else _THIRD_RE.fullmatch(v):
-            out.append(verb.start())
-    return out
-
-
-def _opens_on_name(clause: str, names: Sequence[str] | None) -> bool:
-    """Does the clause open on a proper name? Mid-sentence (names None) a
-    capital says so. At the start of a line every word has one: there the
-    word must open one of the story's names."""
-    m = re.match(r"([A-Z][\w.&-]*?)(?:['\u2019]s?)?(?=[\s,])", clause)
-    if not m or _DAY_NAME_RE.match(clause) or m.group(1) == "I":
-        return False
-    if names is None:
-        return True
-    first = names_mod.fold(m.group(1))
-    return bool(re.search(r"[A-Z\d]", first[1:])) \
-        or any(re.sub(r"'s?$", "", names_mod.fold(n)).split()[:1] == [first] for n in names)
-
-
-def _bare_clause(clause: str, names: Sequence[str] | None = None) -> bool:
-    """_whole_clause for a clause no "that" introduces: it also has to open
-    on a determiner, a possessive or a name, carry its own main verb, and
-    have nothing before that verb which can belong to the saying. A clause
-    opening on a pronoun keeps its credit: who it means is read from what
-    stands before it."""
-    c = clause.strip()
-    named = _opens_on_name(c, names)
-    if not (named or _OPENER_RE.match(c)) or not _whole_clause(c):
-        return False
-    verb = _main_verb(c, named=named)
-    if verb is None:
-        return False
-    return not _SAYING_NOUN_RE.search(c[:verb] + re.match(r"\S*", c[verb:]).group(0))
+    found = [m.start() for m in _AUX_RE.finditer(clause, opens.end())]
+    found += [m.start() for rx in (_PAST_RE, _THIRD_RE) for m in rx.finditer(clause, opens.end())
+              if _OBJECT_NEXT_RE.match(clause, m.end())]
+    return bool(found) and (opens is not name or min(found) == name.end() + 1)
 
 
 def _is_party(name: str, party: str) -> bool:
@@ -542,11 +408,11 @@ def _is_party(name: str, party: str) -> bool:
     same, or a person's surname alone, or a column's outlet."""
     def key(x: str) -> str:
         return re.sub(r"^the\s+", "", names_mod.fold(x or "").strip(), flags=re.I).lower()
-    m = re.match(r"(?i)the (.+) opinion column$", party or "")
-    a, b = key(name), key(m.group(1) if m else party)
+    outlet = column_outlet(party)
+    a, b = key(name), key(outlet or party)
     if not a or not b:
         return False
-    return a == b or (not m and " " not in a and len(b.split()) >= 2 and _looks_personal(party)
+    return a == b or (not outlet and " " not in a and len(b.split()) >= 2 and _looks_personal(party)
                       and b.split()[-1] == a)
 
 
@@ -556,49 +422,30 @@ def _looks_personal(party: str) -> bool:
                                        for t in (toks[0], toks[-1]))
 
 
-def strip_frame_credit(line: str, party: str, *, opinion: bool = False,
-                       names: Sequence[str] = ()) -> str:
-    """A line under the frame without its own credit to the frame's party
-    ("OpenAI says (that) X", "According to OpenAI, X", "<fronted>, OpenAI
-    says X", "X, OpenAI says."): the frame says it once for the whole story.
+def strip_frame_credit(line: str, party: str, *, opinion: bool = False) -> str:
+    """A line under the frame without its own credit to the frame's party.
 
-    An ALLOWLIST. Only a verb that merely reports is taken. After an explicit
-    "that", what follows must be a whole clause with no later "that" hanging
-    on the credit (_whole_clause). Without one, it must also open on a
-    determiner, a possessive or a name and carry its own main verb
-    (_bare_clause). In doubt the credit stays, which costs the listener a
-    repeat and never a fact. This reads one line alone: whether the line
-    NEEDS its credit (an allegation, or the party speaking again after
-    someone else) is strip_frame_credits' to decide, and callers use that.
-    `opinion`: the source is a column, whose frame says an argument follows.
-    `names`: the story's names, which tell a name from any other capitalised
-    first word when the credit comes last."""
+    ONE shape: the line opens on the party's name, then "says" ("says
+    that"; in a column, whose frame says an argument follows, "argues that"
+    too), then one simple clause to its end (_simple_clause). Every other
+    credit stays: "said" shifts the clause's tense, "according to", a credit
+    at the end or after a fronted phrase can place or qualify the saying, and
+    a longer sentence can hold a second thing the party did. Three reviews
+    each broke a wider reading with ordinary English, and a credit too many
+    costs the listener a repeat, never a fact. Whether the line NEEDS its
+    credit (an allegation, a return after another speaker) is
+    strip_frame_credits' to decide, and callers use that."""
     t = (line or "").strip()
-    that = rf"(?:{_SAYS_THAT}|{_ARGUES_THAT})" if opinion else _SAYS_THAT
-    ends = r"(?:says|said|writes|wrote|argues|argued)" if opinion else _SAYS
-    for m in (re.match(rf"^(?P<p>{_PARTY_WORDS})\s+(?:also\s+)?(?:(?P<that>{that})\s+{_AFTER_THAT}"
-                       rf"|{_SAYS}\s+(?!that\b))(?P<rest>.+)$", t),
-              re.match(rf"^According\s+to\s+(?P<p>{_PARTY_WORDS}),(?P<that>(?!))?\s*(?P<rest>.+)$", t)):
-        if m and _is_party(m.group("p"), party):
-            rest = m.group("rest").strip()
-            whole = _whole_clause(rest) if m.group("that") else _bare_clause(rest)
-            return rest[:1].upper() + rest[1:] if whole else t
-    m = re.match(rf"^(?P<front>[^,\"\u201c]{{3,90}}),\s+(?P<p>{_PARTY_WORDS})\s+says\s+"
-                 rf"(?:(?P<that>that)\s+{_AFTER_THAT}|(?!that\b))(?P<rest>[^,].+)$", t)
-    if m and _is_party(m.group("p"), party):
-        front, rest = m.group("front"), m.group("rest")
-        if _FRONT_RE.match(front) and not _FRONT_OF_SAYING_RE.search(front) \
-                and not _CREDIT_RE.search(front) and not _BACKREF_RE.search(front) \
-                and (_whole_clause(rest) if m.group("that") else _bare_clause(rest)):
-            return f"{front}, {rest}"
+    m = _CREDITED_LINE_RE.match(t)
+    if not m or not _is_party(m.group("party"), party) \
+            or m.group("verb").startswith("argues") and not opinion:
         return t
-    m = re.match(rf"^(?P<body>.+?),\s+(?:(?P<p>{_PARTY_WORDS})\s+{ends}"
-                 rf"|according\s+to\s+(?P<q>{_PARTY_WORDS}))(?P<end>[.!?])$", t)
-    if m and _is_party(m.group("p") or m.group("q") or "", party):
-        body = m.group("body").rstrip()
-        if _bare_clause(body, names) and not _CREDIT_RE.search(body):
-            return body + m.group("end")
-    return t
+    clause = m.group("clause")
+    # "The museum will open" of the Field Museum's: its own noun leans too.
+    own = {w.lower() for w in (column_outlet(party) or party).split()} - {"the", "of", "for"}
+    if own & set(re.findall(r"[a-z]+", clause)) or not _simple_clause(clause):
+        return t
+    return clause[:1].upper() + clause[1:]
 
 
 # ------------------------------------------------------------ who is speaking
@@ -668,9 +515,6 @@ def strip_frame_credits(sentences: Sequence[tuple[str, str, Sequence[str]]],
     Smith's column), or the party is speaking again after someone else
     (returns_to_party, read before anything is taken away)."""
     back = returns_to_party(sentences, facts, party)
-    # A fact's first word has a capital whether or not it is a name.
-    names = [n for f in facts.values()
-             for n in (*f.names, *names_mod.names_in(re.sub(r"^\S+\s*", "", f.text)))]
     out: dict[int, str] = {}
     for i, (text, kind, ids) in enumerate(sentences):
         cited = [facts[x] for x in ids if x in facts]
@@ -678,7 +522,7 @@ def strip_frame_credits(sentences: Sequence[tuple[str, str, Sequence[str]]],
                 or any(credited_party(f) and not same_party(credited_party(f), party)
                        for f in cited):
             continue
-        new = strip_frame_credit(text, party, opinion=opinion, names=names)
+        new = strip_frame_credit(text, party, opinion=opinion)
         if new != text:
             out[i] = new
     return out
@@ -765,6 +609,8 @@ def _any_such_day(low: str, before: str, text: str) -> bool:
     return bool(re.search(r"\bfor\s+$", before) and _PRESENT_RE.search(before) and not settled)
 
 
+_NEGATED_RE = re.compile(r"\b(?:(?<!than )not|no|never|none|nobody|nothing|neither|cannot|only"
+                         r"|until)\b|n['\u2019]t\b", re.I)
 _ANY_DAY_RE = re.compile(
     r"\b(?:if|(?<!decide )(?<!deciding )(?<!decides )whether|whenever|how\s+(?:many|much|often|long)|lets?|letting|allows?|ask(?:s|ed)?"
     r"|every|each|any|imagine|suppose|such\s+as|like|users?|teens?|patients?|respondents?"
@@ -810,6 +656,8 @@ def _deictics(text: str) -> list[tuple[str, bool]]:
         if _ANCHOR_RE.search(before) or _ANY_DAY_RE.search(before) \
                 or _any_such_day(low, before, t):
             certain = False
+        if _NEGATED_RE.search(t):
+            certain = False         # "will not rule this week" without its time is another claim
         if re.search(r"[\"\u201c][^\"\u201d]*$", before) and re.search(r"[\"\u201d]", after):
             certain = False         # said on the quotation's day, which may be another
         out.append((low, certain))
@@ -839,60 +687,69 @@ def deictic_problem(text: str) -> str | None:
             f"is heard on a later day: give the date the facts give, or leave the time out")
 
 
-_FUNCTION_WORDS = frozenset("""a an the this that these those of in on at by from to for with as
-and or is are was were be been being has have had it its starting beginning earlier later
-due""".split())
 _MONTH_DATE = (rf"(?:\d{{1,2}}\s+)?(?:{_MONTHS})(?:\s+\d{{1,2}}\b)?(?:,?\s+(?:19|20)\d\d)?")
-_DATE_WORD_RE = re.compile(rf"\b(?:(?:{_WEEKDAYS})(?:,?\s+{_MONTH_DATE})?|{_MONTH_DATE})\b")
+_DATE_RE = re.compile(rf"\b(?:(?:{_WEEKDAYS})(?:,?\s+{_MONTH_DATE})?|{_MONTH_DATE})\b")
+# Any other time a fact gives, once its one date is taken out: it may be this
+# event's, and the date another's.
+_OTHER_TIME_RE = re.compile(
+    r"\b(?:(?:19|20)\d\d|ago|earlier|later|(?:last|next|this|past|previous|following|coming)\s+"
+    r"(?:day|night|week|weekend|month|quarter|season|year|spring|summer|autumn|fall|winter)s?"
+    r"|(?:Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept?|Oct|Nov|Dec)\.|\d{1,2}(?:st|nd|rd|th))\b"
+    r"|\b\d{1,2}/\d{1,2}\b", re.I)
+_TIME_LEAD = r"(?:\b(?:on|in|by|for|over|during|from|starting|beginning)\s+)?"
+_DANGLES = frozenset("""is are was were be been will would on in by for over during from to at of
+until since due starting beginning the a an and or""".split())
 
 
-def _content(text: str) -> list[str]:
-    out = []
-    for w in re.findall(r"[\w$\u00a3\u20ac%][\w$\u00a3\u20ac%.,'-]*", names_mod.fold(text or "")):
-        w = re.sub(r"'s$|[.,']+$", "", w.lower())
-        w = "will" if w == "would" else w
-        if w and w not in _FUNCTION_WORDS:
-            out.append(w)
-    return out
+def _tokens(text: str) -> list[str]:
+    return [w for w in (re.sub(r"[.,']+$", "", x) for x in
+                        re.findall(r"[\w$\u00a3\u20ac%.,'-]+", names_mod.fold(text or "").lower())) if w]
+
+
+def _new_dates(before: str, after: str) -> list[re.Match[str]]:
+    had = [_tokens(m.group(0)) for m in _DATE_RE.finditer(before or "")]
+    return [m for m in _DATE_RE.finditer(after or "") if _tokens(m.group(0)) not in had]
 
 
 def ungrounded_date(before: str, after: str, facts: Sequence[Fact]) -> str | None:
-    """A day, month or figure a rewrite brought in that no cited fact gives."""
-    known = set(_content(" ".join(f.text for f in facts))) | set(_content(before))
-    dates = {w for m in _DATE_WORD_RE.finditer(after or "") for w in _content(m.group(0))}
-    new = [w for w in _content(after) if w not in known and (w in dates or re.search(r"\d", w))]
-    return new[0] if new else None
+    """Why a date a rewrite brings in may not be used: it must be the cited
+    facts' only date, and they may give no other time, relative ones
+    included. "Approved the plan on Tuesday and will vote next week" gives
+    Tuesday to the wrong event, and nothing here can tell which is whose."""
+    for m in _new_dates(before, after):
+        given = {tuple(_tokens(d.group(0))) for f in facts for d in _DATE_RE.finditer(f.text)}
+        if len(given) != 1 or not set(_tokens(m.group(0))) <= set(*given):
+            return f"adds {m.group(0)!r}, which is not the one date the cited facts give"
+        if any(deictic_times(f.text) or _OTHER_TIME_RE.search(_DATE_RE.sub(" ", f.text))
+               for f in facts):
+            return f"adds {m.group(0)!r}, and the cited facts give another time as well"
+    known = _tokens(" ".join([before, *(f.text for f in facts)]))
+    new = [w for w in _tokens(after) if re.search(r"\d", w) and w not in known]
+    return f"adds {new[0]!r}, a figure no cited fact gives" if new else None
 
 
 def time_rewrite_problem(before: str, after: str, facts: Sequence[Fact]) -> str | None:
     """Why `after` may not stand in for `before`, a line whose only fault is
-    its deictic time; None when it may. The line was sound, so the rewrite
-    has to say everything else it said, in its order, add nothing but a date,
-    and give the date when the cited facts give one. Two dates in them, and
-    nothing here can tell which is this event's: the line stays."""
+    its deictic time; None when it may. The line was sound, so `after` is
+    the same words without that time, or with the cited facts' one date in
+    it (ungrounded_date). Anything else, and the line stays as it was."""
     if deictic_certain(after):
         return "still says when by the article's day"
     gone = set(deictic_certain(before))
-    rest = _DEICTIC_RE.sub(lambda m: " " if m.group(0).lower().replace("\u2019", "'") in gone
-                           else m.group(0), before or "")
-    said, new = _content(rest), _content(after)
-    left = iter(new)
-    for w in said:
-        if not any(w == x for x in left):
-            return f"leaves out or moves {w!r}"
-    dates = {tuple(_content(m.group(0))) for f in facts for m in _DATE_WORD_RE.finditer(f.text)}
-    given = {w for d in dates for w in d}
-    extra = list(new)
-    for w in said:
-        extra.remove(w)
-    for w in extra:
-        if w not in given:
-            return f"adds {w!r}, which is not a date the cited facts give"
-    if given and not extra:
-        return "leaves out the date the cited facts give"
-    if len(dates) > 1 and extra:
-        return "the cited facts give more than one date"
-    return None
+    def without(lead: str) -> list[str]:
+        return _tokens(re.sub(lead + _DEICTIC_RE.pattern, lambda m: " " if any(
+            m.group(0).lower().replace("\u2019", "'").endswith(w) for w in gone) else m.group(0),
+            before or "", flags=re.I))
+    same = [without(""), without(_TIME_LEAD)]
+    if _tokens(after) in same:
+        return "stops where the time was" if _tokens(after)[-1:] and _tokens(after)[-1] in _DANGLES \
+            else None
+    for m in _new_dates(before, after):
+        for lead in ("", r"\b(?:on|in)\s+"):
+            head = re.sub(lead + "$", "", after[:m.start()], flags=re.I) if lead else after[:m.start()]
+            if _tokens(head + " " + after[m.end():]) in same:
+                return ungrounded_date(before, after, facts)
+    return "changes more than the time"
 
 
 # ------------------------------------------------------ unintroduced surname
@@ -1124,10 +981,12 @@ if __name__ == "__main__":
     asana = Source("https://openai.com/index/asana", "Asana cleared 5 years of work with Codex",
                    "OpenAI", "", "", genre="customer_story")
     assert frame_party(asana) == "OpenAI"
-    col = Source("u", "t", "The Guardian", "", "", genre="opinion", author="Leander Schaerlaeckens")
+    col = Source("u", "t", "The Guardian", "", "", genre="opinion", author="Leander Schaerlaeckens",
+                 column="signed")
     assert frame_party(col) == "Leander Schaerlaeckens"
-    assert frame_party(Source("u", "t", "CalMatters", "", "", genre="opinion")) \
+    assert frame_party(Source("u", "t", "CalMatters", "", "", genre="opinion", column="labelled")) \
         == "the CalMatters opinion column"
+    assert frame_party(Source("u", "t", "BBC", "", "", genre="opinion", author="Jane Doe")) == ""
     assert frame_party(Source("u", "t", "BBC", "", "", genre="news")) == ""
     ok = "This is OpenAI's own account, from a customer story about Asana."
     assert frame_problems(ok, "OpenAI", "customer_story", ["Asana used Codex."]) == []
@@ -1151,16 +1010,13 @@ if __name__ == "__main__":
     assert decompose(ok, said) == "The team removed Enzyme in two weeks."
     assert decompose(ok, "Asana removed Enzyme.") is None
     assert strip_frame_credit("OpenAI says Asana removed Enzyme.", "OpenAI") == "Asana removed Enzyme."
-    assert strip_frame_credit("Asana removed Enzyme, OpenAI says.", "OpenAI", names=["Asana"]) == "Asana removed Enzyme."
-    assert strip_frame_credit("OpenAI says it removed Enzyme.", "OpenAI") == "OpenAI says it removed Enzyme."
-    assert strip_frame_credit("Asana says it removed Enzyme.", "OpenAI") == "Asana says it removed Enzyme."
-    assert strip_frame_credit("When a task is hard, OpenAI says Replit routes work to Sol.", "OpenAI") \
-        == "When a task is hard, Replit routes work to Sol."
-    for kept in ("OpenAI denied that user data was exposed.", "OpenAI announced a price cut for Luna.",
-                 "OpenAI expects demand for the tool to double.", "OpenAI says the tool will cut its costs.",
-                 "OpenAI says costs fell and expects more savings.", "In March, OpenAI said costs fell.",
-                 "OpenAI said Tuesday that the tool was back.", "OpenAI said little about how the tool ran.",
-                 "OpenAI said the same day the tool was back.", "OpenAI says why the model was late."):
+    assert strip_frame_credit("OpenAI says that the tool cut costs by 30%.", "OpenAI") \
+        == "The tool cut costs by 30%."
+    for kept in ("OpenAI says it removed Enzyme.", "Asana says it removed Enzyme.",
+                 "OpenAI said the price would fall.", "Asana removed Enzyme, OpenAI says.",
+                 "According to OpenAI, Asana removed Enzyme.", "On X, OpenAI says the bug is fixed.",
+                 "OpenAI says the tool failed and blamed Contoso.",
+                 "OpenAI says the board approved the deal.", "OpenAI denied that data was exposed."):
         assert strip_frame_credit(kept, "OpenAI") == kept, kept
     assert not same_party("John Smith", "Jane Smith") and same_party("Smith", "Jane Smith")
     assert deictic_certain("The plant trains the workers of tomorrow.") == []
@@ -1169,8 +1025,6 @@ if __name__ == "__main__":
     assert dropped_name("This is the town she grew up in.", ["She grew up in Ohio."]) is None
     assert strip_frame_credit("Stampli says that was done in a week.", "Stampli") \
         == "Stampli says that was done in a week."
-    assert strip_frame_credit("It ran, according to OpenAI (see the notes).", "OpenAI") \
-        == "It ran, according to OpenAI (see the notes)."
     assert deictic_times("Rates rise tomorrow, she said.") == ["tomorrow"]
     assert deictic_times("He told USA Today about it.") == []
     assert deictic_times("Today, Apple announced a chip.") == ["today"]

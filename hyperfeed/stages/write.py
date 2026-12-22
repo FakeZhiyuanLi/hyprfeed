@@ -730,9 +730,9 @@ def _time_rewrite_refused(sentence: dict, text: str, had: int, has: int,
                           facts: dict[str, Fact]) -> str | None:
     """Why a rewrite of a line with a deictic time is not used. The line's
     time is a request, never a fault that costs it: a rewrite that mends
-    nothing else may not lose or invent anything
-    (checks.spoken.time_rewrite_problem); one that also mends a real problem
-    may not bring in a date no cited fact gives, which verify would delete."""
+    nothing else may only drop the time or give the cited facts' one date
+    (checks.spoken.time_rewrite_problem), and one that also mends a real
+    problem may bring in no other date (checks.spoken.ungrounded_date)."""
     before = sentence["text"]
     if not spoken.deictic_problem(before):
         return None
@@ -753,8 +753,9 @@ def _repair_credits(reply: dict, offered: list[Fact], title: str, kind: str,
     kept only when it lowers that sentence's problems and adds none
     elsewhere, and, when all it mends is a time relative to the article's
     day, only when the line keeps everything else it said and takes its date
-    from the facts it cites (_time_rewrite_refused); a frame only when it passes checks.spoken.frame_problems; an
-    added sentence only when it cites a missing response. Returns the reply,
+    from the facts it cites (_time_rewrite_refused); a frame only when it
+    passes checks.spoken.frame_problems; an added sentence only when it cites
+    a missing response. Returns the reply,
     the line problems left, the frame, its problems left, and the responses
     still missing."""
     facts = {f.id: f for f in offered}
@@ -881,6 +882,10 @@ def write_variant(story_id: str, kind: str, facts: list[Fact], *, title: str,
                     reply = _repair_page(reply, problems, offered, ids, title, kind, recap, call)
                     problems = page_problems(reply, by_id)
                 frame = (reply.get("source_frame") or "").strip() if party else ""
+                if spoken.column_outlet(party):
+                    # Who wrote the column is not proven: nothing the writer
+                    # could say of it would be checked.
+                    frame = spoken.fallback_frame(party, genre)
                 reply, lines, frame, fproblems, missing = _repair_credits(
                     reply, offered, title, kind, recap, call, source, party, frame)
                 problems += [why for i in sorted(lines) for why in lines[i]]

@@ -37,9 +37,13 @@ def test_the_frame_party_comes_from_the_packet():
     assert spoken.frame_party(Source("u", "t", "ScienceDaily", "", "", genre="press_release",
                                      origin="Field Museum")) == "Field Museum"
     assert spoken.frame_party(Source("u", "t", "The Guardian", "", "", genre="opinion",
-                                     author="Leander Schaerlaeckens")) == "Leander Schaerlaeckens"
-    assert spoken.frame_party(Source("u", "t", "CalMatters", "", "", genre="opinion")) \
+                                     author="Jane Smith", column="signed")) == "Jane Smith"
+    # The author is a guess, or the genre is: no name, or no frame at all.
+    assert spoken.frame_party(Source("u", "t", "CalMatters", "", "", genre="opinion",
+                                     author="Jane Smith", column="labelled")) \
         == "the CalMatters opinion column"
+    assert spoken.frame_party(Source("u", "t", "The Guardian", "", "", genre="opinion",
+                                     author="Jane Smith")) == ""
     # News reporting on others, and an interview, take no frame.
     assert spoken.frame_party(NEWS) == ""
     assert spoken.frame_party(Source("u", "t", "The Verge", "", "", genre="interview")) == ""
@@ -92,14 +96,6 @@ def test_a_release_on_a_wire_takes_no_frame():
     assert "takes no source_frame" in spoken.source_line(wire)
     own = src("https://acme.example/press/widget", "Acme", ["Acme today announced a widget."])
     assert genre.describe(own, news_outlet=False).origin == "Acme"
-    # An expert the story quotes near its end is not its author.
-    story = src("https://www.latimes.com/business/story/x", "Los Angeles Times",
-                ["A federal court rejected the plan on Tuesday, ending a two-year fight.",
-                 "The state said it would appeal the ruling to the Ninth Circuit.",
-                 "Jane Doe is a professor of law at UCLA who has followed the case.",
-                 "She called the ruling unusual and said an appeal would take a year."])
-    meta = genre.describe(story)
-    assert (meta.genre, meta.author) == ("news", "")
 
 
 COLUMN = ["The county should not sell the Riverside hospital this winter.",
@@ -107,48 +103,76 @@ COLUMN = ["The county should not sell the Riverside hospital this winter.",
           "A buyer will not keep the ward open."]
 
 
-@pytest.mark.parametrize("lines", [
-    COLUMN + ["Jane Smith is a writer and the host of a podcast called The Ward."],
-    COLUMN + ["Jane Smith is a columnist for the Guardian and author of a novel called The Ward."],
-    ["Selling the county's hospital would be a disaster for the poor, argues Jane Smith."] + COLUMN
-    + ["Jane Smith is a columnist who lives in Riverside."],
-    COLUMN + ["Jane Smith is a professor of history at Yale.",
-              "Mayor says the hospital sale will go ahead"],
-    # Someone else speaks, and a book is not a quotation.
-    COLUMN + ["Mayor Bob Hill said the offer was final.", "Jane Smith is a professor of history."],
-    COLUMN + ["My brother, Bob Smith, disagrees.", "Bob Smith said it would close anyway.",
-              "Jane Smith is a professor of history at Yale."],
-    COLUMN + ["Jane Smith is a professor of history at Yale.",
-              "She told the story of the ward in her book, The Ward."],
-    COLUMN + ["Jane Smith is a professor of history at Yale.",
-              "Jane Smith says the health service is broken"],
-])
-@pytest.mark.parametrize("section", ["commentisfree", "us-news"])
-def test_a_columnists_bio_keeps_its_author(lines, section):
+BIO = "Jane Smith is a professor of history at Yale."
+
+
+def framed_source(section, lines):
+    """The source as the packet loader reads it, and the frame it is given."""
     from hyperfeed.text import genre
     src = Source(f"https://www.theguardian.com/{section}/2026/dec/1/x", "Do not sell our hospital",
                  "The Guardian", "", " ".join(lines), [Span(i, x) for i, x in enumerate(lines, 1)])
-    meta = genre.describe(src)
-    assert (meta.genre, meta.author) == ("opinion", "Jane Smith"), meta
+    m = genre.describe(src)
+    src.genre, src.author, src.origin, src.column = m.genre, m.author, m.origin, m.column
+    party = spoken.frame_party(src)
+    return src, spoken.fallback_frame(party, src.genre) if party else ""
 
 
-@pytest.mark.parametrize("proof", [
-    ["Jane Doe is a professor of law at UCLA who has followed the case.",
-     "She called the ruling unusual and said an appeal would take a year."],
-    ["Jane Doe is a professor of law at UCLA who has followed the case.",
-     "\u201cThis is unusual,\u201d she said."],
-    ["Doe said the ruling was unusual.", "Jane Doe is a professor of law at UCLA."],
-    ["\u201cThis is unusual,\u201d said Jane Doe.", "Jane Doe is a professor of law at UCLA."],
+@pytest.mark.parametrize("lines", [
+    ["By Jane Smith"] + COLUMN,
+    ["By Jane Smith"] + COLUMN + ["\u201cKeep it,\u201d Smith told the county.", BIO],
+    COLUMN + [BIO],
+    COLUMN + ["Jane Smith is a writer and the host of a podcast called The Ward."],
+    COLUMN + ["Mayor Bob Hill said the offer was final.", BIO],
+    COLUMN + [BIO, "She teaches at Marist University."],
 ])
-def test_a_person_quoted_in_the_body_is_not_the_author(proof):
-    from hyperfeed.text import genre
-    lines = ["A federal court rejected the plan on Tuesday, ending a two-year fight.",
-             "The state said it would appeal the ruling to the Ninth Circuit."] + proof
-    src = Source("https://www.latimes.com/business/story/x", "Court rejects plan",
-                 "Los Angeles Times", "", " ".join(lines),
-                 [Span(i, x) for i, x in enumerate(lines, 1)])
-    meta = genre.describe(src)
-    assert (meta.genre, meta.author) == ("news", ""), meta
+def test_a_labelled_column_with_a_proven_author_is_announced_as_theirs(lines):
+    src, frame = framed_source("commentisfree", lines)
+    assert (src.genre, src.author, src.column) == ("opinion", "Jane Smith", "signed")
+    assert frame == "This is an opinion column by Jane Smith."
+
+
+@pytest.mark.parametrize("lines", [
+    # Three reviews' columns, and stories whose bio is a quoted expert's. No
+    # rule here tells them apart, so none of them names an author.
+    COLUMN + ["The mayor, Dan Smith, wants the money for roads.",
+              "Smith says the ward loses $4 million a year.", BIO],
+    COLUMN[:2] + ["Columnist Jane Smith says the county should think again."] + COLUMN + [BIO],
+    COLUMN + [BIO, "She previously warned about the sale of two other hospitals."],
+    COLUMN + [BIO, "She told the county the same thing at a hearing in May."],
+    COLUMN + [BIO, "Mayor says the hospital sale will go ahead"],
+    COLUMN + [BIO, "She argues the ruling will not last."],
+    COLUMN + [BIO, "She believes the ruling will not last."],
+    COLUMN + [BIO, "She expects the county to appeal."],
+    COLUMN + [BIO, "She writes that the ruling will not last."],
+    COLUMN + ["The ruling is rare, said Jane Smith.", BIO],
+    COLUMN + ["Smith, who studies hospital sales, said the ruling is rare.", BIO],
+    COLUMN + ["\u201cThis is unusual.\u201d", BIO],
+    COLUMN + ["Jane Smith was a writer who loved the ward."],
+    COLUMN + ["John Roe is a professor of law at UCLA.", BIO],
+    ["By John Roe"] + COLUMN + [BIO],
+    ["By Jane Smith and John Roe"] + COLUMN,
+])
+def test_an_author_who_is_not_proven_is_announced_nowhere(lines):
+    src, frame = framed_source("commentisfree", lines)
+    assert (src.genre, src.author, src.column) == ("opinion", "Jane Smith", "labelled")
+    assert frame == "This is an opinion column published by Guardian."
+    assert "Jane Smith" not in spoken.source_line(src) and "unsigned" not in spoken.source_line(src)
+    # Outside an opinion section the genre is a guess too: nothing is said,
+    # and the genre and author stay what the extractor was always given.
+    src, frame = framed_source("us-news", lines)
+    assert (src.genre, src.author, src.column) == (
+        "news" if BIO not in lines and "was" not in lines[-1] else "opinion", "Jane Smith", "")
+    assert frame == "" and "column" not in spoken.source_line(src)
+
+
+def test_a_column_known_only_by_its_prose_takes_no_frame():
+    prose = ["I have never believed in private wards.", "I was born in this one, and I miss it.",
+             "I would keep it open, and so should you."] + COLUMN
+    for lines in (prose, ["By Jane Smith"] + prose, prose + [BIO]):
+        src, frame = framed_source("football", lines)
+        assert src.genre == "opinion" and frame == ""
+    assert framed_source("commentary", COLUMN)[1] == "This is an opinion column published by Guardian."
+    assert framed_source("letters", COLUMN)[1] == ""
 
 
 def test_a_column_frame_names_the_columnist_and_the_column():
@@ -178,139 +202,105 @@ def test_compose_and_decompose():
 @pytest.mark.parametrize("line,out", [
     ("OpenAI says Asana removed Enzyme.", "Asana removed Enzyme."),
     ("OpenAI says that Asana removed Enzyme.", "Asana removed Enzyme."),
-    ("According to OpenAI, Asana removed Enzyme.", "Asana removed Enzyme."),
-    ("Asana removed Enzyme, OpenAI says.", "Asana removed Enzyme."),
-    ("Asana removed Enzyme, according to OpenAI.", "Asana removed Enzyme."),
-    ("In two weeks, OpenAI says, Asana removed Enzyme.", "In two weeks, OpenAI says, Asana removed Enzyme."),
-    ("In two weeks, OpenAI says Asana removed Enzyme.", "In two weeks, Asana removed Enzyme."),
-    # The credit supplies a referent: keep it.
-    ("OpenAI says it removed Enzyme.", "OpenAI says it removed Enzyme."),
-    ("OpenAI says the company removed Enzyme.", "OpenAI says the company removed Enzyme."),
-    # "that" was the subject, not the complementizer; and a credit that is
-    # more than the party's name is not touched.
-    ("Stampli says that was done in a week.", "Stampli says that was done in a week."),
-    ("It ran, according to OpenAI (see the notes).", "It ran, according to OpenAI (see the notes)."),
-    # Someone else's credit is not the frame's to take.
-    ("Asana says it removed Enzyme.", "Asana says it removed Enzyme."),
-    ("Ada Moss said the team moved fast.", "Ada Moss said the team moved fast."),
-])
-def test_a_credit_to_the_frame_party_is_left_to_the_frame(line, out):
-    party = "Stampli" if line.startswith("Stampli") else "OpenAI"
-    assert spoken.strip_frame_credit(line, party, names=["Asana"]) == out
-
-
-@pytest.mark.parametrize("line", [
-    # The recheck's repros: "said" and no "that" right after it, so nothing
-    # marks where the reported clause begins.
-    "OpenAI said Tuesday that the tools were made 90,000 years ago.",
-    "OpenAI said Monday the dig was paid for by a state grant.",
-    "OpenAI said little about how the tools were dated.",
-    "OpenAI says why the model was delayed.",
-    "OpenAI said again that prices were cut.",
-    "OpenAI said via email that prices were cut.",
-    "OpenAI said without elaborating that prices were cut.",
-    "OpenAI said yesterday that prices were cut.",
-    "OpenAI said no to a request the board made.",
-    "OpenAI says plenty about how Codex was built.",
-    "OpenAI said when prices were cut that costs fell.",
-    "According to OpenAI, demand from customers in Europe.",
-    # The same faults behind a determiner or a name.
-    "OpenAI said the same day that prices were cut.",
-    "OpenAI said the next day the outage was over.",
-    "OpenAI said a week later prices were cut.",
-    "OpenAI said the day prices were cut that costs fell.",
-    "OpenAI said many times the tool was safe.",
-    "OpenAI said a lot about how Codex was built.",
-    "OpenAI said a few words about what was lost.",
-    "OpenAI said the opposite when the tool was launched.",
-    "OpenAI says the magic words the crowd wanted.",
-    "OpenAI said Christmas sales were strong.",
-    "OpenAI said the names of the victims.",
-    "According to OpenAI, the costs for teams in Europe.",
-    "According to OpenAI, a tool used in Europe.",
-    "According to OpenAI, Tuesday was the worst day.",
-    "A tool that cuts costs for teams, OpenAI says.",
-    "Little about how the tools were dated, OpenAI said.",
-    "For the smaller models, OpenAI says again that the speedup was larger.",
-    # A second reported clause hangs on the credit.
-    "OpenAI said that costs fell, that teams saved time and that errors dropped.",
-    "OpenAI said that the tool was free and, for teams in Europe, that hiring had stopped.",
-    "OpenAI said the tool cut costs and, in Europe, that hiring stopped.",
-    "OpenAI says the tool cut costs, a claim researchers dispute.",
-    # Whole without the credit, but not on the list: a repeat is acceptable.
-    "OpenAI says users should not rely on the tool.",
-    "Costs fell, OpenAI says.",
-])
-def test_a_credit_stays_unless_what_follows_is_surely_a_whole_clause(line):
-    assert spoken.strip_frame_credit(line, "OpenAI", names=["Asana", "Codex"]) == line
-
-
-@pytest.mark.parametrize("line,out", [
     ("OpenAI says the outage lasted nine hours.", "The outage lasted nine hours."),
-    ("OpenAI said no customers were hit.", "No customers were hit."),
-    ("OpenAI said most teams saved time.", "Most teams saved time."),
-    ("OpenAI says the loop answers more questions with fewer tokens.",
-     "The loop answers more questions with fewer tokens."),
-    ("OpenAI says the checkpoints match Q5_K_M quality.", "The checkpoints match Q5_K_M quality."),
-    ("OpenAI said Altman's claim was false.", "Altman's claim was false."),
-    ("OpenAI said that the tool, which cuts costs, is free.", "The tool, which cuts costs, is free."),
-    ("OpenAI says Codex helped remove Enzyme, an old system that had become a blocker.",
-     "Codex helped remove Enzyme, an old system that had become a blocker."),
-    ("According to OpenAI, the figure cited by Contoso was wrong.",
-     "The figure cited by Contoso was wrong."),
-    ("The outage lasted nine hours, according to OpenAI.", "The outage lasted nine hours."),
-    ("Codex handled the work, OpenAI says.", "Codex handled the work."),
+    ("OpenAI says the project cost about $12,000.", "The project cost about $12,000."),
+    ("OpenAI says no user data was lost.", "No user data was lost."),
+    ("OpenAI says New York's mayor will use the tool.", "New York's mayor will use the tool."),
+    ("OpenAI says the previous plan to remove Enzyme was expected to take five years.",
+     "The previous plan to remove Enzyme was expected to take five years."),
 ])
-def test_a_credit_before_a_sure_clause_is_taken(line, out):
-    assert spoken.strip_frame_credit(line, "OpenAI", names=["Codex"]) == out
+def test_a_credit_before_one_simple_clause_is_left_to_the_frame(line, out):
+    assert spoken.strip_frame_credit(line, "OpenAI") == out
 
 
-@pytest.mark.parametrize("line", [
-    # The verb carries the claim, or the party's stand on it: taking it away
-    # inverts the line or leaves a fragment. The first version did both.
-    "OpenAI denied that customer data was taken during the outage.",
-    "OpenAI denies the models were trained on private messages.",
-    "OpenAI announced a new monitoring service called Beacon on December 10.",
-    "OpenAI expects the Beacon service to reach every region by June.",
-    "OpenAI hopes developers will adopt the new models quickly.",
-    "OpenAI believes the tool will save support teams 16 hours a week.",
-    "OpenAI added a rollback button for administrators.",
-    "OpenAI urged regulators to adopt a single standard.",
-    "OpenAI told customers the change is permanent.",
-    "OpenAI confirmed the breach on Tuesday.",
-    "OpenAI reports a 45.6-point gain on the benchmark.",
-    "OpenAI reports utilization moving from 52% to 72%.",
-    "For the smaller models, OpenAI reports Q4_K_M quality at a higher throughput.",
-    "After the outage, OpenAI added a rollback button.",
-    # What is left is not a sentence, or leans on the credit.
-    "OpenAI says that leaves open a legal window for Newsom.",
-    "OpenAI says up to 40 teams a week.",
-    "OpenAI says 16 hours a week.",
-    "OpenAI says otherwise.",
-    "OpenAI says to wait for the update.",
-    "OpenAI said in March that the tool was ready.",
-    "OpenAI states that conversations stay private and that ads are labeled.",
-    "OpenAI says costs fell and expects more savings.",
-    "OpenAI says the tool will cut its support costs.",
-    "OpenAI says the model is \u201csafe for everyone.\u201d",
-    # The front places the saying, or holds a view of its own.
-    "In March, OpenAI says costs fell.",
-    "In a blog post, OpenAI says costs fell.",
-    "While Asana says the tool saved time, OpenAI says costs fell.",
-    "Up to three times faster, OpenAI says.",
-    "Anthropic says the tool is unsafe, according to OpenAI.",
-])
-def test_a_credit_the_line_needs_is_left_alone(line):
+@pytest.mark.parametrize("line", """\
+OpenAI said the price of Luna would fall in June.
+OpenAI said the tool was free for students.
+OpenAI said Tuesday that the tools were made 90,000 years ago.
+OpenAI said the same day the outage was over.
+According to OpenAI, the outage lasted nine hours.
+The outage lasted nine hours, OpenAI says.
+The outage lasted nine hours, according to OpenAI.
+In two weeks, OpenAI says Asana removed Enzyme.
+In two weeks, OpenAI says, Asana removed Enzyme.
+Without naming Contoso, OpenAI says a rival copied the design of the app.
+When asked about refunds, OpenAI says the bills will be cut by a tenth.
+In court papers, OpenAI says the chip was never tested.
+In a thread on X, OpenAI says the bug in the app is fixed.
+On stage, OpenAI says the demo was live.
+Under pressure from regulators, OpenAI says the logs will be deleted.
+OpenAI says Contoso was to blame for the bug and cut off access to the network.
+OpenAI says the backup system failed and blamed a faulty chip from Contoso.
+OpenAI says the repair cost $2 million and thanked the engineers who worked through the night.
+OpenAI says the tool cut support costs by 30% but does not say how the figure was measured.
+OpenAI says that some users will see ads next year, but declined to say when.
+OpenAI says that no data was lost, and offered a refund to every user.
+OpenAI says the tool cut costs by 30%, without giving details.
+OpenAI says the tool cut costs by 30% without giving details.
+OpenAI says the tool cut costs by 30%, citing a survey of 40 teams.
+OpenAI says the tool cut costs, a claim researchers dispute.
+OpenAI says the tool is faster than Contoso says.
+OpenAI says the tool was offline for an hour in a blog post.
+OpenAI says the model is \u201csafe for everyone.\u201d
+OpenAI says the tool failed. Contoso was to blame.
+OpenAI says it removed Enzyme.
+OpenAI says the tool will cut its support costs.
+OpenAI says the company removed Enzyme.
+OpenAI says the board approved the deal in May.
+OpenAI says the chief executive will step down in June.
+OpenAI says no other company can read the logs.
+OpenAI says another company was hit by the same bug.
+OpenAI says the model was ready in March, a month before Contoso did.
+OpenAI says most customers will see the change.
+OpenAI says the allegations are false.
+OpenAI says that was done in a week.
+OpenAI says that Contoso product is late.
+OpenAI says Monday was the worst day.
+OpenAI says costs fell.
+OpenAI says users should not rely on the tool.
+OpenAI says why the model was delayed.
+OpenAI says a tool used in Europe.
+OpenAI says the magic words the crowd wanted.
+OpenAI says no to a request the city has made.
+OpenAI says otherwise.
+OpenAI also says the tool is free.
+OpenAI argues that the tool is free.
+OpenAI denied that customer data was taken during the outage.
+OpenAI announced a new monitoring service called Beacon on December 10.
+OpenAI reports that the tool is free.
+OpenAI's Ada Moss says the tool is free.
+Asana says the tool is free.
+Ada Moss says the team moved fast.""".splitlines())
+def test_every_other_credit_stays(line):
+    """The last three reviews' lines, whatever broke in them: a tense left
+    shifted, a second thing the party did, a phrase that places the saying, a
+    word read from the party. Lines that would be whole without the credit
+    are here too: a repeat is acceptable, a wrong line is not."""
     assert spoken.strip_frame_credit(line, "OpenAI") == line
 
 
+def test_the_partys_own_noun_leans_on_it():
+    line = "The Field Museum says the museum will open a new hall."
+    assert spoken.strip_frame_credit(line, "Field Museum") == line
+    assert spoken.strip_frame_credit("The Field Museum says the cave was found by a farmer.",
+                                     "Field Museum") == "The cave was found by a farmer."
+    assert spoken.strip_frame_credit("CalMatters says the governor will appeal.",
+                                     "the CalMatters opinion column", opinion=True) \
+        == "The governor will appeal."
+
+
 def test_an_argument_is_left_to_the_frame_only_in_a_column():
-    line = "Jane Smith argues that a grassroots team cannot compete."
-    end = "A grassroots team cannot compete, Jane Smith argues."
-    for t in (line, end):
-        assert spoken.strip_frame_credit(t, "Jane Smith") == t
+    line = "Jane Smith argues that a grassroots club cannot compete."
+    assert spoken.strip_frame_credit(line, "Jane Smith") == line
+    for t in (line, line.replace("Jane ", ""), line.replace("argues that", "says")):
         assert spoken.strip_frame_credit(t, "Jane Smith", opinion=True) \
-            == "A grassroots team cannot compete."
+            == "A grassroots club cannot compete."
+    for t in ("A grassroots club cannot compete, Jane Smith argues.",
+              "Smith said the ward saved a neighbor's life and thanked the nurses there.",
+              "Smith says the ward saved a neighbor's life and thanked the nurses there.",
+              "Without offering proof, Smith says the mayor lied about the price.",
+              "Smith says the mayor hid the price of the sale and asked the council to block it."):
+        assert spoken.strip_frame_credit(t, "Jane Smith", opinion=True) == t
 
 
 def _pub(i, text, who="Northwind Cloud", voice="publisher", role="detail"):
@@ -463,7 +453,28 @@ BANK = "The Bank of England decides on rates this week."
      "On Thursday, the Bank of England decides on rates.", "The Bank decides on Thursday.", True),
     # No date to give: the time is left out and nothing else.
     (BANK, "The Bank of England decides on rates.", "The Bank decides on rates.", True),
-    (BANK, "The Bank of England decides on rates.", "The Bank decides on Thursday.", False),
+    (BANK, "The Bank of England decides on rates.", "The Bank decides on Thursday.", True),
+    (BANK, "The Bank of England decides on rates.", "The Bank decides this week.", True),
+    ("Ads reach Spain starting next week.", "Ads reach Spain.", "Ads reach Spain next week.", True),
+    ("The vote is tomorrow.", "The vote is.", "The vote is tomorrow.", False),
+    ("Goods moved from Ohio last week.", "Goods moved to Ohio.", "Goods moved.", False),
+    # Without its time a denial, or an "until", is another claim.
+    ("The court will not rule this week.", "The court will not rule.", "It will not rule.", False),
+    ("The store is open until next week.", "The store is open.", "The store is open.", False),
+    # The review's: the date is another event's, and only the fact's own
+    # relative time shows it.
+    ("The council will vote on funding next week.", "The council will vote on funding on Tuesday.",
+     "The council approved the plan on Tuesday and will vote on funding next week.", False),
+    ("The council will vote on funding next week.", "The council will vote on funding.",
+     "The council approved the plan on Tuesday and will vote on funding next week.", True),
+    ("Nurses will strike next week.", "Nurses will strike on Monday.",
+     "Nurses voted on Monday to strike next week.", False),
+    ("The mayor resigned last week.", "The mayor resigned in May.",
+     "The mayor, elected in May, resigned last week.", False),
+    ("The mayor resigned last week.", "The mayor resigned on May 4.",
+     "The mayor, elected last year, resigned on May 4.", False),
+    ("The mayor resigned last week.", "The mayor resigned on May 4.",
+     "The mayor, elected in 2024, resigned on May 4.", False),
     (BANK, "The Bank of England decides on rates on Friday.", "The Bank decides on Thursday.", False),
     (BANK, "The Bank decides on Thursday.", "The Bank decides on Thursday.", False),
     (BANK, "The Bank of England decides on rates next week.", "The Bank decides on Thursday.", False),
@@ -655,8 +666,8 @@ FRAME = "This is OpenAI's own account, from a customer story about Asana."
 
 def test_a_framed_story_needs_no_credit_per_line():
     lines = [("OpenAI says Asana removed Enzyme in two weeks with Codex.", ["f1"]),
-             ("The work cost about $12,000.", ["f2"]),
-             ("An engineer checked progress twice a day, OpenAI says.", ["f3"]),
+             ("OpenAI says the work cost about $12,000.", ["f2"]),
+             ("An engineer checked progress twice a day.", ["f3"]),
              ("Simpler instructions worked better.", ["f4"])]
     stub = Stub(draft(lines, FRAME, bullets=[]))
     v = wr.write_variant("s1", "full", OPENAI, title=ASANA.title, call=stub, source=ASANA)
@@ -1095,6 +1106,7 @@ def test_the_writer_keeps_a_timed_line_unless_the_rewrite_is_the_same_line_dated
     for new, used in (("The vote on the hospital sale is on Thursday.", True),
                       ("The vote is on Thursday.", False),
                       ("The vote on the hospital sale is on Friday.", False),
+                      ("The vote on the hospital sale is.", False),
                       ("The vote on the hospital sale is coming.", False)):
         stub = Stub(draft([(line, ["f2"])], headline="Vote due"),
                     {"sentences": [{"index": 0, "text": new}]})

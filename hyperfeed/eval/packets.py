@@ -209,6 +209,7 @@ def with_metadata(packet: Packet) -> Packet:
     if not src.genre:
         meta = genre_lib.describe(src, news_outlet=not first_party_site(src.url))
         src.genre, src.author, src.origin = meta.genre, meta.author, meta.origin
+        src.column = meta.column
     return packet
 
 
