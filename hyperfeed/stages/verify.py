@@ -71,10 +71,20 @@ the frame in front, a line in someone else's voice that names no one is
 recorded (frame_speaker_unnamed), and the frame is put in front of the first
 fact sentence that survives, AFTER deletion, so a deleted opening never takes
 it along. A time relative to the article's day (deictic_time: tomorrow, this
-week, the week before last) is blocking, so it is repaired once and then
-deleted; today and tonight, which also mean nowadays, are advisory. A
-surname credited before any surviving line gives the full name is recorded
-in detail (surname_unintroduced).
+week, the week before last) is blocking where the words can mean nothing
+else, so it is repaired once and then deleted; today, and the rest where
+they may not be the article's day, are advisory. A surname credited before
+any surviving line gives the full name, and a claim of the frame's party
+that follows someone else's without naming it again, are recorded in detail
+(surname_unintroduced, frame_return_unnamed). So is an allegation that ships
+with no response although the facts carry one (response_missing): the writer
+asks for it, and a deletion here can take it away (the fix7/frame trial's
+ProPublica story lost the senator's denial for an "in an email" the source
+never says).
+
+A hole where a name was (name_dropped: "at a facility in.") blocks, and a
+repair that leaves one is a failed repair of that line: the line before the
+repair comes back and is re-checked, so it is deleted if it still fails.
 
 The headline. The repair schema sets no length limit: a schema maxLength
 makes the model stop AT the limit, mid-word (baseline 6 shipped "...on $500
@@ -538,12 +548,39 @@ def _credit_defects(sentence: Sentence, facts: dict[str, Fact], spans: dict[int,
     return out
 
 
+def _spoken_defects(sentence: Sentence, facts: dict[str, Fact], *,
+                    headline: bool = False) -> list:
+    """fix7/frame. On a fact sentence or bullet, against its cited facts:
+    name_dropped (BLOCKING: checks.spoken.dropped_name, a gap where the fact
+    has a name; zero of the stored kept lines it fires on are whole) and
+    allegation_uncredited (advisory, and no Granite rescue: every cited fact
+    is an allegation and the line says it as fact). A headline's citation is
+    an estimate, so a hole in it is read against every fact, and it is not
+    asked whose allegation it states."""
+    if sentence.type != "fact":
+        return []
+    from hyperfeed.checks import spoken
+    from hyperfeed.checks.prose import Defect
+    cited = [facts[f] for f in sentence.fact_ids if f in facts]
+    out = []
+    hole = spoken.name_hole_problem(sentence.text, list(facts.values()) if headline else cited)
+    if hole:
+        out.append(Defect("name_dropped", True, hole))
+    whose = None if headline else spoken.allegation_uncredited(sentence.text, cited)
+    if whose:
+        out.append(Defect("allegation_uncredited", False,
+                          f"states {whose}'s allegation as fact: credit it to {whose}"))
+    return out
+
+
 # Advisory defects that still stop Granite overruling a FactCG fail. Over
 # the 481 labelled Granite rescues of baselines 5-7, attribution_unbound
 # (blocking or not) fired on 26, all labelled unsupported. An unsigned
 # column's "X reports" is not here: it fired on 4, and 3 were labelled
 # supported.
-_NO_RESCUE_CHECKS = ("attribution_unbound",)
+# allegation_uncredited: a charge someone makes, spoken as fact. FactCG
+# scored the two the review built 0.07 and 0.17, and Granite rescued both.
+_NO_RESCUE_CHECKS = ("attribution_unbound", "allegation_uncredited")
 
 
 def _anchor_span_ids(claims, fact_ids, facts: dict[str, Fact], spans: dict[int, Span],
@@ -655,24 +692,19 @@ def _frame_defects(sentence: Sentence, facts: dict[str, Fact], spans: dict[int, 
     return out
 
 
-# Day words that also mean nowadays ("the recipe most teams use today") or sit
-# inside a hypothetical ("drink too much tonight"): replayed over every stored
-# line they were four of the flags, so they are advisory. Every other deictic
-# time flagged in replay was relative to the article's day.
-_DEICTIC_SOFT = frozenset({"today", "tonight", "today's", "tonight's"})
-
-
 def _deictic_defects(text: str) -> list:
     """deictic_time: a day- or week-scale time relative to the day the
     article ran (checks.spoken.deictic_times). BLOCKING (repaired once, then
-    deleted) except for _DEICTIC_SOFT."""
+    deleted) only for one that can mean nothing else
+    (checks.spoken.deictic_certain): "the recipe most teams use today", "the
+    workers of tomorrow", "asks whether they worked last week" are advisory,
+    and "the last week of August" is not one at all."""
     from hyperfeed.checks import spoken
     from hyperfeed.checks.prose import Defect
     found = spoken.deictic_times(text)
     if not found:
         return []
-    hard = [w for w in found if w not in _DEICTIC_SOFT]
-    return [Defect("deictic_time", bool(hard),
+    return [Defect("deictic_time", bool(spoken.deictic_certain(text)),
                    f"says {', '.join(found)}, relative to the day the article ran, and the "
                    f"story is heard on a later day: give the date the facts give, or leave "
                    f"the time out")]
@@ -1047,6 +1079,8 @@ def _check_round(units: list[_Unit], facts: dict[str, Fact], spans: dict[int, Sp
         pub = {"published": published} if published else {}
         det = [defect_dict(d) for d in _check_sentence(u.sentence, facts, spans, offered, **pub)]
         det += [defect_dict(d) for d in _deictic_defects(u.sentence.text)]
+        det += [defect_dict(d) for d in _spoken_defects(u.sentence, facts,
+                                                        headline=u.part == "headline")]
         if frame_party and u.part == "sentence" and u.sentence.type == "fact":
             quote = any(d["check"] == "quote_speaker" for d in det)
             det = [d for d in det if d["check"] != "speaker_swap"] + [
@@ -1280,8 +1314,15 @@ Rules:
   sign-offs, nothing about the show or the draft itself.
 - When a source frame is given as data, it is spoken before the first
   sentence and already says whose account the story is: sentences in that
-  party's account carry no credit to it, and a sentence in anyone else's
-  voice names them. The frame itself is not yours to change.
+  party's account carry no credit to it, except an allegation it makes and
+  its first claim after anyone else has been credited, which keep one; and a
+  sentence in anyone else's voice names them. The frame itself is not yours
+  to change.
+- The headline and each bullet are read alone, without the frame: one that
+  states a claim credited to someone keeps that credit in the line.
+- Taking a name or a time out leaves a whole sentence: never leave a gap
+  where the name stood, a preposition with nothing after it or a verb with
+  no subject.
 - The story is heard on a later day than the article ran: never place an
   event relative to that day; give the date the facts give, or leave the
   time out.
@@ -1406,8 +1447,43 @@ def _repair(variant: Variant, facts: dict[str, Fact], spans: dict[int, Span],
                                        "text": repaired.headline}
         repaired.headline = variant.headline
     repaired.bullets, repaired.sentences = bullets, sentences
+    holes = _undo_holes(variant, repaired)
+    if holes:
+        record["hole_rejected"] = holes
     record["accepted"] = True
     return repaired, record
+
+
+def _undo_holes(before: Variant, after: Variant) -> list[dict]:
+    """A repair told to leave a name out can leave the words around it
+    ("installed at a facility in."). Read against the draft it repaired
+    (checks.spoken.dropped_name), such a line is a failed repair: the draft's
+    line comes back whole, with its citations, for the next round to check
+    and delete if it still fails; when the reply already carries that line
+    too, the broken copy just goes. Changes `after`; returns what it undid."""
+    from hyperfeed.checks import spoken
+    out: list[dict] = []
+    got = spoken.dropped_name(after.headline, [before.headline]) \
+        if after.headline != before.headline else None
+    if got:
+        out.append({"where": "headline", "text": after.headline, "missing": got[0]})
+        after.headline = before.headline
+    for part in ("bullets", "sentences"):
+        old, new = getattr(before, part), getattr(after, part)
+        texts, kept = [s.text for s in old], []
+        for s in new:
+            got = spoken.dropped_name(s.text, texts) if s.repaired else None
+            if got is not None:
+                was = old[got[1]]
+                out.append({"where": f"{part[:-1]} {s.idx}", "text": s.text, "missing": got[0]})
+                if any(x is not s and x.text == was.text for x in new):
+                    continue
+                s = Sentence(s.idx, was.text, was.type, list(was.fact_ids))
+            kept.append(s)
+        for k, s in enumerate(kept):
+            s.idx = k
+        setattr(after, part, kept)
+    return out
 
 
 # ------------------------------------------------------------------ entry
@@ -1511,6 +1587,16 @@ def _speak_frame(variant: Variant, frame: str, detail: dict) -> None:
         first.verdicts["framed"] = {"frame": frame, "text": first.text}
         first.text = spoken.compose(frame, first.text)
     detail["frame"] = {"text": frame, "party": variant.frame_party, "sentence": first.idx}
+
+
+def _unnamed_returns(lines: list[tuple[str, str, list[str]]], facts: dict[str, Fact],
+                     party: str) -> set[int]:
+    """Lines that carry the frame party's claim straight after someone
+    else's and do not name the party (checks.spoken.returns_to_party): what
+    the writer's repair left, or a deletion here made. Recorded only."""
+    from hyperfeed.checks import spoken
+    return {i for i in spoken.returns_to_party(lines, facts, party)
+            if not spoken._party_named(lines[i][0], party) and not spoken.own_credit(lines[i][0])}
 
 
 def _surname_advisories(variant: Variant, facts: dict[str, Fact],
@@ -1625,6 +1711,19 @@ def verify_variant(variant: Variant, facts: dict[str, Fact], spans: dict[int, Sp
             break
 
     _speak_frame(current, frame, detail)
+    if frame:
+        live = [s for s in current.sentences if not s.deleted]
+        lines = [(s.text[len(frame):].strip() if s.text.startswith(frame) else s.text, s.type,
+                  s.fact_ids) for s in live]
+        back = [live[i].idx for i in sorted(_unnamed_returns(lines, facts, current.frame_party))]
+        if back:
+            detail["frame_return_unnamed"] = back
+    from hyperfeed.checks import spoken
+    unanswered = spoken.missing_response(
+        [s.fact_ids for s in current.sentences if s.type == "fact" and not s.deleted],
+        [facts[f] for f in variant.fact_ids if f in facts])
+    if unanswered:
+        detail["response_missing"] = unanswered
     surnames = _surname_advisories(current, facts, spans)
     if surnames:
         detail["surname_unintroduced"] = surnames

@@ -160,6 +160,28 @@ def _body(spans: list[Span]) -> list[Span]:
     return [s for s in spans if len(s.text.split()) >= 4]
 
 
+_SPEECH_RE = re.compile(r"\b(?:said|says|told|tells|called|calls|argued|argues|added|adds|warned"
+                        r"|warns|noted|notes|explained|explains|believes|thinks)\b")
+
+
+def _quoted_expert(name: str, bio: Span, spans: list[Span]) -> bool:
+    """A closing line that describes a person the article QUOTES, not its
+    author: "Jane Doe is a professor of law at UCLA who has followed the
+    case." then "She called the ruling unusual". The person speaks in the
+    third person in that line or after it, or the article has already named
+    them in a line that is not a byline. An author's bio does none of these."""
+    surname = name.split()[-1]
+    for s in spans:
+        t = s.text.strip()
+        if s.id < bio.id:
+            if len(t.split()) > 6 and re.search(rf"\b{re.escape(surname)}\b", t) \
+                    and not _BYLINE_RE.match(t):
+                return True
+        elif _SPEECH_RE.search(t):
+            return True
+    return False
+
+
 def describe(source: Source, *, news_outlet: bool = True) -> SourceMeta:
     """The source's genre and author. `news_outlet`: the publisher is a news
     organisation (else an organisation writing about itself)."""
@@ -169,7 +191,7 @@ def describe(source: Source, *, news_outlet: bool = True) -> SourceMeta:
 
     for s in reversed(spans):
         m = _BIO_RE.match(s.text.strip()) if s.id > len(spans) - 6 else None
-        if m:
+        if m and not _quoted_expert(m.group("name"), s, spans):
             meta.author = m.group("name").strip()
             meta.evidence.append(f"author bio [{s.id}]")
             break
@@ -189,6 +211,11 @@ def describe(source: Source, *, news_outlet: bool = True) -> SourceMeta:
             return meta
     if RELEASE_SEGMENTS & set(segs[:-1]):
         meta.genre = "press_release"
+        # On an organisation's own site the release is its own. On a wire or
+        # an aggregator the site is not the issuer, and nothing read here
+        # says who is: the origin stays empty.
+        if not news_outlet:
+            meta.origin = (source.outlet or "").strip()
         meta.evidence.append("url section")
         return meta
 
