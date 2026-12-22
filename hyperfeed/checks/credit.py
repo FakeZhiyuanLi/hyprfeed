@@ -42,8 +42,9 @@ fact: "Asana believes") credits that party.
 
 ADVISORY because it is not right every time (a party credited through a
 paragraph-level frame the cited span does not repeat is a true credit it
-cannot see). Its one effect, in stages/verify.py: Granite may not overrule a
-FactCG fail on a sentence it fires on. A FactCG pass is untouched.
+cannot see). Its one effect, in stages/verify.py: it is recorded on a line
+FactCG failed, and the repair is told. It barred Granite's rescue of such a
+line until the reader, which can judge a credit, replaced Granite.
 
 fix7/sourcing adds two checks here, each replayed over every kept headline,
 bullet and spoken line of every stored run (see their sections below):
@@ -948,7 +949,7 @@ def attribution_unbound_defects(text: str, cited_facts: Sequence[Fact], spans: d
     nowhere near it, or its recognised frame governs another clause of the
     same sentence. A flag that could be a frame the regexes do not know
     ("X announced in a filing that", "That's according to X") is advisory:
-    recorded, and it stops Granite overruling a FactCG fail."""
+    recorded, and it bars the reader's rescue of a FactCG fail."""
     if not cited_facts or byline_genre(spans.get(BYLINE_SPAN_ID)) == "interview":
         return []
     parties = _credited_parties(text, spans)

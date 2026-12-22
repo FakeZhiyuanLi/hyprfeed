@@ -1,12 +1,71 @@
-# Verifier host
+# Verification models
 
-The pipeline checks every written sentence against its cited SOURCE spans
-with two models that run on rack1, not on ms1:
+Two models check every written line (`hyperfeed/stages/verify.py`):
 
 | Model | Role | Where it runs |
 | --- | --- | --- |
-| FactCG-DeBERTa-v3-Large (`yaxili96/...@0430e35`) | cheap first pass on every (premise, claim) pair, P(supported) | PyTorch, float32, CPU, batches of up to 8 inside an attention-memory budget |
-| Granite Guardian 4.1 8B, Q4_K_M GGUF (`ibm-granite/...-GGUF@bc78f09`) | second opinion on FactCG's borderline band (`config.FACTCG_BORDERLINE`), capped per night (`config.GRANITE_NIGHTLY_CAP`) | `llama-server` child process, 127.0.0.1 only |
+| FactCG-DeBERTa-v3-Large (`yaxili96/...@0430e35`) | first pass on every (cited sentences, line) pair, P(supported) | rack1: PyTorch, float32, CPU, batches of up to 8 inside an attention-memory budget |
+| The reader: the writer's model, reasoning on (purpose `read` in `config.PURPOSES`) | second and last look at the lines FactCG failed or was unsure of, against the whole article | ms1, through `hyperfeed/providers/gateway.py` like every other purpose |
+
+## The reader
+
+It gets the whole article as numbered sentences, the publisher, the title, the
+line spoken just before ("(none)" for the opening, the headline and bullets)
+and the line as spoken. It lists everything the line asserts, and for each
+thing says `stated`, `contradicted` or `not_stated` and which sentences it
+read. The line is accepted only when every assertion is `stated`, at least one
+points at a sentence, and every number it gives is an article sentence.
+
+It is asked about a line when FactCG failed it, when the score is inside
+`config.FACTCG_BORDERLINE`, or when `name_from_elsewhere` blocks it, and only
+when no other check blocks the line. Its answer is final:
+
+- Accepted: the entailment block and the `name_from_elsewhere` block go. The
+  name stays in `verdicts["deterministic"]` as advisory, with
+  `cleared_by: "reader"`.
+- Refused: the line blocks as `entailment` (and `name_from_elsewhere` keeps
+  blocking). The repair gets each failed assertion, its verdict and up to two
+  of the article sentences it was read against, cut short, as data.
+- Malformed or cut-off reply: the line blocks. Transport errors propagate.
+
+It is never asked about a failing line that carries `name_dropped`,
+`allegation_uncredited` or `attribution_unbound` (`verify._NO_RESCUE_CHECKS`),
+nor about a context or transition line, which keeps its own bar
+(`config.CONTEXT_CLAIM_SUPPORTED`). A headline is asked about only when neither
+of its two citations passes without it.
+
+Answers are remembered per article by (line before, line), so an unchanged line
+is asked about once across the repair round, and in the eval harness once per
+run. An accepted line whose line before is later deleted is read again behind
+the line a listener now hears first; refused then, it is deleted as
+`antecedent_deleted` (`verdicts["reader_reread"]`).
+
+`verdicts["reader"]` holds `ok`, `assertions` and `seconds`, plus `failure` for
+an unusable reply and `cached` for a remembered one. The harness summary counts
+them under `reader` (`harness.reader_outcomes`).
+
+Measured 2026-12-22 on 700 labelled lines, prompt and rule as shipped, one line
+per call (`~/data/hyperfeed-eval/second-reader/` on ms1), against FactCG plus
+Granite Guardian on the cited sentences, the pair it replaced:
+
+| Lines | Reader |
+| --- | --- |
+| true lines the old pair deleted | accepts 88 of 88 |
+| true lines Granite had rescued | accepts 215 of 222 |
+| real errors Granite had approved | refuses 29 of 48 |
+| planted errors | refuses 254 of 267 |
+| seconds a call | about 8 (Granite about 24) |
+
+The prompt and the schema are pinned by a test. Changing either means measuring
+again.
+
+# Verifier host
+
+FactCG runs on rack1, not on ms1. The service there also still holds Granite
+Guardian 4.1 8B (Q4_K_M GGUF, `ibm-granite/...-GGUF@bc78f09`, a `llama-server`
+child process on 127.0.0.1). The pipeline no longer calls it, and the client has
+no function for it, but `/health` is only `ok` while its `llama-server` is up,
+and the harness refuses to start on a host that is not `ok`.
 
 Both live in one service, `hf-verifier.service`, inside the Incus container
 `hyperfeed` on rack1 (10.80.72.166). The code is `services/verifier/server.py`;
@@ -43,14 +102,11 @@ Rules the host keeps:
   real turn markers, so a scraped page could otherwise forge a judge turn.
 - A `<score>` inside an unclosed `<think>` is not a verdict (502).
 - Over-long Guardian prompts (more than ctx 4,096 minus 48) are refused (413).
-  The pipeline sends Guardian the same cited-span premise FactCG gets, which
-  is capped at 2,048 tokens.
 
 Client (`hyperfeed/providers/verifiers.py`):
 
 ```python
 factcg(pairs: list[tuple[str, str]], *, name="factcg", recorder=None) -> list[float]
-granite(document: str, claim: str, *, name="granite", recorder=None) -> dict  # supported, raw, seconds, ...
 health(*, recorder=None) -> dict
 ```
 
@@ -61,10 +117,10 @@ so one attempt stays inside the 120 s timeout (8 max-length pairs measured
 Errors are all `gateway.GatewayError`: `Unavailable` (connection, timeout,
 503; retried within `ATTEMPT_BUDGET` = 3 attempts, then
 `gateway.BudgetExhausted`), `Rejected` (4xx, never retried), `HostFault`
-(other 5xx, never retried), `BadReply` (wrong count, a score outside [0, 1],
-a non-boolean verdict). These are correctness checks: a caller that gets any
+(other 5xx, never retried), `BadReply` (wrong count, a score outside
+[0, 1]). These are correctness checks: a caller that gets any
 of them treats the claim as UNVERIFIED (fail closed). Every attempt is one
-line in `var/calls.jsonl` (purpose `verify.factcg` / `verify.granite` /
+line in `var/calls.jsonl` (purpose `verify.factcg` /
 `verify.health`, the served `repo@revision`, latency, server seconds, the
 request and reply). The token never enters a record.
 
@@ -100,8 +156,7 @@ normal (17-21 tok/s) but generation fell from 5.4 to 0.3 tok/s. The
 container's 6 CPUs (cpuset 4-5,11,14,17,19 on a 12-core/24-thread Ryzen 9
 3900X) are shared with the `proj-*` containers, and token generation with 6
 threads on 6 CPUs waits for the slowest thread. Minutes later the same calls
-were back at 8.5-12 s. Budget the nightly cap for the slow case, or pin the
-container to dedicated cores (owner's call).
+were back at 8.5-12 s.
 
 ## Operate it (inside the container)
 
