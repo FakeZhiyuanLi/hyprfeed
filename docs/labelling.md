@@ -1,10 +1,8 @@
-# Labelling claims to calibrate the verifiers
+# Labelling claims to score the reader
 
-The verifier thresholds in `hyperfeed/config.py` (`FACTCG_SUPPORTED`,
-`FACTCG_BORDERLINE`) are guesses until the owner labels about 200 claim and
-evidence pairs. The labeller shows one written claim at a time next to the
-source sentences it cites. You say whether the source supports it. Then
-`calibrate` picks the FactCG threshold from your answers.
+The labeller shows one written claim at a time next to the source sentences it
+cites. You say whether the source supports it. `calibrate` then says how often
+the pipeline's stored verdicts match your answers.
 
 Code: `hyperfeed/eval/labels.py` (queue, answers, calibration) and
 `services/labeller/server.py` (the page). Data lives outside the repo, in
@@ -28,16 +26,15 @@ Run on ms1, in `~/code/hyperfeed`, after a harness run has written
 ~/.local/bin/uv run python -m services.labeller.server --build-from RUN_DIR --limit 200
 ```
 
-About 40% of each batch comes from the hard cases: FactCG and the reader (in
-older runs, Granite) or the final verdict disagree, or the FactCG score is in the borderline band. The
-rest is a random sample. Every item records a weight for its group, and
+About 40% of each batch comes from the hard cases: the stored verdicts disagree,
+or the reader kept a line that another check had blocked (in runs before the
+reader, also a borderline FactCG score). The rest is a random sample. Every item records a weight for its group, and
 `calibrate` uses the weights, so the over-sampling does not bias the rates.
 If you run the command again, it adds only items that are not already queued
 or labelled.
 
-`--build-from` queues only the claims that survived verification. A
-threshold is judged by the claims it drops as well, so also queue the claims
-the verifier deleted:
+`--build-from` queues only the claims that survived verification. To measure
+what the pipeline drops wrongly, also queue the claims it deleted:
 
 ```sh
 ~/.local/bin/uv run python -m services.labeller.server --add-deleted-from RUN_DIR
@@ -72,7 +69,7 @@ name, add `--allow-host NAME`.
 
 Other commands:
 
-- `--calibrate` prints the threshold sweep as JSON. The page also serves it at
+- `--calibrate` prints the rates below as JSON. The page also serves it at
   `/calibrate.json`, and `/progress.json` gives the counts.
 - `--selftest` renders a page and records a label in memory, then exits.
 
@@ -88,8 +85,8 @@ Other commands:
   against what you know about the story.
 - Keys: `1` Supported, `2` Unsupported, `3` Judgment, `4` Skip, `m` shows or
   hides the model panel. The keys do nothing while the note box has focus.
-- The model scores are hidden by default. Answer first, then look if you want
-  to: a score you see first changes your answer.
+- The model verdicts are hidden by default. Answer first, then look if you want
+  to: a verdict you see first changes your answer.
 - To change your last answer, use "Change" in the footer.
 
 ## What each label means
@@ -149,22 +146,23 @@ blind on the page, and then the two are compared.
 ## Target counts
 
 - Label 200 items in total. The page shows progress as `37 / 200`.
-- To trust a threshold, you need at least 30 items labelled **supported** and
-  30 labelled **unsupported**, each with a FactCG score. Below that,
-  `calibrate` gives a warning. Because the queue over-samples hard cases, 200
+- To trust a rate, you need at least 30 items labelled **supported** and 30
+  labelled **unsupported**. Below that, `calibrate` gives a warning. Because the queue over-samples hard cases, 200
   items usually give enough of each.
 - Keep **skip** under about 10%. If you skip more, the evidence window is too
   narrow or the packets are bad. Report it, and do not just skip.
 
 ## What calibrate reports
 
-For each threshold from 0.05 to 0.95 (plus the current
-`FACTCG_SUPPORTED`), a claim with a score below the threshold is dropped. Then
-the report gives:
+`judges` has one entry for `reader` and one for `final` (kept or deleted, for
+any reason). Labels on runs before the reader also give `factcg` (at the
+threshold those runs used, 0.5) and `granite`. A reader reply that failed is not
+counted under `reader`. Each entry has:
 
-- `accuracy`: the share of answers where the drop decision matches your label.
-- `false_drop`: the share of **supported** claims that would be dropped.
-- `miss`: the share of **unsupported** claims that would be kept.
+- `n`: the labelled claims it judged.
+- `accuracy`: the share of its verdicts that match your label.
+- `false_drop`: the share of **supported** claims it refused.
+- `miss`: the share of **unsupported** claims it passed.
 - `precision`, `recall` and `f1`, with "unsupported" as the positive class.
 
 Rates are weighted by each item's sampling weight, so the over-sampled hard
@@ -172,7 +170,4 @@ cases do not bias them (`calibrate(weighted=False)` gives raw counts). Weights
 are worked out per `--build-from` batch, so a queue built from several batches
 gives approximate rates.
 
-`best` is the threshold with the highest F1 whose `false_drop` is 15% or
-less. If two thresholds tie, the lower threshold wins. `final` scores the
-stored final verdicts in the same way. Judgment and skip items are counted,
-but they are not used. A change to `config.py` stays a manual decision.
+Judgment and skip items are counted, but they are not used.
