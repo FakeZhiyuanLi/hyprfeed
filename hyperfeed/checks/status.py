@@ -743,7 +743,7 @@ def hedge_upgrade(claimed_text: str, span_texts: Iterable[str]) -> str | None:
 
 _EPISTEMIC_SRC_RE = re.compile(
     r"\b(?P<cue>appears?|appeared|seems?|seemed)\s+to\s+(?:(?P<aux>be|have\s+been|have)\s+)?"
-    r"(?:(?:a|an|the)\s+)?(?P<w1>[a-z][\w-]*)(?:\s+(?P<w2>[a-z][\w-]*))?"
+    r"(?P<art>(?:a|an|the)\s+)?(?P<w1>[a-z][\w-]*)(?:\s+(?P<w2>[a-z][\w-]*))?"
     r"|\b(?P<adv>seemingly|ostensibly|apparently)\s+(?P<a1>[a-z][\w-]*)(?:\s+(?P<a2>[a-z][\w-]*))?",
     re.I)
 # What still hedges the claim: an epistemic word anywhere in it. A credit
@@ -813,12 +813,42 @@ def _hedge_kept_or_plain(word: str, claim: str, pos: int, hedged: str,
         word, claim, claim[:pos], hedged, article, near=_EPISTEMIC_NEAR_RE)
 
 
+# "appear to" also means to show up to someone: "will appear to Plus
+# subscribers first", "appears to all users", "appeared before the
+# committee to answer questions". Only a verb after "to" makes it a hedge.
+_NOT_AFTER_APPEAR_TO = frozenset("""all every each everyone everybody anyone anybody users user
+people customers subscribers readers viewers visitors players members developers them him her
+us me you some many most both few several any no""".split())
+_APPEAR_BEFORE_RE = re.compile(
+    r"\bappear\w*\s+(?:\w+\s+){0,3}?(?:before|in\s+court|in\s+front\s+of|at\s+(?:a|the)\s+hearing)\b"
+    r"|\bbefore\s+(?:the\s+|a\s+)?(?:\w+\s+)?(?:committee|court|judge|congress|senate|panel|"
+    r"lawmakers|parliament|jury|tribunal|commission|subcommittee)\b", re.I)
+_CLAUSE_END_RE = re.compile(r"[,;:—–()]|\b(?:but|while|whereas|although|though|yet)\b", re.I)
+
+
+def _object_words(text: str) -> list[str]:
+    """The first content words after a predicate, up to its clause's end."""
+    clause = _CLAUSE_END_RE.split(text, maxsplit=1)[0]
+    return [w.lower()[:5] for w in re.findall(r"[A-Za-z][\w-]*", clause) if _content(w)][:3]
+
+
+def _object_figures(text: str) -> set[str]:
+    clause = re.split(r"[;:—–()]|,\s|\b(?:but|while|whereas|although|though|yet)\b",
+                      text, maxsplit=1, flags=re.I)[0]
+    return set(re.findall(r"\d[\d,.]*\d|\d", clause))
+
+
 def _epistemic_drop(t: str, src: str, article: list[str]) -> str | None:
     for m in _EPISTEMIC_SRC_RE.finditer(src):
         start = m.start("cue") if m.group("cue") else m.start("adv")
         if re.search(r"(?:\bnot|n'?t|\bnever|\bno)\s+(?:\w+\s+)?$", src[max(0, start - 16):start], re.I):
             continue            # "does not appear to", "can't quite seem to": a hedge on a negation
         sent = _sentence_at(src, start)
+        if m.group("cue") and not m.group("aux") and (
+                m.group("art") or m.group("w1")[0].isupper()
+                or m.group("w1").lower() in _NOT_AFTER_APPEAR_TO
+                or (m.group("cue").lower().startswith("appear") and _APPEAR_BEFORE_RE.search(sent))):
+            continue            # "appear to Plus subscribers": shown to them, not a hedge
         opens = [x.end() for x in _SENT_SPLIT_RE.finditer(src) if x.end() <= start]
         source_before = src[opens[-1] if opens else 0:start]
         if m.group("cue"):
@@ -852,6 +882,13 @@ def _epistemic_drop(t: str, src: str, article: list[str]) -> str | None:
                 continue
             if not _content(w2) and not _same_subject(t[:word_at], source_before, _root(w1)):
                 continue
+            said_obj = _object_words(src[m.end():])
+            claim_obj = _object_words(t[c.end():])
+            if said_obj and claim_obj and not set(said_obj) & set(claim_obj):
+                continue        # "the first seems to have come from Iran, the second from Russia"
+            said_fig, claim_fig = _object_figures(src[m.end():]), _object_figures(t[c.end():])
+            if said_fig and claim_fig and not said_fig & claim_fig:
+                continue        # "apparently scored 80%" says nothing of a line's "scored 70%"
             said = verb.group(0) if verb else w1
             if _hedge_kept_or_plain(said, t, vpos, sent, article):
                 continue
@@ -868,10 +905,12 @@ _NEAR_WORD_RE = re.compile(
     r"\b(?P<h>nearly|almost|close\s+to|just\s+under|not\s+quite|virtually|practically)\s+"
     r"(?P<w>doubl\w*|tripl\w*|quadrupl\w*|halv\w*|twice|thrice|\w+fold|none|half)"
     r"\s+(?P<n>[\w-]+)", re.I)
+# A downward hedge the claim may keep in other words: "fewer than half" for
+# "nearly half".
 _APPROX_BEFORE_RE = re.compile(
     r"\b(?:nearly|almost|about|around|roughly|approximately|near|close\s+to|some|more\s+than|"
-    r"less\s+than|over|under|just|virtually|practically|not\s+quite|upwards\s+of|"
-    r"more|less)\s+(?:\w+\s+)?$", re.I)
+    r"less\s+than|fewer\s+than|over|under|below|just|virtually|practically|not\s+quite|"
+    r"not\s+even|short\s+of|shy\s+of|barely|upwards\s+of|more|less|fewer)\s+(?:\w+\s+)?$", re.I)
 
 
 def _word_stem(word: str) -> str:
@@ -885,8 +924,19 @@ def _word_stem(word: str) -> str:
 def _near_word_drop(t: str, src: str, article: list[str]) -> str | None:
     for m in _NEAR_WORD_RE.finditer(src):
         w, nxt = m.group("w"), m.group("n")
-        pat = re.compile(rf"\b{re.escape(_word_stem(w))}\w*\s+{re.escape(nxt)}\b", re.I)
+        # Matched on what is doubled ("nearly doubled its PRICES"), not on
+        # the word after the verb: "doubled its revenue" is another claim.
+        obj = _object_words(src[m.start("n"):])[:1]
+        if obj:
+            pat = re.compile(rf"\b{re.escape(_word_stem(w))}\w*(?:\s+[^\s,;:.]+){{0,4}}?\s+"
+                             rf"{re.escape(obj[0])}\w*", re.I)
+        else:
+            pat = re.compile(rf"\b{re.escape(_word_stem(w))}\w*\s+{re.escape(nxt)}\b", re.I)
         hits = [c for c in pat.finditer(t) if not _APPROX_BEFORE_RE.search(t[max(0, c.start() - 40):c.start()])]
+        if not obj:
+            opens = [x.end() for x in _SENT_SPLIT_RE.finditer(src) if x.end() <= m.start()]
+            source_before = src[opens[-1] if opens else 0:m.start()]
+            hits = [c for c in hits if _same_subject(t[:c.start()], source_before, _word_stem(w))]
         if not hits:
             continue
         flat = any(not _APPROX_BEFORE_RE.search(a[max(0, x.start() - 40):x.start()])

@@ -2290,6 +2290,10 @@ def _hedge_options(sentence: Sentence, cited: str, source_body: str,
         figure = next((n for n in numbers.numbers_in(masked)
                        if n.span[0] <= num.start("num") < n.span[1]
                        or n.span[0] == num.start("num") - 1), None)
+        if figure is not None and figure.unit == "x" and any(
+                numbers.hedge_kind(n.hedge) == "point" and n.unit != "x"
+                for n in numbers.figures_in(masked)):
+            continue            # "about 100 steps, roughly 7 times faster": the ratio inherits it
         hedged, _ = _approx_in(cited, key, figure)
         _, flat = _approx_in(source_body + ("\n" + article if article else ""), key, figure)
         if not hedged or flat:

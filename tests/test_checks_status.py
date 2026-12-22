@@ -541,6 +541,21 @@ def test_hedge_dropped_found(claim, source):
      "The 230M checkpoints match Q5_K_M quality within evaluation variance. "
      "The 1.2B checkpoints match Q4_K_M quality."),
     ("", "The driver appears to be hiding in Lisbon."),
+    # "appear to" someone is to be shown to them
+    ("Plus subscribers will get the feature first.",
+     "The feature will appear to Plus subscribers first, OpenAI said."),
+    ("All users in the EU will see the new banner.", "The new banner appears to all users in the EU."),
+    ("The executives answered questions before the committee.",
+     "The executives appeared to answer questions before the committee on Tuesday."),
+    # the hedge is on another clause or another figure
+    ("The second attack was launched from Russia.",
+     "The first attack seems to have been launched from Iran, but the second was launched from Russia."),
+    ("The second model scored 70% on the test.",
+     "The first model apparently scored 80% on the test, while the second model scored 70%."),
+    # what is doubled is another thing; a downward hedge kept in other words
+    ("The company doubled its revenue to $2 billion.",
+     "The provider nearly doubled its prices last year, while the company doubled revenue."),
+    ("Fewer than half of respondents use it weekly.", "Nearly half of respondents use it weekly."),
 ])
 def test_hedge_dropped_not_found(claim, source):
     assert status.hedge_dropped(claim, [source]) is None

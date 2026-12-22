@@ -343,7 +343,7 @@ def _hedge_defects(text: str, pool: list[tuple[int, numbers.Number]], all_spans:
     out: list[Defect] = []
     occurrences = [m for _, m in pool] + list(_article_numbers(article_text))
     for n in numbers.figures_in(text):
-        why = numbers.hedge_dropped(n, occurrences)
+        why = numbers.hedge_dropped(n, occurrences, text)
         if why:
             out.append(Defect("figure_hedge_dropped", why[1], why[0]))
     plain = [s.text for s in all_spans] + ([article_text] if article_text else [])

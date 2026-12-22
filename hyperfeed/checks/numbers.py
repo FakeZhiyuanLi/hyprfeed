@@ -31,13 +31,16 @@ figures_in() returns only figures. v1 lessons carried here:
     rounding ("more than 5,000" is false of 4,500). hedge_dropped() says when
     a claim drops or turns around the hedge EVERY statement of the figure in
     the source carries: baseline 7 shipped "$6 million" for "roughly $6
-    million", and FactCG cannot see the difference.
+    million", and FactCG cannot see the difference. The claim side is read
+    leniently: any wording that still qualifies the figure nearest it
+    ("limited to 80", "younger than 13", "$6 million, roughly") keeps the
+    hedge, because that is how a repair told to restore one writes it.
 """
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from decimal import ROUND_HALF_UP, Decimal
 
 KINDS = ("figure", "year", "count", "version", "date", "name_part")
@@ -69,8 +72,11 @@ class Number:
     precision: float = 1.0         # the place it is stated to: 5,000 -> 1000
     approx: bool = False           # "roughly", "about", "nearly", "~", any hedge
     hedge: str = ""                # the hedge itself: "about", "up to", "or so"
-    bound: str = ""                # "upper" ("up to", "nearly"), "lower" ("more than")
+    bound: str = ""                # "upper" ("up to", "under"), "lower" ("more than")
     loose: bool = False            # the hedge word may be no hedge ("over 3 days")
+    # the text calls it an estimate ("roughly $6 million estimate"), so a
+    # claim's "estimate" is that word copied, not the dropped hedge restored
+    estimated: bool = field(default=False, compare=False)
 
 
 # ------------------------------------------------------------------ lexicon
@@ -231,8 +237,10 @@ def _prev_word(text: str, start: int) -> tuple[str, int]:
 
 # ------------------------------------------------------------------ hedges
 # A hedge on a figure says where the true value lies: near it (POINT), at or
-# under it (CEILING: "up to 40 percent"), just under it (NEAR: "nearly 10%",
-# "almost 1.7 million") or over it (FLOOR: "more than 5,000"). Baseline 7
+# under it (CEILING: "up to 40 percent"), close to it (NEAR: "nearly 10%",
+# "close to 2,000") or over it (FLOOR: "more than 5,000"). Only a CEILING or
+# a FLOOR is a bound rounding may not cross: "close to 2,000" is true of
+# 2,040, and "nearly" is used as loosely in the articles. Baseline 7
 # planted dropped hedges and caught 3 of 24, because nothing compared them:
 # "about 90,000" licensed a flat "90,000", and "as much as 52%" was not even
 # read as hedged (the old test compared "much as" with "as much").
@@ -279,6 +287,21 @@ won win wins passed pass passes carried carry rolled roll spread spanning spanne
 run runs fought argued signed presided ruled looked watched pored went goes go came come
 comes""".split())
 _TIME_UNITS = frozenset("second minute hour day week month year ms".split())
+# "built around 5 priorities" names what a thing is organised on, not a
+# figure near 5; nor is "operating under 3 brands" one below 3.
+_AROUND_VERBS = frozenset("""built build builds building centered centred centering centring
+center centre centers centres revolve revolves revolved revolving organized organised organize
+organise structured structure focused focussed based designed design wrapped wrap oriented
+clustered cluster grouped group arranged arrange pivot pivots pivoted pivoting framed frame
+anchored anchor shaped shape""".split())
+_UNDER_VERBS = frozenset("""operate operates operated operating trade trades traded trading
+sold sells sell selling market markets marketed marketing filed file files listed list lists
+registered register classified grouped fall falls fell falling falls come comes came
+branded brand released publish published""".split())
+_UNDER_NOUNS = frozenset("""brand brands name names label labels banner banners heading
+headings category categories umbrella umbrellas roof roofs contract contracts license licenses
+licence licences agreement agreements program programs programme programmes plan plans
+deal deals scheme schemes rule rules regime regimes pillar pillars""".split())
 # "supports up to 512GB" and "supports 512GB" say the same: a capacity. So do
 # a ceiling a modal or forecast already states, and one a verb of capability
 # states ("can achieve up to 1.2TB per second"); the mutation generator skips
@@ -352,12 +375,15 @@ def _hedge(text: str, start: int, end: int, unit: str) -> tuple[str, str, bool]:
             return "", "", False
         return after, {"floor": "lower", "ceiling": "upper"}.get(kind, ""), False
     kind = _HEDGE_KINDS[phrase]
-    bound = {"floor": "lower", "ceiling": "upper", "near": "upper"}.get(kind, "")
+    bound = {"floor": "lower", "ceiling": "upper"}.get(kind, "")
     head = text[max(0, at - 60):at]
     prev = (re.findall(r"[A-Za-z’']+", head)[-1:] or [""])[0].lower()
+    nxt = (re.findall(r"[A-Za-z]+", text[end:end + 40])[:1] or [""])[0].lower()
     loose = phrase in _VERB_LIKE or (phrase == "about" and prev in _ABOUT_TOPIC) \
+        or (phrase == "around" and prev in _AROUND_VERBS) \
         or (phrase in ("over", "under", "above", "below")
-            and (prev in _PARTICLE_VERBS or unit in _TIME_UNITS)) \
+            and (prev in _PARTICLE_VERBS or unit in _TIME_UNITS
+                 or nxt in _UNDER_NOUNS or prev in _UNDER_VERBS)) \
         or (phrase in _UPPER_BOUND_WORDS and bool(_CAPACITY_BEFORE_RE.search(head))) \
         or (phrase == "up to" and prev in _UP_PARTICLE)
     return phrase, "" if loose else bound, loose
@@ -753,21 +779,29 @@ def numbers_in(text: str) -> list[Number]:
         if hedges[i + 1][0] or not hedges[i][0]:
             continue
         gap = text[a.end:b.start]
-        if _ranged(text, a, b) or (re.fullmatch(r"\s*\(\s*", gap) and a.unit and b.unit):
+        ranged = _ranged(text, a, b) and units_compatible(a.unit, b.unit) \
+            and a.mantissa * a.mult < b.mantissa * b.mult     # "roughly 20% to $5 billion" is no range
+        if ranged or (re.fullmatch(r"\s*\(\s*", gap) and a.unit and b.unit):
             hedges[i + 1] = hedges[i]
     out = []
     for r, (phrase, bound, loose) in zip(raws, hedges):
         value = r.mantissa * r.mult
+        near = text[max(0, r.start - 60):r.end + 40]
         out.append(Number(value=value, unit=r.unit, raw=r.raw,
                           span=(r.start, r.end), kind=r.kind,
                           precision=r.precision, approx=bool(phrase),
-                          hedge=phrase, bound=bound, loose=loose))
+                          hedge=phrase, bound=bound, loose=loose,
+                          estimated=bool(phrase) and bool(_ESTIMATE_RE.search(near))))
     return out
+
+
+# "between roughly 19 and 37 percent": the hedge sits after "between".
+_BETWEEN_HEDGED_RE = re.compile(r"\bbetween\s+(?:[a-z~.]+\s+){0,3}$", re.I)
 
 
 def _ranged(text: str, a: _Raw, b: _Raw) -> bool:
     gap = text[a.end:b.start]
-    between = _BETWEEN_RE.search(text[max(0, a.start - 10):a.start])
+    between = _BETWEEN_HEDGED_RE.search(text[max(0, a.start - 40):a.start])
     return bool(_RANGE_GAP_RE.fullmatch(gap)) or bool(between and re.fullmatch(r"\s+and\s+", gap))
 
 
@@ -857,7 +891,7 @@ def licensed_by(claim, source) -> bool:
     if s.value == 0:
         return False
     # Rounding never crosses a bound: "more than 5,000" is false of 4,500
-    # however approximate the claim says it is, and "nearly 2,000" of 2,040.
+    # however approximate the claim says it is, nor "under 5,000" of 5,100.
     if c.bound == "lower" and s.value < c.value or c.bound == "upper" and s.value > c.value:
         return False
     drift = abs(c.value - s.value) / abs(s.value)
@@ -867,6 +901,9 @@ def licensed_by(claim, source) -> bool:
 # A source hedge a claim may not drop, and the claim hedges that keep it. A
 # ceiling stated as a typical value ("about 40 percent faster" for "up to
 # 40 percent") changes the claim as much as dropping it does.
+_CEILING_WORDS_RE = re.compile(
+    r"\b(?:limit\w*|caps?|capped|ceiling|maxim\w*|max|peak\w*|tops?\s+out|at\s+most|up\s+to|"
+    r"as\s+(?:much|many|high)\s+as)\b", re.I)
 _KEEPS = {"point": {"point", "near", "ceiling", "floor", "possible"},
           "near": {"point", "near", "ceiling", "possible"},
           "ceiling": {"near", "ceiling", "possible"},
@@ -874,7 +911,79 @@ _KEEPS = {"point": {"point", "near", "ceiling", "floor", "possible"},
           "possible": {"point", "near", "ceiling", "floor", "possible"}}
 
 
-def hedge_dropped(claim, occurrences) -> tuple[str, bool] | None:
+# What still qualifies a figure in the CLAIM, read leniently because a
+# repair told to restore a hedge writes it in words no lexicon lists: "are
+# limited to 80 messages" or "capped at 30%" for "up to", "younger than 13"
+# for "under 13", "estimates the savings at $6 million", "on the order of",
+# "$6 million, roughly". These anywhere in the line keep the hedge; the
+# common words below only next to the figure.
+_ESTIMATE_RE = re.compile(r"\b(?:estimat\w*|project(?:ed|ion\w*)|forecast\w*|expect\w*|predict\w*)\b",
+                          re.I)
+_KEPT_ANYWHERE_RE = re.compile(
+    r"\b(?:roughly|approximately|approx\w*|ballpark|order\s+of|region\s+of|"
+    r"neighbou?rhood\s+of|or\s+so|thereabouts?|give\s+or\s+take|nearly|almost|close\s+to|"
+    r"up\s+to|as\s+(?:much|many|high|few|little|low)\s+as|at\s+(?:most|least)|"
+    r"no\s+(?:more|fewer|less)\s+than|upwards?|in\s+excess|"
+    r"north\s+of|south\s+of|shy\s+of|short\s+of|range\w*|or\s+more|or\s+fewer|or\s+less|"
+    r"at\s+the\s+(?:most|least|outside)|and\s+(?:under|over|up|below|above|older|younger)|"
+    r"plus\s+or\s+minus)\b|-ish\b|\dish\b|[~+≈±]",
+    re.I)
+# A modal keeps a CEILING ("could ship 30 million" for "as many as 30
+# million") but not a point estimate: "could lose coverage" says nothing of
+# whether "19 to 37 percent" is exact.
+# So does a word for a limit ("limited to 80", "capped at 30%", "a peak 40%
+# speedup", "younger than 13"), which in a line about a point estimate is
+# as often the sentence's noun ("reaches its peak in 100 steps").
+_KEPT_POSSIBLE_RE = re.compile(
+    r"\b(?:potential\w*|possibl\w*|perhaps|maybe|probabl\w*|likely|could|might|(?-i:may)|"
+    r"reportedly|limit\w*|caps?|capped|capping|ceiling\w*|maxim\w*|max|minim\w*|peak\w*|"
+    r"tops?\s+out|topped\s+out|younger|older|high\s+of|low\s+of)\b", re.I)
+_KEPT_NEAR_RE = re.compile(
+    r"\b(?:about|around|some|over|under|more|less|fewer|below|above|beyond|just|sub|"
+    r"exceed\w*|surpass\w*|than|top|tops|topped|within|odd)\b", re.I)
+
+
+_GROUP_GAP_RE = re.compile(r"\s*(?:-|–|—|to|through|and)\s*", re.I)
+
+
+def _claim_qualified(claim_text: str, c: Number, kinds: set[str] = frozenset(),
+                     estimated: bool = False) -> bool:
+    """Does the claim's own wording still qualify the figure c? A qualifier
+    belongs to the figure (or range) nearest it, so "costs came to $12,000,
+    against a $6 million estimate" qualifies only the $6 million."""
+    if not claim_text or claim_text[c.span[0]:c.span[1]] != c.raw:
+        return False
+    if c.unit == "x" and any(hedge_kind(n.hedge) == "point" and n.unit != "x"
+                             for n in figures_in(claim_text)):
+        return True     # "about 100 steps, 7 times faster than 700": the ratio inherits it
+    groups: list[list[int]] = []
+    for n in figures_in(claim_text):
+        if groups and _GROUP_GAP_RE.fullmatch(claim_text[groups[-1][1]:n.span[0]]):
+            groups[-1][1] = n.span[1]
+        else:
+            groups.append([n.span[0], n.span[1]])
+    mine = next((g for g in groups if g[0] <= c.span[0] < g[1]), [c.span[0], c.span[1]])
+
+    def owns(m: re.Match, reach: int) -> bool:
+        def dist(g):
+            if m.end() <= g[0]:
+                return g[0] - m.end(), 0
+            if m.start() >= g[1]:
+                return m.start() - g[1], 1      # a tie goes to the figure that follows
+            return 0, 0
+        return min(groups or [mine], key=dist) == mine and dist(mine)[0] <= reach
+
+    modal = kinds & {"ceiling", "floor", "possible"}
+    # "Asana estimates the savings at $6 million" keeps "roughly"; "a $6
+    # million estimate" for the source's "roughly $6 million estimate" (b6
+    # shipped it) copied the word and dropped the hedge.
+    return any(owns(m, len(claim_text)) for m in _KEPT_ANYWHERE_RE.finditer(claim_text)) \
+        or (not estimated and any(owns(m, len(claim_text)) for m in _ESTIMATE_RE.finditer(claim_text))) \
+        or (bool(modal) and any(owns(m, len(claim_text)) for m in _KEPT_POSSIBLE_RE.finditer(claim_text))) \
+        or any(owns(m, 25) for m in _KEPT_NEAR_RE.finditer(claim_text))
+
+
+def hedge_dropped(claim, occurrences, claim_text: str = "") -> tuple[str, bool] | None:
     """Why the claimed figure drops, or turns around, the hedge that EVERY
     statement of it in the source carries; None if it keeps one, or the
     source states the figure flat anywhere. Returns (detail, blocking).
@@ -883,7 +992,10 @@ def hedge_dropped(claim, occurrences) -> tuple[str, bool] | None:
     so a stat callout counts as the article stating the figure). A source
     hedge counts only when it is surely one: "talked about 5 firms", "over 3
     days" and "supports up to 512GB" are not. A dropped FLOOR ("more than
-    15%" said as "15%") is not blocking: the flat claim is weaker than wrong."""
+    15%" said as "15%") is not blocking: the flat claim is weaker than wrong.
+    `claim_text` is the line the figure is in: wording there that still
+    qualifies it (_claim_qualified) keeps the hedge, so a repair that
+    restores one in its own words is not deleted for it."""
     c = _as_number(claim)
     if c is None:
         return None
@@ -892,6 +1004,16 @@ def hedge_dropped(claim, occurrences) -> tuple[str, bool] | None:
         return None
     kinds = {hedge_kind(m.hedge) for m in lic}
     said = sorted({f"{m.hedge} {m.raw}" for m in lic})[:2]
+    estimated = any(m.estimated for m in lic)
+    if c.approx:
+        # the claim's own hedge is not a limit word it adds: "up to 8,000"
+        # for "upwards of 8,000" turns the bound around
+        cut = claim_text[:c.span[0]].lower().rfind(c.hedge)
+        rest = claim_text[:cut] + claim_text[c.span[0]:] if cut >= 0 else claim_text
+        if _CEILING_WORDS_RE.search(rest) and _claim_qualified(claim_text, c, kinds, estimated):
+            return None
+    elif _claim_qualified(claim_text, c, kinds, estimated):
+        return None
     if not c.approx:
         return (f"the source says {' and '.join(repr(s) for s in said)}; the sentence drops "
                 f"the hedge and says {c.raw!r} flat", kinds != {"floor"})

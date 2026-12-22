@@ -288,8 +288,9 @@ def test_points_and_versions_before_improvement_are_not_multipliers(text):
     ("at least 5 years", "at least", "lower"),
     ("more than 5,000 labs", "more than", "lower"),
     ("upwards of 8,000 fans", "upwards of", "lower"),
-    ("nearly 10%", "nearly", "upper"),
-    ("almost 1.7 million disruptions", "almost", "upper"),
+    ("nearly 10%", "nearly", ""),          # near, not a bound: used loosely
+    ("almost 1.7 million disruptions", "almost", ""),
+    ("close to 2,000 members", "close to", ""),
     ("up to 40 percent faster", "up to", "upper"),
     ("about $12,000", "about", ""),
     ("~$6M", "~", ""),
@@ -338,7 +339,9 @@ def test_a_hedge_covers_a_range_and_a_bracketed_conversion():
     ("more than 5,000", "4,500", False),   # rounding never crosses a bound
     ("over 50%", "45%", False),
     ("at least 50%", "45%", False),
-    ("nearly 2,000", "2,040", False),
+    ("under 5,000", "5,100", False),
+    ("nearly 2,000", "2,040", True),       # "nearly" and "close to" are no bound
+    ("close to 2,000", "2,040", True),
     ("more than 5,000", "5,200", True),
     ("up to 50%", "48%", True),
     ("almost seventy percent", "68%", True),
@@ -389,3 +392,53 @@ def test_a_dropped_floor_is_advisory():
 ])
 def test_a_kept_or_licensed_hedge_is_not_flagged(claim, source):
     assert _drop(claim, source) is None
+
+
+@pytest.mark.parametrize("claim, source", [
+    # a repair restores the hedge in its own words
+    ("Plus users are limited to 80 messages every three hours.", "Plus users get up to 80 messages"),
+    ("The platform's fees are capped at 30% on each sale.", "fees of up to 30% on each sale"),
+    ("Children younger than 13 cannot create an account.", "Children under 13 cannot"),
+    ("Users below the age of 13 cannot create an account.", "Children under 13 cannot"),
+    ("Asana estimates the savings at $6 million.", "savings of roughly $6 million"),
+    ("The plan carries an estimated cost of $6 million.", "will cost roughly $6 million"),
+    ("The plan will cost on the order of $6 million.", "will cost roughly $6 million"),
+    ("The plan will cost $6 million, roughly.", "will cost roughly $6 million"),
+    ("The deal is worth in the region of $2 billion.", "worth about $2 billion"),
+    ("The chip offers a peak 40% speedup.", "The chip runs up to 40% faster."),
+    ("Between roughly 19 and 37 percent of enrollees", "About 19% to 37% of enrollees"),
+    ("The tool distills 25 to 40 updates a week, roughly.", "roughly 25-40 updates a week"),
+    ("QAH peaks in about 100 steps, 7 times faster than QAT's 700.",
+     "about 100 steps, roughly 7 times faster than QAT's 700"),
+])
+def test_a_hedge_kept_in_other_words_is_not_flagged(claim, source):
+    occ = numbers_in(source)
+    assert all(numbers.hedge_dropped(n, occ, claim) is None for n in figures_in(claim)), claim
+
+
+def test_a_qualifier_belongs_to_the_figure_nearest_it():
+    claim = "Costs came to $12,000, against a $6 million estimate."
+    occ = numbers_in("about $12,000 and roughly $6 million")
+    got = {n.raw: numbers.hedge_dropped(n, occ, claim) for n in figures_in(claim)}
+    assert got["$12,000"] and got["$12,000"][1] and got["$6 million"] is None
+
+
+@pytest.mark.parametrize("source", [
+    "The strategy is built around 5 priorities.",
+    "The strategy is centered around 5 product lines.",
+    "Operating under 5 brands, the company sells in 40 markets.",
+])
+def test_a_preposition_is_no_hedge_on_the_source(source):
+    n = figures_in(source)[0] if figures_in(source) else numbers_in(source)[0]
+    assert n.loose and not n.bound
+
+
+@pytest.mark.parametrize("claim, source", [
+    # b6 shipped the first: the source's own "estimate" copied, its "roughly" dropped
+    ("compared with a $6 million estimate for the previous staffing plan",
+     "compared with Asana's roughly $6 million estimate for the previous staffing plan"),
+    ("The plan carries an estimated cost of $6 million.", "estimated to cost roughly $6 million"),
+])
+def test_an_estimate_word_the_source_already_had_does_not_keep_the_hedge(claim, source):
+    why = numbers.hedge_dropped(figures_in(claim)[0], numbers_in(source), claim)
+    assert why and why[1], why
