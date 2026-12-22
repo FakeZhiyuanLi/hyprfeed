@@ -1478,8 +1478,10 @@ def test_a_name_for_what_the_cited_span_only_refers_to_is_advisory():
     """'its English counterpart' is the RFU, which the article names four
     spans later: baseline 7 deleted 'The WRU has approached the RFU' as a
     name borrowed from elsewhere. FactCG judges it, with RFU's span."""
-    fact = Fact("f1", "The WRU has approached its English counterpart to make the case.",
-                "event", [2])
+    # The extractor resolved the phrase, as it did in the stored run; the
+    # sentence's "RFU" is that name's initials.
+    fact = Fact("f1", "The WRU has approached the English Rugby Football Union to make the "
+                "case.", "event", [2])
     d = _b7(_RUGBY, [fact], "The WRU has approached the RFU to make the case.")
     assert ("name_from_elsewhere", False) in {(x.check, x.blocking) for x in d}, d
     assert not [x for x in d if x.blocking], d
@@ -1557,7 +1559,8 @@ _DECODER = ["This article was published by The Verge.",
 
 
 def test_an_interviewee_may_be_credited_with_an_unlabelled_answer():
-    fact = Fact("f1", "The wording was later changed quite quietly.", "claim", [5])
+    fact = Fact("f1", "The wording was later changed quite quietly.", "claim", [5],
+                attribution="Robert Hart")
     assert not _b7_blocks(_DECODER, [fact], "That wording was later changed quite quietly, "
                                             "according to Hart.")
     # Only as the one credited: not as a name hung on the claim.
@@ -1597,3 +1600,171 @@ def test_the_publisher_reports_the_belief_of_the_company_it_names():
     d = check_sentence(Sentence(0, "Asana says the experience changed which projects are "
                                    "practical.", "fact", ["f1"]), {"f1": f}, spans)
     assert [x for x in d if x.check == "speaker_swap" and x.blocking], d
+
+
+# ---------------------------------------------- the review of fix7/vetoes
+# Each exemption above was replayed as synthetic entity swaps over every
+# kept line of baselines 5-7; these are the swaps the first version let
+# through, each of which the base build blocked.
+
+
+def test_a_reference_phrase_the_source_never_ties_to_the_name_still_blocks():
+    # The span's phrase is unresolved, and nothing ties a Welsh region to it.
+    fact = Fact("f1", "The WRU has approached its English counterpart to make the case.",
+                "event", [2])
+    texts = _RUGBY + ["The Ospreys and the Scarlets are the regions most at risk."]
+    assert "name_from_elsewhere" in _b7_blocks(
+        texts, [fact], "The WRU has approached the Ospreys to make the case.")
+    # The extractor named the RFU: another name in its place is still a swap.
+    fact = Fact("f1", "The WRU has approached the English Rugby Football Union to make the "
+                "case.", "event", [2])
+    assert "name_from_elsewhere" in _b7_blocks(
+        texts, [fact], "The WRU has approached the Ospreys to make the case.")
+
+
+_REF = ["This article was published by Reuters.",
+        "Microsoft has invested billions in OpenAI and hosts its models on Azure.",
+        "Analysts expect more deals across the sector.",
+        "Investors have poured money into startups this year.",
+        "Several rivals are also raising money.",
+        "The company plans to raise $40 billion in a round led by SoftBank."]
+
+
+def test_any_name_in_the_place_of_the_company_still_blocks():
+    fact = Fact("f1", "OpenAI plans to raise $40 billion in a round led by SoftBank.", "event",
+                [5], names=["OpenAI", "SoftBank"])
+    assert not _b7_blocks(_REF, [fact], "OpenAI plans to raise $40 billion in a round led by "
+                                        "SoftBank.")
+    assert "name_from_elsewhere" in _b7_blocks(
+        _REF, [fact], "Microsoft plans to raise $40 billion in a round led by SoftBank.")
+    texts = _REF[:5] + ["Company researchers found the flaw in March."]
+    assert "name_from_elsewhere" in _b7_blocks(
+        texts, [Fact("f1", texts[5], "event", [5])],
+        "Researchers at Microsoft found the flaw in March.")
+
+
+def test_our_models_says_nothing_about_which_country():
+    texts = ["This article was published by OpenAI.",
+             "One operation ran out of China and targeted Taiwan.",
+             "Filler.", "Filler two.", "Filler three.",
+             "The Russian operators used VPNs to reach our models."]
+    fact = Fact("f1", "The Russian operators used VPNs to reach OpenAI models.", "event", [5])
+    assert "name_from_elsewhere" in _b7_blocks(
+        texts, [fact], "The operators used VPNs to reach models from China.")
+
+
+def test_two_peoples_names_glued_together_still_block():
+    texts = ["This article was published by ProPublica.",
+             "Brian Schatz won his Senate seat in 2014.",
+             "Martin Kao told the FBI he helped bankroll the campaign.",
+             "Kao later pleaded guilty."]
+    fact = Fact("f1", texts[2], "claim", [2], speaker="Martin Kao", attribution="Martin Kao",
+                names=["Martin Kao"])
+    assert _b7_blocks(texts, [fact], "Brian Kao told the FBI he helped bankroll the "
+                                     "campaign.") & {"near_miss_name", "name_unsourced",
+                                                     "name_from_elsewhere"}
+
+
+def test_a_swapped_affiliation_glued_to_a_name_still_blocks():
+    texts = ["This article was published by The Verge.",
+             "Sam Kolder posted a video.", "Kolder said little.",
+             "Higgsfield PR manager Nuray Omarkhan said the creators were paid."]
+    fact = Fact("f1", texts[3], "claim", [3], speaker="Nuray Omarkhan",
+                attribution="Nuray Omarkhan", names=["Higgsfield", "Nuray Omarkhan"])
+    assert _b7_blocks(texts, [fact], "Kolder PR manager Nuray Omarkhan said the creators "
+                                     "were paid.")
+    gl = ["This article was published by CNBC.", "Microsoft declined to comment further.",
+          "Satya Nadella said Microsoft will match Google on AI spending this year."]
+    fact = Fact("f1", gl[2], "claim", [2], speaker="Satya Nadella",
+                attribution="Satya Nadella", names=["Satya Nadella", "Microsoft", "Google"])
+    assert _b7_blocks(gl, [fact], "Google Satya Nadella said the company will match "
+                                  "Microsoft on AI spending.")
+
+
+_TALK_B7 = ["This article was published by The Verge.",
+         "Mozilla is adding an AI window to Firefox.",
+         "Ajit Varma leads the Firefox product team.",
+         "\u201cWe are looking at making sure there is a possibility for digital sovereignty, "
+         "so users can choose local AIs,\u201d Varma said.",
+         "Steve Truong said the models all run under zero-data-retention contracts.",
+         "He added that Mozilla never sells user data."]
+
+
+@pytest.mark.parametrize("extra", [
+    [],
+    ["Steve Truong wrote in a blog post last year that local models were the future."],
+    ["Steve Truong, an engineer on the team, wrote the browser's sandbox."],
+])
+def test_someone_who_wrote_something_is_not_the_author(extra):
+    fact = Fact("f1", "Ajit Varma said Mozilla is looking at making sure there is a "
+                "possibility for digital sovereignty, so users can choose local AIs.",
+                "quote", [3], quote="We are looking at making sure there is a possibility for "
+                "digital sovereignty, so users can choose local AIs", speaker="Ajit Varma",
+                attribution="Ajit Varma", names=["Ajit Varma", "Mozilla"])
+    assert "speaker_swap" in _b7_blocks(
+        _TALK_B7 + extra, [fact], "Steve Truong said Mozilla is looking at making sure there is "
+                               "a possibility for digital sovereignty.")
+
+
+def test_by_someones_own_account_is_not_a_byline():
+    texts = ["This article was published by Reuters.",
+             "By Elon Musk's own account, Tesla has struggled to build the Cybercab.",
+             "Analysts were not surprised.", "Margins fell in the quarter.",
+             "Tesla shares slipped.",
+             "Ford CEO Jim Farley said electric pickups are losing billions."]
+    fact = Fact("f1", texts[5], "claim", [5], speaker="Jim Farley",
+                attribution="Jim Farley", names=["Jim Farley", "Ford"])
+    assert _b7_blocks(texts, [fact], "Elon Musk says electric pickups are losing billions.")
+
+
+def test_the_guest_credited_with_someone_elses_words_still_blocks():
+    texts = _DECODER[:5] + ["At a dinner last week, Sam Altman said OpenAI will reach "
+                            "superintelligence within a decade."]
+    fact = Fact("f1", "Sam Altman said OpenAI will reach superintelligence within a decade.",
+                "claim", [5], speaker="Sam Altman", attribution="Sam Altman",
+                names=["Sam Altman", "OpenAI"])
+    assert _b7_blocks(texts, [fact], "Robert Hart says OpenAI will reach superintelligence "
+                                     "within a decade.")
+    texts = _DECODER[:5] + ["Johannes Schmitt, a researcher in Zurich, said math problems "
+                            "may get mowed down by AI."]
+    fact = Fact("f1", texts[5], "claim", [5], speaker="Johannes Schmitt",
+                attribution="Johannes Schmitt", names=["Johannes Schmitt"])
+    assert _b7_blocks(texts, [fact], "Math problems may get mowed down by AI, according to "
+                                     "Hart.")
+
+
+def test_the_company_that_also_speaks_is_still_a_swapped_speaker():
+    spans = {0: Span(0, "This article was published by OpenAI."),
+             1: Span(1, "The experience changed which projects the company believes are practical."),
+             2: Span(2, "With this migration complete, Asana can test agents on other work.")}
+    f = check_fact(Fact("f1", "The experience changed which projects Asana believes are "
+                        "practical.", "claim", [1], names=["Asana"], attribution="OpenAI",
+                        voice="publisher"), spans, first_party=True)
+    d = check_sentence(Sentence(0, "Asana says the experience changed which projects Asana "
+                                   "believes are practical.", "fact", ["f1"]), {"f1": f}, spans)
+    assert [x for x in d if x.check == "speaker_swap" and x.blocking], d
+
+
+def test_a_quoted_we_in_another_tense_needs_the_speakers_own_name_for_it():
+    texts = ["This article was published by The Verge.",
+             "LinkedIn added a button for reporting AI slop.",
+             "Microsoft owns LinkedIn.", "Filler.",
+             "In the post, Srinivasan said users now see \u201c40% less of what we classify as "
+             "AI slop.\u201d"]
+    fact = Fact("f1", "Hari Srinivasan said users now see 40% less of what LinkedIn "
+                "classifies as AI slop.", "claim", [4], speaker="Hari Srinivasan",
+                attribution="Hari Srinivasan", names=["LinkedIn"])
+    assert "name_from_elsewhere" in _b7_blocks(
+        texts, [fact], "Srinivasan said users now see 40% less of what Microsoft classifies "
+                       "as AI slop.")
+
+
+def test_a_first_name_glued_to_a_word_the_citation_never_names_still_blocks():
+    texts = ["This article was published by ProPublica.",
+             "Brian Schatz won his Senate seat in 2014.", "Brian was the favourite.",
+             "The Hawaiian delegation stayed quiet.",
+             "Kao said he helped bankroll Schatz\u2019s first Senate campaign."]
+    fact = Fact("f1", "Martin Kao said he helped bankroll Brian Schatz's first Senate "
+                "campaign.", "claim", [4], names=["Brian Schatz"])
+    assert _b7_blocks(texts, [fact], "Kao said he helped bankroll Brian Hawaiian's first "
+                                     "Senate campaign.")

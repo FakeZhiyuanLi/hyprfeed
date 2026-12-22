@@ -1064,6 +1064,28 @@ def test_an_expletive_it_has_nothing_to_resolve(clean_checks):
     assert not s.deleted and s.verdicts["antecedent_deleted_but"] == {"expletive": True}
 
 
+@pytest.mark.parametrize("third", [
+    "It is likely to cost less than $1,000.",
+    "It is unlikely to ship before 2027.",
+    "It was easy to set up in testing.",
+    "It is hard to repair without special tools.",
+    "It was difficult to tell apart from a human.",
+    "It is possible to run entirely offline.",
+])
+def test_an_it_before_an_infinitive_refers_to_the_deleted_line(clean_checks, third):
+    """Review of fix7/vetoes: "It is hard to repair" is the deleted line's
+    gripper, and the rewrite said so; kept, it would be spoken about the
+    arm in the line before."""
+    s = _cascade(clean_checks, third, third.replace("It ", "The arm's gripper ", 1))
+    assert s.deleted and s.delete_reason == "antecedent_deleted", s
+
+
+def test_an_it_the_rewrite_resolved_is_not_expletive(clean_checks):
+    s = _cascade(clean_checks, "It is unclear whether it will ship.",
+                 "Whether the arm's gripper will ship is unclear.")
+    assert s.deleted and s.delete_reason == "antecedent_deleted", s
+
+
 def test_failing_headline_is_removed(clean_checks):
     clean_checks["bad"]["Harbor ships the Tern 3 in March"] = "names_subset"
     out, *_ = run(model=Model(repair=[gateway.BadJSON("x", "{")]))

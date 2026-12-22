@@ -1276,9 +1276,10 @@ _CUT_HYPHEN_RE = re.compile(r"[-\u00ad\u2010\u2011\u2013\u2014]\s*$")
 _EXPLETIVE_IT_RE = re.compile(
     r"^\W*(?:(?:but|and|so|yet|still|now)\s*,?\s+)?it\s+(?:is|was|remains|remained|seems"
     r"|seemed|appears|appeared|isn't|wasn't)\s+(?:not\s+|still\s+|also\s+|yet\s+){0,2}"
-    r"(?:unclear|clear|likely|unlikely|possible|impossible|uncertain|unknown|not\s+known"
-    r"|true|important|worth|hard|difficult|easy|notable|telling|striking|unusual|rare)"
-    r"\s+(?:how|whether|if|why|what|when|where|who|which|that|to|noting)\b", re.IGNORECASE)
+    r"(?:(?:unclear|clear|likely|unlikely|possible|impossible|uncertain|unknown|not\s+known"
+    r"|true|important|notable|telling|striking|unusual|rare)"
+    r"\s+(?:how|whether|if|why|what|when|where|who|which|that)|worth\s+noting)\b",
+    re.IGNORECASE)
 _FRAME_RE = re.compile(r"^\W*(?:according\s+to|per)\s+[^,]{1,60},\s*", re.IGNORECASE)
 _SUBJECT_ONLY_RE = re.compile(rf"^(\W*{_OPENERS})({_PRONOUNS})\b", re.IGNORECASE)
 # A pronoun left in the rest of the line still points back past the gap:
@@ -1335,10 +1336,19 @@ def antecedent_survives(s: Sentence, kept: list[Sentence], facts: dict[str, Fact
         shipped: a rewrite is written for checking, and one stored rewrite
         called Stampli's marketing system "OpenAI's"."""
     from hyperfeed.checks import names
-    if _EXPLETIVE_IT_RE.match((s.text or "").replace("\u2019", "'")):
-        return {"expletive": True}
     v = s.verdicts or {}
     standalone = v.get("decontext")
+    # Never "to": "It is hard to repair" is the gripper. Never when the
+    # rewrite gave the "It" a referent: then it was not expletive. And never
+    # with a pronoun after it ("It is unclear whether it will ship"), but
+    # for the expletive "it took" of "how many attempts it took".
+    spoken = (s.text or "").replace("\u2019", "'")
+    m = _EXPLETIVE_IT_RE.match(spoken)
+    if m and not _BACK_RE.search(re.sub(r"\bit\s+(?:took|takes|take|will\s+take)\b", "",
+                                        spoken[m.end():], flags=re.IGNORECASE)) and (
+            not standalone or re.match(r"^\W*(?:(?:but|and|so|yet|still|now)\s*,?\s+)?it\b",
+                                       standalone, re.IGNORECASE)):
+        return {"expletive": True}
     if not standalone or v.get("decontext_fallback") or v.get("final") != PASS:
         return None
     introduced = [n for n in names.names_in(standalone) if not names.mentions(s.text, n)]
