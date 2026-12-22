@@ -1,7 +1,6 @@
-"""Client for the verifier host (services/verifier on rack1): FactCG and Granite Guardian.
+"""Client for the verifier host (services/verifier on rack1): FactCG.
 
     verifiers.factcg([(premise, claim), ...])  -> [float]   P(supported), one per pair
-    verifiers.granite(document, claim)         -> {"supported": bool, "raw": str, "seconds": float, ...}
     verifiers.health()                         -> {"ok": bool, "models": {...}, ...}
 
 The pipeline never names a verifier model or URL: the endpoint is
@@ -17,7 +16,7 @@ Transport policy (the gateway's, narrowed):
   fault and every other 5xx the host's - a deterministic model answers the
   same bytes the same way, so retrying either repeats it.
 - A reply that does not have the promised shape (wrong count, a score outside
-  [0, 1], a non-boolean verdict) raises BadReply. It is never coerced: these
+  [0, 1]) raises BadReply. It is never coerced: these
   are CORRECTNESS checks, and a caller that cannot get a verdict must treat
   the claim as unverified (fail closed), which it can only do if told.
 - The shared secret (HYPERFEED_VERIFIER_TOKEN, via config.load_env) goes in
@@ -48,8 +47,7 @@ SLEEP: Callable[[float], None] = time.sleep
 ENDPOINT = "verifier"
 TOKEN_ENV = "HYPERFEED_VERIFIER_TOKEN"
 TOKEN_HEADER = "X-HyperFeed-Token"
-# Per HTTP attempt. A Granite check measured 9-14 s on rack1's CPU (M1); a
-# FactCG batch of 8 about 2 s. 120 s is a host that is stuck, not busy.
+# Per HTTP attempt. A FactCG batch of 8 short pairs takes about 2 s. 120 s is a host that is stuck, not busy.
 TIMEOUT_SECONDS = 120.0
 CONNECT_TIMEOUT_SECONDS = 10.0
 HEALTH_TIMEOUT_SECONDS = 15.0
@@ -96,7 +94,7 @@ class Rejected(VerifierError):
 
 
 class HostFault(VerifierError):
-    """5xx other than 503, e.g. 502 for an unparseable Guardian verdict."""
+    """5xx other than 503."""
 
     def __init__(self, status: int, body: str):
         super().__init__(f"HTTP {status}: {body[:_SNIPPET]}")
@@ -248,30 +246,6 @@ def factcg(pairs: list[tuple[str, str]], *, name: str = "factcg",
     return out
 
 
-def granite(document: str, claim: str, *, name: str = "granite",
-            recorder: Recorder | None = None) -> dict:
-    """Granite Guardian groundedness: is `claim` grounded in `document`?
-
-    Returns {"supported", "raw", "seconds"} plus the host's extras ("score",
-    "prompt_tokens", "cached_tokens", "model"). Send checks for one story
-    back to back with the SAME document string: it is the cached prompt prefix.
-    """
-    data = _request("POST", "/granite", name=name,
-                    body={"document": document, "claim": claim},
-                    timeout=TIMEOUT_SECONDS, recorder=recorder)
-    if not isinstance(data.get("supported"), bool):
-        raise BadReply(f"'supported' is not a boolean: {data.get('supported')!r}")
-    if not isinstance(data.get("raw"), str):
-        raise BadReply("'raw' is not a string")
-    if not _number(data.get("seconds")):
-        raise BadReply(f"'seconds' is not a number: {data.get('seconds')!r}")
-    return data
-
-
-def _number(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
-
-
 def health(*, recorder: Recorder | None = None) -> dict:
     """The host's /health body. A 503 (llama-server down) still returns the
     body, with ok=False, rather than raising: health is a question, not a call
@@ -291,9 +265,6 @@ if __name__ == "__main__":
         if request.url.path == "/factcg":
             n = len(json.loads(request.content)["pairs"])
             return httpx.Response(200, json={"scores": [0.9] * n, "seconds": 0.1})
-        if request.url.path == "/granite":
-            return httpx.Response(200, json={"supported": True, "raw": "<score> no </score>",
-                                             "seconds": 1.0})
         return httpx.Response(200, json={"ok": True, "models": {}})
 
     records: list[dict] = []
@@ -304,7 +275,5 @@ if __name__ == "__main__":
     print("factcg", factcg([("The vote was 7 to 2.", "The vote was 7 to 2."),
                             ("The vote was 7 to 2.", "The vote was 9 to 0.")],
                            recorder=records.append))
-    g = granite("The vote was 7 to 2.", "The council voted 7 to 2.", recorder=records.append)
-    print("granite", {k: g[k] for k in ("supported", "raw", "seconds")})
-    assert len(records) == 3 and all(r["status"] == "ok" for r in records)
+    assert len(records) == 2 and all(r["status"] == "ok" for r in records)
     print(f"verifiers OK ({'live' if TRANSPORT is None else 'mock'}, {time.perf_counter() - t:.1f}s)")

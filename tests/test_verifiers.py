@@ -142,13 +142,11 @@ def test_token_header_sent_from_env_file_and_never_recorded(monkeypatch, tmp_pat
     env.write_text(f"OTHER=1\n{verifiers.TOKEN_ENV}={TOKEN}\n")
     monkeypatch.setattr(config, "ENV_FILE", env)
     server = install(monkeypatch, ok({"scores": [0.9, 0.1]}),
-                     ok({"supported": True, "raw": "<score> no </score>", "seconds": 1.0}),
                      ok({"ok": True, "models": {}}))
     records: list[dict] = []
     verifiers.factcg(PAIRS, recorder=records.append)
-    verifiers.granite("doc", "claim", recorder=records.append)
     verifiers.health(recorder=records.append)
-    assert [r.headers.get(verifiers.TOKEN_HEADER) for r in server.requests] == [TOKEN] * 3
+    assert [r.headers.get(verifiers.TOKEN_HEADER) for r in server.requests] == [TOKEN] * 2
     assert TOKEN not in json.dumps(records)
 
 
@@ -186,7 +184,7 @@ def test_4xx_raises_rejected_without_retry(monkeypatch, sleeps, status):
 def test_host_fault_raises_without_retry(monkeypatch, sleeps, status):
     server = install(monkeypatch, httpx.Response(status, json={"error": "unparseable", "raw": "?"}))
     with pytest.raises(verifiers.HostFault):
-        verifiers.granite("doc", "claim", recorder=lambda r: None)
+        verifiers.factcg(PAIRS, recorder=lambda r: None)
     assert len(server.requests) == 1 and sleeps == []
 
 
@@ -214,7 +212,7 @@ def test_budget_is_absolute(monkeypatch, sleeps):
     server = install(monkeypatch, *[httpx.ReadTimeout("slow")] * verifiers.ATTEMPT_BUDGET)
     records: list[dict] = []
     with pytest.raises(gateway.BudgetExhausted) as info:
-        verifiers.granite("doc", "claim", recorder=records.append)
+        verifiers.factcg(PAIRS, recorder=records.append)
     assert isinstance(info.value.last, verifiers.Unavailable)
     assert len(server.requests) == verifiers.ATTEMPT_BUDGET == len(records)
     assert all(r["status"] == "timeout" for r in records)
@@ -278,36 +276,12 @@ def test_code_bugs_propagate_unretried_and_are_recorded(monkeypatch, sleeps, bug
     server = install(monkeypatch, bug)
     records: list[dict] = []
     with pytest.raises(type(bug)):
-        verifiers.granite("doc", "claim", recorder=records.append)
+        verifiers.factcg(PAIRS, recorder=records.append)
     assert len(server.requests) == 1 and sleeps == []
     assert [r["status"] for r in records] == ["code_error"]
 
 
-# --------------------------------------------------------------------------- granite / health
-
-
-def test_granite_returns_verdict(monkeypatch):
-    reply = {"supported": False, "score": "yes", "raw": "<think>\n</think>\n<score> yes </score>",
-             "seconds": 9.1, "prompt_tokens": 318, "cached_tokens": 148, "model": "g@2"}
-    server = install(monkeypatch, ok(reply))
-    records: list[dict] = []
-    out = verifiers.granite("The doc.", "A claim.", recorder=records.append)
-    assert out["supported"] is False and out["raw"] == reply["raw"] and out["seconds"] == 9.1
-    assert json.loads(server.requests[0].content) == {"document": "The doc.", "claim": "A claim."}
-    assert records[0]["model"] == "g@2" and records[0]["purpose"] == "verify.granite"
-
-
-@pytest.mark.parametrize("reply", [
-    {"supported": "no", "raw": "x", "seconds": 1.0},     # a string is not a verdict
-    {"supported": 0, "raw": "x", "seconds": 1.0},
-    {"raw": "x", "seconds": 1.0},
-    {"supported": True, "seconds": 1.0},
-    {"supported": True, "raw": "x"},
-])
-def test_granite_malformed_verdict_raises(monkeypatch, reply):
-    install(monkeypatch, ok(reply))
-    with pytest.raises(verifiers.BadReply):
-        verifiers.granite("doc", "claim", recorder=lambda r: None)
+# --------------------------------------------------------------------------- health
 
 
 def test_health_returns_body_even_when_degraded(monkeypatch, sleeps):
@@ -522,18 +496,6 @@ def test_live_factcg_separates_supported_from_not():
     assert min(scores[:2]) > max(scores[2:])
     assert all(s >= config.FACTCG_SUPPORTED for s in scores[:2])
     assert all(s < config.FACTCG_SUPPORTED for s in scores[2:])
-
-
-@pytest.mark.live
-def test_live_granite_same_document_reuses_prefix():
-    a = verifiers.granite(DOC, "Construction is expected to start in March and take about eighteen months.")
-    b = verifiers.granite(DOC, "Residents' water bills will rise 12 percent to pay for the project.")
-    print(f"\ngranite supported={a['supported']} {a['seconds']}s evaluated={a.get('evaluated_tokens')}"
-          f"/{a.get('prompt_tokens')}; unsupported={b['supported']} {b['seconds']}s "
-          f"evaluated={b.get('evaluated_tokens')}/{b.get('prompt_tokens')}")
-    assert a["supported"] is True and b["supported"] is False
-    # The second check re-evaluates only the claim and the judge block.
-    assert b["evaluated_tokens"] < b["prompt_tokens"]
 
 
 @pytest.mark.live
