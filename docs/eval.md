@@ -1285,6 +1285,107 @@ The frame branch is a product decision. A listener hears whose account a story
 is at the start and when it changes. Accuracy then no longer has to be bought
 with a credit on every line.
 
+## The baseline 7 fixes (2026-12-22)
+
+Five branches from 6c3f2dd (`frame` is built on `sourcing`), each in its own
+ms1 worktree. An agent tried to break each one, and the author then fixed or
+answered every blocking finding.
+
+The reviews taught one lesson four times: **a clean replay over stored lines
+does not show that a check is right every time.** Stored lines only contain
+phrasings the writer has already used. Reviewers' hand-built lines broke checks
+that had replayed with zero false flags. Test a blocking check on both.
+
+**fix7/hedges: dropped hedges and bounds** (checks/numbers, status, sentences;
+eval/mutations)
+- `figure_hedge_dropped` fires when a line states a figure flat, or with its
+  bound turned around, although every statement of that figure in the article
+  is hedged. `hedge_dropped` covers "appears to", "seemingly", "nearly doubled",
+  "almost none" and "within evaluation variance".
+- Rounding can no longer cross a strict bound: "4,500" does not license "more
+  than 5,000".
+- A dropped lower bound ("more than 15%" said as "15%") is advisory.
+- The review found about 15 true phrasings that the first version blocked
+  ("capped at 30%", "younger than 13"). They now count as hedges.
+- Replay: catches of planted hedge drops went from 6 to 62 of 71, with none lost
+  in any class. Of 14,789 kept lines, 18 are newly blocked. All 18 are real
+  hedge drops that shipped.
+- Kept on purpose: "Asana estimates the savings at $6 million" stays blocked
+  when the source says "roughly $6 million".
+
+**fix7/vetoes: deterministic checks that deleted true lines** (checks/names,
+prose, sentences; stages/verify)
+- 25 of baseline 7's 28 wrong vetoes now pass. The other three stay blocked:
+  the article never writes "California Supreme Court" or "English Rugby Football
+  Union", and the checks do not infer a place into a name.
+- The stored mutations did not exercise the new exemptions. The reviewer made
+  92,115 name swaps from kept lines, and the first version let through 821 that
+  main blocked. Each exemption now needs evidence in the article. On the 92,091
+  eligible swaps the branch catches exactly what main catches (70,602).
+- A line whose antecedent was deleted is kept when it still resolves, or its
+  checked rewrite is spoken instead.
+
+**fix7/premise: context for the models** (stages/verify)
+- A line that fails only on entailment, and speaks for the publisher, gets a
+  second look with the byline in its premise. FactCG and Granite must both pass
+  it. This recovers 5 of the 19 lines the models wrongly rejected in
+  baseline 7, and no line labelled unsupported passes.
+- The review got "we plan to" shipped as done through the second look. A plan,
+  hope or forecast word in the source now rules it out.
+- A cause the article never states ("so", "leaving", "because") goes to one
+  model question. On stored lines it flagged 26, of which 21 are invented links
+  and 4 are true. The answer varies with what else is in the batch, so watch
+  `causal_link` deletions.
+- It does not stop wrong Granite rescues.
+
+**fix7/sourcing: who says what** (stages/extract, checks/credit, facts, genre)
+- Genre and byline are read from the packet at load. The 55 packets are 32
+  news, 13 vendor posts, 5 customer stories, 3 opinion, 1 interview and 1 press
+  release.
+- One clause is one fact. A column is credited to its author, or to "the
+  CalMatters opinion column" when unsigned. Relative times become dates. A
+  person's descriptor must sit next to their name in the article.
+- `attribution_unbound` blocks only on proof: the credited party is nowhere near
+  the claim, or its own speech frame governs a different clause. Otherwise it is
+  advisory and stops a Granite rescue. That veto fires on 26 of 481 labelled
+  rescues, all of them unsupported.
+- Trial (10 packets × 2 samples, counted by hand): wrong credits fell from 26
+  to 0.
+- Known cost: two wrong credits of baseline 7 that FactCG passes would still
+  ship, with a recorded flag.
+
+**fix7/frame: the source, said once** (checks/spoken, text/genre, stages/write,
+verify)
+- A story that is one party's own account opens with one fixed sentence written
+  by code: "This is OpenAI's own account, from a post it published.", "This is
+  from a press release issued by Field Museum.", or "This is an opinion column
+  published by CalMatters." No model words it. Anything else takes no sentence,
+  and nor does a site that only hosts other people's posts (Hugging Face,
+  Medium, arXiv). 20 of the 55 packets take one.
+- The writer is asked not to credit the framed party again, except for an
+  allegation and for its first claim after someone else has spoken.
+- A relative time ("next week") is recorded. It never causes a rewrite or a
+  deletion.
+- A response to an allegation is added once when the facts have one.
+- `name_dropped` (a line that lost a name: "at a facility in.") asks for a
+  repair and stops a Granite rescue. It does not delete on its own.
+
+**No code edits a finished line.** The first version removed "OpenAI says" from
+lines in code, and rewrote relative times. It took five review rounds to accept
+that this cannot be made safe. Each round fixed the shapes the last one found,
+and the next found more: "Northwind said Contoso was to blame and cut off
+access" became "Contoso was to blame and cut off access"; "offers free entry
+this weekend" became "offers free entry". FactCG and Granite passed most of
+them. Replays over stored lines were clean almost every time. The code was
+deleted (about 950 lines of it), so a repeated credit is now spoken. **When a
+rule over English needs a third patch, delete the rule.**
+
+Known limits: news filed under /opinion/ would be introduced as a column; a
+relative time can still be spoken; a vendor post can still be labelled
+`customer_story` in the data, although the sentence no longer says so. This
+version had no trial with the real models before merging. Baseline 8 ran without
+it, so baseline 9 measures it alone.
+
 ## Tests
 
 ```sh
