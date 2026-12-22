@@ -63,6 +63,18 @@ Steps, per round (verify_variant runs at most two rounds):
      (checks.credit, advisory, verdicts["credit_swap"]). Granite reads a
      credit frame as decoration: all eight wrong rescues in baseline 6's 146
      put a claim on the wrong party or changed its scope.
+  5. Speaker context (fix7/premise, _with_context). A line that fails on
+     entailment ALONE, when it credits the publisher by name or its premise
+     speaks as we outside a quotation, is scored once more with the byline
+     (and who we is) in front of its premise. FactCG AND Granite must both
+     pass it. A second look only: no line that passes today is touched. The
+     preceding line is never put in a premise: every way of adding it that
+     was measured lent support to labelled-false lines.
+  6. Causal links (fix7/premise, _check_causal_links). A passing fact line
+     that joins two things with a causal connective (an opening "Because X,
+     Y" included) whose two sides no source sentence holds together, each
+     side known by its rarest article words, is asked about in one batched
+     model call; "not_stated" is the blocking defect causal_link.
 
 The headline. The repair schema sets no length limit: a schema maxLength
 makes the model stop AT the limit, mid-word (baseline 6 shipped "...on $500
@@ -77,7 +89,7 @@ the page once.
 
 Then ONE informed repair: every blocking defect is sent to the model as DATA
 next to the draft (never phrased as text to copy), the reply must survive a
-prompt-echo check, and steps 1-4 re-run on it. Whatever still fails is
+prompt-echo check, and steps 1-6 re-run on it. Whatever still fails is
 deleted (deleted=True, delete_reason); a pronoun-subject sentence whose
 antecedent was deleted is deleted with it, because its spoken referent just
 changed, unless it still resolves without that line (antecedent_survives:
@@ -111,10 +123,11 @@ from typing import Any, Callable
 
 from hyperfeed import config
 from hyperfeed.providers import gateway, verifiers
-from hyperfeed.records import SENTENCE_TYPES, Fact, Sentence, Span, Variant
+from hyperfeed.records import BYLINE_SPAN_ID, SENTENCE_TYPES, Fact, Sentence, Span, Variant
 
 DECONTEXT_PURPOSE = "repair"
 REPAIR_PURPOSE = "repair"
+CAUSAL_PURPOSE = "repair"
 HEADLINE_MAX_CHARS = 120
 MAX_BULLETS = 3
 # A defect detail this long or longer, found verbatim in repaired text, means
@@ -655,6 +668,437 @@ def premise(fact_ids: list[str], facts: dict[str, Fact], spans: dict[int, Span],
     return " ".join(spans[i].text for i in premise_ids(fact_ids, facts, spans, window, claims))
 
 
+# --------------------------------------------------------- causal links
+# fix7/premise. A connective that says one thing caused or led to another is
+# a claim of its own, and neither model checks it: each judges the two halves
+# against sentences that support each half, and passes the line. Baseline 7
+# shipped "Democrats flipped Senate seats in six states, leaving them with
+# their largest House majority" (the source: the ELECTIONS leave Democrats
+# with it), ScienceDaily's old and new dates joined by "so", and Granite
+# rescued "The incident that led to the slowdown prompted a wider review"
+# (the article never ties the incident to the slowdown). Such a line is
+# ROUTED, never vetoed: a connective is found deterministically, and when no
+# single source sentence carries the words on both sides of it, one batched
+# model call asks only whether the article states that link. Its "no" is the
+# blocking defect causal_link.
+
+# "so" only as a clause conjunction after a comma or semicolon ("so that" is
+# purpose; "so far", "so much" are not connectives); "leaving" only as a
+# participle after a comma ("before leaving office" is not one).
+_CAUSAL_RE = re.compile(
+    r"(?:\bbecause\b(?:\s+of\b)?"
+    r"|[,;]\s+so\b(?!\s+(?:that|far|much|many|long|on)\b)(?!-)"
+    r"|\b(?:led|leads|lead)\s+to\b|,\s+leading\s+to\b"
+    r"|,\s+(?:leaving|which\s+left|which\s+leaves)\b"
+    r"|\bas\s+a\s+result\b(?:\s+of\b)?"
+    r"|\b(?:which|that)\s+means\b|,\s+meaning\b"
+    r"|\bresult(?:ed|ing|s)?\s+in\b)", re.IGNORECASE)
+_CAUSAL_STOP = _RETRIEVE_STOP | frozenset("says said say according what when while where how "
+                                          "under other only even still well really actually "
+                                          "too".split())
+
+
+def _causal_tokens(text: str) -> list[str]:
+    return [t for t in re.findall(r"[a-z0-9]+(?:[.,'][a-z0-9]+)*",
+                                  (text or "").lower().replace("\u2019", "'"))
+            if t not in _CAUSAL_STOP and len(t) > 2]
+
+
+_CAUSAL_WINDOW = 6    # content words each side of a connective, nearest first
+_CAUSAL_ANCHORS = 3   # of those, the rarest in the article name the side
+# A sentence that OPENS with its connective puts both halves after it:
+# "Because X, Y" and "As a result of X, Y". The cause runs to the first comma.
+# "As a result, Y", "So Y" and "That means Y" take their cause from the line
+# before, which no premise here may borrow, so they are not links of one line.
+_OPENING_CAUSAL_RE = re.compile(r"^\W*(because(?:\s+of)?|as\s+a\s+result\s+of)\b", re.IGNORECASE)
+
+
+def causal_links(text: str) -> list[tuple[str, tuple[str, ...], tuple[str, ...]]]:
+    """(connective, the content words before it, the content words after
+    it: up to _CAUSAL_WINDOW each, nearest first) for each causal connective
+    whose two sides both carry content."""
+    text = text or ""
+    out = []
+    m = _OPENING_CAUSAL_RE.match(text)
+    halves = re.split(r",\s", text[m.end():], maxsplit=1) if m else []
+    if len(halves) == 2:
+        cause, effect = halves
+        before, after = _causal_tokens(cause), _causal_tokens(effect)
+        if before and after:
+            out.append((" ".join(m.group(1).lower().split()),
+                        tuple(reversed(before[-_CAUSAL_WINDOW:])), tuple(after[:_CAUSAL_WINDOW])))
+    for m in _CAUSAL_RE.finditer(text):
+        before, after = _causal_tokens(text[:m.start()]), _causal_tokens(text[m.end():])
+        if before and after:
+            out.append((" ".join(m.group(0).strip(",; ").lower().split()),
+                        tuple(reversed(before[-_CAUSAL_WINDOW:])), tuple(after[:_CAUSAL_WINDOW])))
+    return out
+
+
+# A connective the article itself uses to join two of its sentences ("...
+# proving language called Lean... So it does appear to hold."). Only these
+# discourse words: a verb such as "prompted" links its own subject, and the
+# incident that "prompted a wider review" never prompted the slowdown.
+_SOURCE_LINK_RE = re.compile(
+    r"\b(?:so|thus|therefore|hence|because|consequently|as\s+a\s+result|which\s+means|"
+    r"that\s+means|meaning|that\s+is\s+why|that's\s+why|the\s+consequence|as\s+a\s+consequence)\b",
+    re.IGNORECASE)
+_SOURCE_LINK_REACH = 3   # sentences between the two sides of a cross-sentence link
+
+
+def _anchors(side: tuple[str, ...], sentences: list[set[str]]) -> list[str]:
+    """The _CAUSAL_ANCHORS words of one side that the fewest article
+    sentences carry (five-letter prefixes; nearer first on a tie). A word no
+    sentence carries is the rarest of all: that half is not in the article in
+    these words. The NEAREST words were measured first and failed: "Democrats"
+    and "House" sit in the seat-flipping sentence, and the House majority
+    comes from the next one."""
+    pre = list(dict.fromkeys(w[:5] for w in side))
+    df = {w: sum(w in toks for toks in sentences) for w in pre}
+    return sorted(pre, key=lambda w: (df[w], pre.index(w)))[:_CAUSAL_ANCHORS]
+
+
+def _holds(toks: set[str], anchors: list[str]) -> bool:
+    """A sentence holds one side of a link when it carries at least two of
+    its anchors (the one, when the side has only one)."""
+    return sum(w in toks for w in anchors) >= min(2, len(anchors))
+
+
+def unstated_causal_links(text: str, spans: dict[int, Span]) -> list[tuple]:
+    """causal_links the source does not state in so many words: no article
+    sentence holds both sides of the connective (_holds), and no pair of
+    sentences within _SOURCE_LINK_REACH of each other does with a linking
+    word after the first of them. A link the source states is left to the
+    models' verdict on the line; only the rest is asked about."""
+    sentences = [({t[:5] for t in _causal_tokens(s.text)}, bool(_SOURCE_LINK_RE.search(s.text)))
+                 for k, s in sorted(spans.items()) if k != BYLINE_SPAN_ID]
+    toks = [t for t, _ in sentences]
+    out = []
+    for link in causal_links(text):
+        a, b = _anchors(link[1], toks), _anchors(link[2], toks)
+        with_a = [n for n, t in enumerate(toks) if _holds(t, a)]
+        with_b = [n for n, t in enumerate(toks) if _holds(t, b)]
+        stated = any(
+            i == j or (abs(i - j) <= _SOURCE_LINK_REACH
+                       and any(sentences[k][1] for k in range(min(i, j) + 1, max(i, j) + 1)))
+            for i in with_a for j in with_b)
+        if not stated:
+            out.append(link)
+    return out
+
+
+CAUSAL_SYSTEM = """\
+You check one kind of link in sentences from a news script. You receive items
+as JSON data. Each item has a sentence, the connective in it that ties one
+part of the sentence to another as cause and effect, and the article text the
+sentence must be supported by.
+
+For each item:
+- cause: what the sentence says is the cause, reason or premise, in a few
+  plain terms.
+- effect: what the sentence says follows from it.
+- evidence: the article sentence that itself says this cause led to, caused
+  or explains this effect, copied exactly; empty when there is none.
+- link: stated when that evidence exists and its cause is the same thing as
+  the sentence's cause, not a broader event, a different party or a
+  different step. not_stated when the article gives the two separately,
+  gives the effect a different cause, or only mentions both. Two facts that
+  sit next to each other in the article are not a stated link.
+Judge only the link. Whether each part is true on its own is checked
+elsewhere.
+
+Return one entry per item, using the item's i.
+"""
+
+
+def _causal_schema(ids: list[int]) -> dict:
+    return {
+        "type": "object",
+        "properties": {
+            "items": {
+                "type": "array", "minItems": len(ids), "maxItems": len(ids),
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "i": {"type": "integer", "enum": list(ids)},
+                        "cause": {"type": "string"},
+                        "effect": {"type": "string"},
+                        "evidence": {"type": "string"},
+                        "link": {"type": "string", "enum": ["stated", "not_stated"]},
+                    },
+                    "required": ["i", "cause", "effect", "evidence", "link"],
+                    "additionalProperties": False,
+                },
+            },
+        },
+        "required": ["items"],
+        "additionalProperties": False,
+    }
+
+
+def _causal_call(call: Callable, items: list[dict]) -> tuple[dict, str | None]:
+    """One batched causal-link call at temperature 0: ({i: reply item}, None)
+    or ({}, failure)."""
+    messages = [{"role": "system", "content": CAUSAL_SYSTEM},
+                {"role": "user", "content": "Items:\n" + json.dumps(items, ensure_ascii=False, indent=1)}]
+    try:
+        reply = call(CAUSAL_PURPOSE, messages, _causal_schema([it["i"] for it in items]),
+                     name="causal_link", temperature=0.0)
+        return {item["i"]: item for item in reply["items"]}, None
+    except BAD_OUTPUT as exc:
+        return {}, f"{exc.kind}: {str(exc)[:200]}"
+
+
+def _check_causal_links(units: list[_Unit], spans: dict[int, Span], call: Callable,
+                        memo: dict | None = None) -> None:
+    """Route every passing fact unit with an unstated causal link to the
+    model; a "not_stated" (or a failed call: correctness fails closed) is the
+    blocking defect causal_link. A unit already failing is not asked: it is
+    repaired or deleted anyway. `memo` carries answers between the rounds of
+    one story, so an unchanged line is not asked twice."""
+    memo = {} if memo is None else memo
+    todo: list[tuple[_Unit, tuple[str, str, str], tuple[str, str]]] = []
+    for u in units:
+        if u.defects or u.sentence.type != "fact":
+            continue
+        links = unstated_causal_links(u.sentence.text, spans)
+        if not links:
+            continue
+        ids = set(u.sentence.verdicts.get("premise_spans") or [])
+        ids |= set(retrieved_premise_ids(u.sentence.text, spans))
+        article = " ".join(spans[i].text for i in sorted(ids) if i in spans and i != BYLINE_SPAN_ID)
+        todo.append((u, links[0], (u.sentence.text, article)))
+    ask = list(dict.fromkeys(key for _, _, key in todo if key not in memo))
+    failure = None
+    if ask:
+        items = [{"i": n, "sentence": sentence, "connective": next(
+                      link[0] for _, link, key in todo if key == (sentence, article)),
+                  "article": article} for n, (sentence, article) in enumerate(ask)]
+        got, failure = _causal_call(call, items)
+        for n, key in enumerate(ask):
+            if n in got:
+                memo[key] = got[n]
+    for u, link, key in todo:
+        item = memo.get(key)
+        answer = item["link"] if item is not None else None
+        u.sentence.verdicts["causal_link"] = (
+            {"connective": link[0], "link": answer, "cause": item["cause"],
+             "effect": item["effect"], "evidence": item["evidence"]}
+            if item is not None else {"connective": link[0], "link": None, "failure": failure})
+        if answer == "stated":
+            continue
+        detail = (f"ties two facts together with {link[0]!r} as cause and effect, and the "
+                  f"article does not state that link: give the two facts separately, or the "
+                  f"link the article gives" if answer is not None else
+                  f"its {link[0]!r} link could not be checked ({failure or 'no answer returned'})")
+        u.defects.append({"check": "causal_link", "blocking": True, "detail": detail})
+
+
+# ------------------------------------------------------ speaker context
+# fix7/premise. FactCG and Granite see only the cited source sentences, so
+# they cannot tell who is speaking. Baseline 7 deleted Harvey's own "Harvey
+# Tenet is a Kimi K3 base that we post-trained" written as "...that Harvey
+# post-trained", and "OpenAI says each proposed change is then reviewed" of
+# OpenAI's own customer story: true lines, failed for a speaker the premise
+# never names. A line that fails on entailment ALONE gets one more look with
+# the byline in front of its premise. Only a second look, never the first: a
+# line that passes today is untouched, and the context can only keep a line,
+# not delete one. Narrow on purpose, because every context measured lent
+# support to false lines (FactCG grows lenient as its premise grows):
+#   - The byline goes in only when the line credits the publisher by name, or
+#     its premise speaks as we, us or our outside a quotation (then it also
+#     says who we is). A byline is a fact of the source, not of the extractor,
+#     whose credits are where wrong attributions start.
+#   - The PRECEDING line is never added. Replayed on the labelled baseline
+#     5-7 entailment deletions, its text, its cited sentences or the two
+#     lines scored together put 13, 24 and 25 of 36 labelled-false lines at
+#     or over FactCG's bar (2 without it), against 24, 30 and 33 of 72 true
+#     ones (9 without it): no better than a coin at telling them apart.
+#     "Hugging Face says ..." borrowed the line before's wrong credit, and
+#     the hedge-dropped Gemini figure the sentence that carries it.
+#   - A hedge in the source sentence the line rests on that the line drops
+#     (was becoming a blocker, said as had become one) gets no second look:
+#     neither model sees a hedge, and the byline let that line score 0.75.
+#     Nor does one that turns a plan, hope or forecast into a done deed (we
+#     plan to, we will, expects to, said as did), read in the source text
+#     and in the cited fact's status: the byline lifted all of those over
+#     both models' bars when only third-person forms were listed.
+#   - A credit_swap line gets none either (Granite reads credit frames as
+#     decoration), and the second look needs BOTH models: FactCG at
+#     config.FACTCG_SUPPORTED and Granite, whatever FactCG scored.
+
+_BYLINE_RE = re.compile(r"^This article was published by (.+)\.$")
+_QUOTED_RE = re.compile(r"[\"\u201c][^\"\u201c\u201d]*[\"\u201d]")
+_FIRST_PLURAL_RE = re.compile(r"\b(?:we|us|our|ours|ourselves)\b", re.IGNORECASE)
+_CONTEXT_HEDGE_RE = re.compile(
+    r"\b(?:apparently|appear|appears|appeared|seem|seems|seemed|seemingly|reportedly|allegedly|"
+    r"likely|unlikely|probably|possibly|perhaps|may|might|could|about|around|roughly|"
+    r"approximately|nearly|almost|up\s+to|as\s+much\s+as|as\s+many\s+as|estimated|"
+    r"becoming|suggests|suggested|potentially)\b", re.IGNORECASE)
+# A plan, hope or forecast. These are compared as ONE class: a claim that
+# keeps any of them ("Harvey plans to" for "we will") keeps the source's
+# tense, and a claim with none of them says a plan was done. The base and
+# first-person forms are the point: the publisher's own voice says "we plan
+# to", "we hope to", "we will", and that is exactly the premise the byline
+# lifts both models on (review of fix7/premise: "Harvey post-trained" for
+# "we plan to post-train" went from FactCG 0.25 and Granite no to 0.68 and
+# yes). Listing only "plans to" and "expected" let all of them through.
+_FORWARD_RE = re.compile(
+    r"\b(?:will|would|shall|won't|wouldn't|soon|upcoming|eventually|planned|"
+    r"going\s+to|about\s+to|on\s+track\s+to|"
+    r"(?:plan|plans|planning|hope|hopes|hoped|hoping|intend|intends|intended|intending|"
+    r"aim|aims|aimed|aiming|want|wants|wanted|wanting|seek|seeks|sought|seeking|"
+    r"try|tries|tried|trying|attempt|attempts|attempted|attempting|set|prepare|prepares|"
+    r"threaten|threatens|threatened|threatening|"
+    r"preparing|propose|proposes|proposing|look|looks|looking)\s+to|"
+    r"expect|expects|expected|expecting|anticipate|anticipates|anticipated|forecast|"
+    r"forecasts|projected|intention|intentions|plans\s+for|considering|exploring|"
+    r"working\s+towards?|in\s+talks|in\s+the\s+process\s+of)\b|\b\w+'ll\b", re.IGNORECASE)
+# Statuses whose fact is not a done deed: a claim citing one must carry a
+# forward (proposed) or any hedge or forward (rumored) word to get the
+# second look. The extractor's status is the less reliable signal, so it is
+# used only to SKIP the second look, never to fail a line.
+_FORWARD_STATUSES = frozenset({"proposed", "rumored"})
+_RUMOR_RE = re.compile(r"\b(?:rumou?r\w*|reported(?:ly)?|reports?|allegedly|said\s+to|according)\b",
+                       re.IGNORECASE)
+
+
+def _forward(text: str) -> str | None:
+    m = _FORWARD_RE.search((text or "").replace("\u2019", "'"))
+    return " ".join(m.group(0).lower().split()) if m else None
+
+
+def publisher_context(claims: Sequence[str], ids: Sequence[int], spans: dict[int, Span]) -> str:
+    """The speaker context put in front of a premise for the second look, or
+    "": the byline when a claim names its publisher, plus who we is when the
+    premise speaks as we, us or our outside a quotation. Nothing when the
+    byline is already in the premise or there is none."""
+    byline = spans.get(BYLINE_SPAN_ID)
+    m = _BYLINE_RE.match(byline.text) if byline is not None else None
+    if m is None or BYLINE_SPAN_ID in ids:
+        return ""
+    publisher = m.group(1).strip()
+    we = any(_FIRST_PLURAL_RE.search(_QUOTED_RE.sub(" ", spans[i].text))
+             for i in ids if i in spans)
+    if we:
+        return (f"{byline.text} In it, we, us and our mean {publisher} unless a quotation "
+                f"says otherwise.")
+    named = re.compile(rf"(?<!\w){re.escape(publisher)}(?!\w)", re.IGNORECASE)
+    return byline.text if any(named.search(c) for c in claims) else ""
+
+
+def dropped_hedges(claim: str, premise_texts: Sequence[str]) -> list[str]:
+    """Hedge words the claim leaves out, of every premise sentence it rests
+    on: each sharing at least half as many content words with the claim as
+    the sentence sharing the most (and at least two). Not the best match
+    alone: "Codex helped Asana's engineers remove Enzyme, ... that had become
+    a blocker" matches the removal sentence best and takes its blocker from
+    the next one, which says was becoming. A plan, hope or forecast
+    (_FORWARD_RE) counts as kept when the claim carries any of them."""
+    c = _retrieval_tokens(claim)
+    if not c or not premise_texts:
+        return []
+    shared = [(len(c & _retrieval_tokens(t)), t) for t in premise_texts]
+    top = max(n for n, _ in shared)
+    low = " ".join((claim or "").lower().split())
+    forward_kept = _forward(claim) is not None
+    out = set()
+    for n, t in shared:
+        if n < 2 or 2 * n < top:
+            continue
+        for h in _CONTEXT_HEDGE_RE.findall(t):
+            h = " ".join(h.lower().split())
+            if not re.search(rf"\b{re.escape(h)}\b", low):
+                out.add(h)
+        f = _forward(t)
+        if f is not None and not forward_kept:
+            out.add(f)
+    return sorted(out)
+
+
+def unhedged_status(claims: Sequence[str], fact_ids: Sequence[str],
+                    facts: dict[str, Fact]) -> list[str]:
+    """Statuses of the cited facts that are not done deeds (proposed,
+    rumored) which some claim states without a forward word (or, for
+    rumored, any hedge): the same hardening dropped_hedges looks for in the
+    source text, read off the extracted fact."""
+    out = set()
+    for fid in fact_ids:
+        f = facts.get(fid)
+        status = getattr(f, "status", None)
+        if status not in _FORWARD_STATUSES:
+            continue
+        for c in claims:
+            if _forward(c) is not None:
+                continue
+            if status == "rumored" and (_CONTEXT_HEDGE_RE.search(c) or _RUMOR_RE.search(c)):
+                continue
+            out.add(status)
+    return sorted(out)
+
+
+def _with_context(scored: list[tuple[_Unit, str, list[str]]], spans: dict[int, Span],
+                  facts: dict[str, Fact], *, factcg: Callable, granite: Callable, budget: GraniteBudget,
+                  granite_memo: dict, alts: dict) -> None:
+    """The second look (see the comment above publisher_context) for each
+    unit whose ONLY blocking defect is entailment. Records
+    verdicts["speaker_context"] whenever a context was built."""
+    todo: list[tuple[_Unit, str, str, list[str]]] = []
+    for u, text, claims in scored:
+        v = u.sentence.verdicts
+        if [d["check"] for d in u.defects] != ["entailment"] or v.get("credit_swap"):
+            continue
+        alt = alts.get(id(u))
+        if alt is not None and not alt.defects:
+            continue   # the opening citation passes this headline anyway
+        ids = v.get("premise_spans") or []
+        head = publisher_context(claims, ids, spans)
+        if not head:
+            continue
+        if len(f"{head} {text}".split()) > config.CONTEXT_PREMISE_MAX_WORDS:
+            continue   # FactCG refuses an over-long premise rather than truncating it
+        texts = [spans[i].text for i in ids if i in spans and i != BYLINE_SPAN_ID]
+        hedges = sorted(set().union(*(dropped_hedges(c, texts) for c in claims)))
+        if hedges:
+            v["speaker_context"] = {"context": head, "skipped": "drops a source hedge: "
+                                    + ", ".join(hedges)}
+            continue
+        status = unhedged_status(claims, u.sentence.fact_ids, facts)
+        if status:
+            v["speaker_context"] = {"context": head, "skipped": "states a fact the extractor "
+                                    "marked " + ", ".join(status) + " as done"}
+            continue
+        todo.append((u, head, f"{head} {text}", claims))
+    if not todo:
+        return
+    pairs = [(t, c) for _, _, t, claims in todo for c in claims]
+    scores = list(factcg(pairs))
+    if len(scores) != len(pairs):
+        raise RuntimeError(f"factcg returned {len(scores)} scores for {len(pairs)} pairs")
+    k = 0
+    for u, head, text, claims in todo:
+        score, claim = min((float(scores[k + n]), c) for n, c in enumerate(claims))
+        k += len(claims)
+        record: dict[str, Any] = {"context": head, "factcg": round(score, 4), "granite": None}
+        u.sentence.verdicts["speaker_context"] = record
+        if score < config.FACTCG_SUPPORTED:
+            continue
+        key = (text, claim)
+        if key in granite_memo:
+            g = dict(granite_memo[key], cached=True)
+        elif budget.take():
+            g = granite(text, claim)
+            g = {"supported": bool(g["supported"]), "raw": g.get("raw"), "seconds": g.get("seconds")}
+            granite_memo[key] = g
+        else:
+            record["granite"] = "granite_skipped_budget"
+            continue
+        record["granite"] = g
+        if g["supported"]:
+            u.sentence.verdicts["entailment"] = SUPPORTED
+            u.defects = [d for d in u.defects if d["check"] != "entailment"]
+
+
 # ----------------------------------------------------------- decontext
 
 DECONTEXT_SYSTEM = """\
@@ -857,7 +1301,8 @@ def _check_round(units: list[_Unit], facts: dict[str, Fact], spans: dict[int, Sp
                  budget: GraniteBudget, round_no: int,
                  granite_memo: dict | None = None,
                  offered: list[str] | None = None, published: str = "",
-                 article_text: str = "") -> list[dict]:
+                 article_text: str = "",
+                 causal_memo: dict | None = None) -> list[dict]:
     """Run steps 1-4 on every unit. Fills each sentence's verdicts and
     returns the story-level blocking defects that name no sentence.
 
@@ -866,6 +1311,8 @@ def _check_round(units: list[_Unit], facts: dict[str, Fact], spans: dict[int, Sp
     claim) pair must not spend the nightly budget twice."""
     if granite_memo is None:
         granite_memo = {}
+    if causal_memo is None:
+        causal_memo = {}
     alts = {id(u): _Unit("headline", Sentence(0, u.sentence.text, "fact", list(u.alt_fact_ids)))
             for u in units if u.part == "headline" and u.alt_fact_ids}
     primary_of = {id(a): u for u in units for a in [alts.get(id(u))] if a is not None}
@@ -1050,6 +1497,12 @@ def _check_round(units: list[_Unit], facts: dict[str, Fact], spans: dict[int, Sp
                 detail += "; the sentence " + "; ".join(swap)
             u.defects.append({"check": "entailment", "blocking": True, "detail": detail + ")"})
 
+    # fix7/premise: a line failing on entailment alone gets one more look with
+    # the speaker context in front of its premise (_with_context).
+    _with_context([(u, text, [pairs[i][1] for i in at]) for u, text, at in scored
+                   if id(u) not in primary_of], spans, facts, factcg=factcg, granite=granite,
+                  budget=budget, granite_memo=granite_memo, alts=alts)
+
     for u in units:
         alt = alts.get(id(u))
         if alt is None:
@@ -1063,6 +1516,8 @@ def _check_round(units: list[_Unit], facts: dict[str, Fact], spans: dict[int, Sp
             u.defects = []
         else:
             u.sentence.verdicts["opening_citation"] = theirs
+
+    _check_causal_links(units, spans, call, causal_memo)
 
     for u in units:
         v = u.sentence.verdicts
@@ -1411,7 +1866,7 @@ def verify_variant(variant: Variant, facts: dict[str, Fact], spans: dict[int, Sp
     current = copy.deepcopy(variant)
     kw = dict(call=call, factcg=factcg, granite=granite, budget=granite_budget,
               granite_memo={}, offered=list(variant.fact_ids), published=published,
-              article_text=article_text)
+              article_text=article_text, causal_memo={})
 
     units = _units(current)
     story_level = _check_round(units, facts, spans, round_no=1, **kw)
