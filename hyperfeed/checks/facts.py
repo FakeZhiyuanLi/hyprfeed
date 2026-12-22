@@ -46,7 +46,8 @@ LATER_BLOCKING_FACT_CHECKS = ("references",)
 # Recorded for the operator, never blocking: an extractor resolves "the
 # company" to its name from context, so a name absent from the cited spans is
 # not evidence of an error unless it nearly matches one that is there.
-ADVISORY_FACT_CHECKS = ("names_unsourced", "attribution", "voice")
+ADVISORY_FACT_CHECKS = ("names_unsourced", "attribution", "voice", "attribution_unbound",
+                        "relative_time")
 
 # A claim that is only these, with no number and nothing checkable behind it.
 MARKETING_TERMS = frozenset("""
@@ -538,6 +539,40 @@ def reference_problems(fact: Fact) -> list[str]:
     return out
 
 
+# ------------------------------------------------------------ relative_time
+# A time said relative to the article's own date is wrong on the day the
+# briefing plays: baseline 7 spoke "tomorrow" (BBC business), "the week
+# before last" (Oakland, every sample) and "will go on to charge" for a
+# charge already brought (Trump timeline, 3 of 3 samples). Day- and
+# week-scale words only: "this year" and "last month" stay true for weeks.
+_RELATIVE_TIME_RE = re.compile(
+    r"\b(?:today|tonight|tomorrow|yesterday|this\s+(?:morning|afternoon|evening|weekend)"
+    r"|(?:this|last|next|past)\s+week(?:end)?|the\s+(?:week|day)\s+(?:before|after)\s+(?:last|next)"
+    r"|(?:earlier|later)\s+this\s+week|the\s+day\s+after\s+tomorrow|last\s+night"
+    r"|will\s+go\s+on\s+to)\b", re.I)
+
+
+def relative_time_problems(fact: Fact) -> list[str]:
+    """Day- and week-scale times relative to the article's date in the
+    fact's own words (a quotation is the speaker's and is left alone), and
+    a past event narrated in the future ("will go on to")."""
+    text = _SINGLE_QUOTED_RE.sub(" ", _unquoted(fact.text or ""))
+    if fact.quote:
+        text = text.replace(fact.quote, " ")
+    found = list(dict.fromkeys(m.group(0).lower() for m in _RELATIVE_TIME_RE.finditer(text)
+                               if not _in_proper_name(text, m)))
+    if not found:
+        return []
+    return [f"time relative to the article's date ({', '.join(found)}): drop that relative time "
+            f"and keep every name as written, and write a past event in the past tense"]
+
+
+def _in_proper_name(text: str, m: re.Match) -> bool:
+    """A day word that is part of a name (USA Today, The Tonight Show, the
+    Today programme): capitalised anywhere but a sentence's start."""
+    return m.group(0)[:1].isupper() and not re.search(r"(?:^|[.!?:;—–\"“]\s*)$", text[:m.start()])
+
+
 def _comparable_numbers(text: str) -> list[numbers.Number]:
     return [n for n in numbers.numbers_in(text) if n.kind in numbers.SOURCE_FIGURE_KINDS]
 
@@ -710,6 +745,18 @@ def check_fact(fact: Fact, spans: dict[int, Span], *, first_party: bool = False)
         if fact.voice:                          # "" = extracted before voice existed
             problems = voice_problems(fact, spans, first_party=first_party)
             _set(fact, "voice", not problems, "; ".join(problems) or "ok")
+
+        if fact.voice in ("speech", "quoted", "publisher"):
+            # fix7/sourcing: one fact merged from two clauses and filed under
+            # the party speaking in one, or a source's words folded into the
+            # writer's own voice (advisory: it sends the fact back).
+            from hyperfeed.checks import credit
+            unbound = credit.fact_attribution_unbound(fact, spans) \
+                or credit.fact_voice_absorbed(fact, spans)
+            _set(fact, "attribution_unbound", not unbound, "; ".join(unbound) or "ok")
+
+    rel = relative_time_problems(fact)
+    _set(fact, "relative_time", not rel, "; ".join(rel) or "ok")
 
     refs = reference_problems(fact)
     _set(fact, "references", not refs, "; ".join(refs) or "ok")

@@ -233,6 +233,10 @@ def fact_lines(facts: list[Fact], recap: set[str]) -> str:
             tags.append("recap")
         if f.quote:
             tags.append(f"speaker {f.speaker or 'unknown'}")
+        # fix7/sourcing: the descriptor the article gives each person the
+        # fact names, checked verbatim against its span (stages.extract).
+        for p in f.people:
+            tags.append(f"{p.name} is described as {p.descriptor}")
         lines.append(f"{f.id} ({'; '.join(tags)}): {f.text}")
     return "\n".join(lines)
 

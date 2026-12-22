@@ -7,6 +7,7 @@ check goes back to the source spans, never to the fact sheet.
 
 from __future__ import annotations
 
+import re
 from dataclasses import asdict, dataclass, field, fields
 from typing import Any
 
@@ -15,7 +16,11 @@ FACT_KINDS = ("event", "figure", "quote", "claim")
 # What a fact DOES in the story, which the writer orders and selects by.
 # Kind says what a fact is made of; role says why a listener needs it.
 FACT_ROLES = ("event", "point", "cause", "consequence", "next", "reaction",
-              "caveat", "detail", "background")
+              "caveat", "detail", "background", "allegation", "response", "thesis")
+# allegation: a charge against a named party; response: that party's own
+# reply to it (baseline 7 aired Kao's pay-to-play allegation and dropped
+# Schatz's denial); thesis: the argument the article itself makes in its own
+# voice (a column's or an analysis's claim, never a source's).
 # WHOSE VOICE a fact is in, which decides how the writer credits it. Baseline
 # 6 shipped "Asana says" for OpenAI's narration of its Asana customer story
 # and "Apple says" for Ars Technica's own appositive: one attribution string
@@ -30,6 +35,9 @@ VOICES = ("none", "publisher", "speech", "quoted")
 # organisation writing about itself, its products, research, customers or
 # partners; its figures and results are its own claims.
 ARTICLE_KINDS = ("news", "opinion", "first_party")
+# What the article is, read deterministically from the source itself
+# (text.genre): its URL, its closing lines, its narration. "" = not read.
+GENRES = ("news", "opinion", "interview", "press_release", "vendor_post", "customer_story")
 SENTENCE_TYPES = ("fact", "context", "transition")
 VARIANT_KINDS = ("full", "update")
 
@@ -48,6 +56,9 @@ class Source:
     published: str           # ISO 8601, or "" when unknown
     text: str                # extracted article text
     spans: list[Span] = field(default_factory=list)
+    genre: str = ""          # one of GENRES, "" when not read (text.genre)
+    author: str = ""         # the writer the article names (a column's author), or ""
+    origin: str = ""         # the organisation that issued a republished release, or ""
 
 
 @dataclass
@@ -55,6 +66,15 @@ class Figure:
     value: str               # as written in the source, e.g. "5,000", "$5B", "38.3%"
     unit: str = ""           # "", "%", "USD", "GB", "people", ...
     name: str = ""           # the entity the figure belongs to, as the source names it
+
+
+@dataclass
+class Person:
+    """A person a fact names, with the descriptor the article gives them,
+    copied from span `span_id` ("The Verge's London-based AI reporter")."""
+    name: str
+    descriptor: str
+    span_id: int
 
 
 @dataclass
@@ -73,6 +93,7 @@ class Fact:
     checks: dict[str, Any] = field(default_factory=dict)  # check name -> result
     ok: bool = True          # False once any blocking fact check fails
     voice: str = ""            # one of VOICES; "" on facts extracted before voice existed
+    people: list[Person] = field(default_factory=list)  # who the fact names, as the article describes them
 
 
 def fact_voice(fact: Fact) -> str:
@@ -148,6 +169,7 @@ def source_from(d: dict) -> Source:
 def fact_from(d: dict) -> Fact:
     d = dict(d)
     d["figures"] = [_build(Figure, f) for f in d.get("figures", [])]
+    d["people"] = [_build(Person, p) for p in d.get("people", [])]
     return _build(Fact, d)
 
 
@@ -189,8 +211,28 @@ BYLINE_SPAN_ID = 0
 
 
 def byline(source: "Source") -> Span | None:
+    """Span 0. It always ends "published by <outlet>." (eval.mutations reads
+    the publisher there). A column names its author and a republished
+    release its issuer, so a claim credited to either is the publisher's own
+    and no check reads it as a name from elsewhere."""
     outlet = (source.outlet or "").strip()
-    return Span(BYLINE_SPAN_ID, f"This article was published by {outlet}.") if outlet else None
+    if not outlet:
+        return None
+    what = {"opinion": "This opinion column", "interview": "This interview",
+            "press_release": "This press release"}.get(source.genre, "This article")
+    by = ""
+    if source.genre == "press_release" and source.origin.strip():
+        by = f" was issued by {source.origin.strip()} and"
+    elif source.author.strip():
+        by = f" was written by {source.author.strip()} and"
+    return Span(BYLINE_SPAN_ID, f"{what}{by} was published by {outlet}.".replace(" and was ", " and "))
+
+
+def byline_genre(span: Span | None) -> str:
+    """The genre span 0 states ("" for a plain article)."""
+    m = re.match(r"This (opinion column|interview|press release)\b", span.text) if span else None
+    return {"opinion column": "opinion", "interview": "interview",
+            "press release": "press_release"}.get(m.group(1), "") if m else ""
 
 
 def check_spans(source: "Source") -> dict[int, Span]:

@@ -545,6 +545,10 @@ def run_packet(packet: Packet, sample: int, ctx: _Context) -> dict:
     record: dict[str, Any] = {
         "packet_id": packet.id, "sample": sample, "tags": list(packet.tags),
         "title": packet.source.title, "facts": [], "spans": [to_dict(s) for s in packet.source.spans],
+        # fix7/sourcing: what the packet loader read from the source.
+        "source_meta": {"genre": packet.source.genre, "author": packet.source.author,
+                        "origin": packet.source.origin, "outlet": packet.source.outlet,
+                        "published": packet.source.published},
         "prior_facts": [to_dict(f) for f in packet.prior_facts], "novelty": None,
         "variant": None, "variants": [], "drafted": {}, "mutation_control": None, "mutations": [],
         "timings": timings, "calls": 0, "usage": {}, "error": None,

@@ -151,7 +151,10 @@ def test_save_is_immutable_and_load_filters_by_all_tags(dirs):
     assert P.save_packets(changed, force=True) == ([packets[0].id], [])
     assert next(p for p in P.load_packets() if p.id == packets[0].id).notes == "changed"
     loaded = {p.id: p for p in P.load_packets()}
-    assert loaded["v1-asana-update"] == next(p for p in packets if p.id == "v1-asana-update")
+    # The genre is read at load and never saved: the loaded packet is the
+    # built one with its metadata filled.
+    assert loaded["v1-asana-update"] == P.with_metadata(
+        next(p for p in packets if p.id == "v1-asana-update"))
     assert {p.id for p in P.load_packets(["v1", "update"])} == {"v1-asana-update",
                                                                  next(p.id for p in packets if "grok" in p.id and "update" in p.tags)}
     assert P.load_packets(["regular"]) == []
