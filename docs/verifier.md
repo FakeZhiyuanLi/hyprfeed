@@ -45,17 +45,22 @@ them under `reader`. In a mutation run only the mutated line is read, and a line
 that only a failed reply blocked is an error, not a catch.
 
 The prompt and the schema are pinned by a test. Changing either means measuring
-again. Measured 2026-12-22 on 700 labelled lines (`second-reader/` in the eval
-data on ms1), with the prompt as it was before the article's date and the
-paragraph on whose word a thing is were added:
+again. Measured 2026-12-22 on 1,475 lines (`second-reader/c1.jsonl` in the eval
+data on ms1), each one read alone:
 
-| Lines | Reader |
+| Lines | Accepted |
 | --- | --- |
-| true lines FactCG and Granite had deleted | accepts 88 of 88 |
-| true lines Granite had rescued | accepts 215 of 222 |
-| real errors Granite had approved | refuses 29 of 48 |
-| planted errors | refuses 254 of 267 |
-| seconds a call | about 8 |
+| true lines the old judges had deleted | 88 of 88 |
+| true lines only Granite had saved | 109 of 111 |
+| lines baseline 8 shipped | 685 of 695 (six of the 10 refused are clear errors) |
+| true headlines | 51 of 53 |
+| true linking lines | 46 of 50 |
+| real errors from earlier runs | 29 of 82 |
+| planted errors | 15 of 267 |
+| false linking lines written for the test | 0 of 100 |
+
+A call takes about 7 seconds. Near its limit the reader can answer the same line
+differently on another call, although the temperature is 0.
 
 # Verifier host
 
