@@ -11,7 +11,8 @@ Code: `hyperfeed/eval/labels.py` (queue, answers, calibration) and
 `$HYPERFEED_EVAL_DIR/labels/` (default `~/data/hyperfeed-eval/labels/`):
 
 - `queue.jsonl`: the items. Each one has the claim, the cited source spans plus
-  `CITATION_WINDOW` spans on each side, and the stored model verdicts. A claim
+  `CITATION_WINDOW` spans on each side, the article sentences the reader rested
+  on when it was asked, and the stored model verdicts. A claim
   is queued only if every fact it cites exists and every span those facts cite
   is in the source. Partial evidence would make a supported claim look
   unsupported.
@@ -27,8 +28,8 @@ Run on ms1, in `~/code/hyperfeed`, after a harness run has written
 ~/.local/bin/uv run python -m services.labeller.server --build-from RUN_DIR --limit 200
 ```
 
-About 40% of each batch comes from the hard cases: FactCG and Granite (or the
-final verdict) disagree, or the FactCG score is in the borderline band. The
+About 40% of each batch comes from the hard cases: FactCG and the reader (in
+older runs, Granite) or the final verdict disagree, or the FactCG score is in the borderline band. The
 rest is a random sample. Every item records a weight for its group, and
 `calibrate` uses the weights, so the over-sampling does not bias the rates.
 If you run the command again, it adds only items that are not already queued

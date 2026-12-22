@@ -77,12 +77,23 @@ def test_build_queue_items_carry_windowed_source_evidence(tmp_path):
     assert [(e["id"], e["cited"]) for e in a["evidence"]] == [(2, False), (3, True), (4, False)]
     assert a["evidence"][1]["text"] == "p1 source sentence 3."
     assert a["decontext"] == "Acme shipped the Acme X1."
-    assert a["model"] == {"factcg": 0.9, "granite": {"supported": True}, "final": "supported"}
+    assert a["model"] == {"factcg": 0.9, "granite": {"supported": True}, "reader": None,
+                          "final": "supported"}
     assert a["previous"] == "p1 headline" and a["run"] == "run1"
     # The last span has no successor; the window clips instead of inventing one.
     assert [e["id"] for e in queue["It costs $5."]["evidence"]] == [7, 8]
     assert queue["It costs $5."]["previous"] == "That matters a lot."
     assert [e["id"] for e in queue["Acme X1 is out."]["evidence"]] == [2, 3, 4, 5, 6]
+
+
+def test_an_item_shows_what_the_reader_decided_and_rested_on():
+    line = sentence(0, "Acme shipped the X1.", ["f3"], score=0.2, final="pass")
+    line["verdicts"]["reader"] = {"ok": True, "seconds": 8.0, "assertions": [
+        {"assertion": "Acme shipped the X1", "evidence": [7, 99], "verdict": "stated"}]}
+    [item] = labels.candidates_from_packet(packet("p1", [line]))
+    assert item["model"]["reader"]["ok"] is True and item["model"]["granite"] is None
+    assert [e["id"] for e in item["evidence"]] == [2, 3, 4, 7]   # it read the whole article
+    assert labels.is_hard(item)
 
 
 def test_deleted_claims_are_queued_separately_with_full_weight(tmp_path):
@@ -195,6 +206,8 @@ def test_hard_means_borderline_or_disagreeing():
     assert labels.is_disagreement({"factcg": 0.9, "granite": None, "final": "unsupported"})
     assert labels.is_disagreement({"factcg": 0.1, "granite": {"supported": True}, "final": None})
     assert not labels.is_disagreement({"factcg": 0.9, "granite": {"verdict": "supported"}, "final": "supported"})
+    assert labels.is_disagreement({"factcg": 0.1, "reader": {"ok": True}, "final": None})
+    assert not labels.is_disagreement({"factcg": 0.1, "reader": {"ok": False}, "final": "fail"})
     assert not labels.is_disagreement({"factcg": None, "granite": None, "final": "judgment"})
 
 

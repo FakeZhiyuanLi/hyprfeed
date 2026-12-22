@@ -123,7 +123,7 @@ def is_disagreement(model: dict) -> bool:
     score = model.get("factcg")
     if score is not None:
         opinions.add(score >= config.FACTCG_SUPPORTED)
-    for key in ("granite", "final"):
+    for key in ("granite", "reader", "final"):   # granite: runs before the reader
         o = verdict_supported(model.get(key))
         if o is not None:
             opinions.add(o)
@@ -207,6 +207,10 @@ def candidates_from_packet(packet: dict, window: int | None = None, *, deleted: 
             recorded = verdicts.get("premise_spans")
             if isinstance(recorded, list):
                 shown = sorted(set(shown) | {int(j) for j in recorded if int(j) in spans})
+            # And the article sentences the reader rested on: it reads the
+            # whole article, so its evidence may lie outside that premise.
+            read = (verdicts.get("reader") or {}).get("assertions") or []
+            shown = sorted(set(shown) | {j for a in read for j in a["evidence"] if j in spans})
             iid = item_id_for(packet_id, text)
             if iid in seen:
                 continue
@@ -230,7 +234,8 @@ def candidates_from_packet(packet: dict, window: int | None = None, *, deleted: 
                 "delete_reason": s.get("delete_reason") or "",
                 "model": {
                     "factcg": factcg_score(verdicts.get("factcg")),
-                    "granite": verdicts.get("granite"),
+                    "granite": verdicts.get("granite"),   # runs before the reader
+                    "reader": verdicts.get("reader"),
                     "final": verdicts.get("final"),
                 },
             })
@@ -535,6 +540,7 @@ if __name__ == "__main__":
     broken = {**packet, "facts": [{"id": "f1", "span_ids": [2, 99]}, {"id": "f2", "span_ids": [5]}]}
     assert [i["claim"] for i in candidates_from_packet(broken, window=1)] == ["Claim B."]
     assert is_disagreement({"factcg": 0.9, "granite": {"risk": True}})
+    assert is_disagreement({"factcg": 0.2, "reader": {"ok": True, "assertions": [], "seconds": 1.0}})
     pts = [(0.9, "supported", 1.0), (0.8, "supported", 1.0), (0.2, "unsupported", 1.0), (0.6, "unsupported", 1.0)]
     r = threshold_row(pts, 0.5)
     assert (r["accuracy"], r["false_drop"], r["miss"], r["f1"]) == (0.75, 0.0, 0.5, 0.6667), r

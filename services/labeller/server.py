@@ -118,7 +118,8 @@ def _model_panel(item: dict) -> str:
     score = m.get("factcg")
     rows = [
         ("FactCG", "none" if score is None else f"{score:.3f}"),
-        ("Granite", json.dumps(m.get("granite"), ensure_ascii=False)),
+        ("Reader", json.dumps(m.get("reader"), ensure_ascii=False)),
+        ("Granite (older runs)", json.dumps(m.get("granite"), ensure_ascii=False)),
         ("Final", json.dumps(m.get("final"), ensure_ascii=False)),
         ("Standalone rewrite", item.get("decontext") or "none"),
         ("Scored claim", item.get("scored_claim") or "the claim or its rewrite"),
