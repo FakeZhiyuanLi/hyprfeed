@@ -1046,3 +1046,13 @@ def test_the_frame_with_the_causal_check_and_the_second_look():
     assert third.text == cost and not third.deleted
     assert json.loads(out.detail)["frame"]["sentence"] == 1
     assert not any(FRAME in c for _, c in pairs)
+
+
+def test_a_site_that_hosts_other_peoples_posts_takes_no_own_account_frame():
+    from types import SimpleNamespace as NS
+    def frame(outlet, genre="vendor_post"):
+        return spoken.story_frame(NS(genre=genre, outlet=outlet, origin="", column="", author=""))
+    for host in ("Hugging Face", "Medium", "GitHub", "arXiv"):
+        assert frame(host) == ("", ""), host
+        assert frame(host, "customer_story") == ("", ""), host
+    assert frame("Liquid AI")[1] == "Liquid AI"

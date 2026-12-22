@@ -83,13 +83,21 @@ def _stop(sentence: str) -> str:
     return sentence.rstrip(".") + "."     # "Acme Inc." brings its own
 
 
+# Sites that carry other people's posts. When the packet names no publisher but
+# the site, whose account the post is cannot be known, so nothing is said.
+_POST_HOSTS = frozenset("""hugging face|huggingface|huggingface.co|medium|substack|github|gitlab
+|linkedin|youtube|reddit|arxiv|arxiv.org|wordpress|blogger|tumblr|dev.to|hacker news|x|twitter
+|facebook|google groups""".replace("\n", "").split("|"))
+
+
 def story_frame(source: Source | None) -> tuple[str, str]:
     """(frame, party): the fixed sentence spoken before a story, and the party
     whose claims it credits. ("", "") for a source that takes none.
 
     Each sentence says only what the packet makes sure of:
     - a vendor's post and a customer story get the same words, because the
-      customer is read from a title and can be the vendor's own product;
+      customer is read from a title and can be the vendor's own product, and
+      none when the publisher named is only a site that hosts posts;
     - a release gets one only when a line of the page is its notice
       (Source.origin, text.genre), never the site that carries it;
     - a column gets one only when its URL labels it (Source.column),
@@ -108,6 +116,8 @@ def story_frame(source: Source | None) -> tuple[str, str]:
             return "", ""
         return (_stop(f"This is an opinion column published by {outlet}"),
                 "" if (source.author or "").strip() else column_outlet_party(outlet))
+    if outlet.lower() in _POST_HOSTS:
+        return "", ""
     return f"This is {outlet}'s own account, from a post it published.", outlet
 
 
