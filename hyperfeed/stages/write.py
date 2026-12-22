@@ -574,7 +574,8 @@ def line_problems(sentences: list[dict], facts: dict[str, Fact], frame_party: st
                   speakers: Iterable[str] = ()) -> dict[int, list[str]]:
     """Every spoken-line defect the writer repairs in place, by index: a
     credit no credit reaches (spoken_credit_problems), a time relative to the
-    article's day (checks.spoken.deictic_problem), a surname credited before
+    article's day (checks.spoken.deictic_problem, a request: it never costs
+    a line), a surname credited before
     the full name is given (checks.spoken.unintroduced_surnames; the frame,
     spoken first, introduces its party) and a hole where a name was
     (checks.spoken.name_hole_problem).
@@ -725,6 +726,22 @@ def _count(problems: dict[int, list[str]]) -> int:
     return sum(len(v) for v in problems.values())
 
 
+def _time_rewrite_refused(sentence: dict, text: str, had: int, has: int,
+                          facts: dict[str, Fact]) -> str | None:
+    """Why a rewrite of a line with a deictic time is not used. The line's
+    time is a request, never a fault that costs it: a rewrite that mends
+    nothing else may not lose or invent anything
+    (checks.spoken.time_rewrite_problem); one that also mends a real problem
+    may not bring in a date no cited fact gives, which verify would delete."""
+    before = sentence["text"]
+    if not spoken.deictic_problem(before):
+        return None
+    cited = [facts[f] for f in sentence["fact_ids"] if f in facts]
+    if has - bool(spoken.deictic_problem(text)) >= had - 1:
+        return spoken.time_rewrite_problem(before, text, cited)
+    return spoken.ungrounded_date(before, text, cited)
+
+
 def _repair_credits(reply: dict, offered: list[Fact], title: str, kind: str,
                     recap: set[str], call: Callable, source: Source | None = None,
                     party: str = "", frame: str = "") -> tuple[dict, dict[int, list[str]],
@@ -734,7 +751,9 @@ def _repair_credits(reply: dict, offered: list[Fact], title: str, kind: str,
     cannot be used, and the response a story airing an allegation leaves out
     (checks.spoken.missing_response). Nothing else changes. A rewrite is
     kept only when it lowers that sentence's problems and adds none
-    elsewhere; a frame only when it passes checks.spoken.frame_problems; an
+    elsewhere, and, when all it mends is a time relative to the article's
+    day, only when the line keeps everything else it said and takes its date
+    from the facts it cites (_time_rewrite_refused); a frame only when it passes checks.spoken.frame_problems; an
     added sentence only when it cites a missing response. Returns the reply,
     the line problems left, the frame, its problems left, and the responses
     still missing."""
@@ -774,7 +793,9 @@ def _repair_credits(reply: dict, offered: list[Fact], title: str, kind: str,
         trial = [dict(x) for x in sentences]
         trial[i]["text"] = item["text"].strip()
         after = line_problems(trial, facts, party, speakers)
-        if len(after.get(i, [])) < len(problems.get(i, [])) and _count(after) < _count(problems):
+        if len(after.get(i, [])) < len(problems.get(i, [])) and _count(after) < _count(problems) \
+                and not _time_rewrite_refused(sentences[i], trial[i]["text"], len(problems[i]),
+                                              len(after.get(i, [])), facts):
             sentences, problems = trial, after
     if fproblems:
         new = (fixed.get("source_frame") or "").strip()
@@ -784,7 +805,6 @@ def _repair_credits(reply: dict, offered: list[Fact], title: str, kind: str,
         text = item["text"].strip()
         ids = [x for x in dict.fromkeys(item["fact_ids"]) if x in missing]
         if not ids or _shape_problem({"sentences": [{"text": text}]}) \
-                or spoken.deictic_problem(text) \
                 or spoken.name_hole_problem(text, [facts[x] for x in ids]):
             continue
         at = min(max(int(item["after"]), -1), len(sentences) - 1) + 1

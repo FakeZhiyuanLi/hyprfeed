@@ -102,6 +102,55 @@ def test_a_release_on_a_wire_takes_no_frame():
     assert (meta.genre, meta.author) == ("news", "")
 
 
+COLUMN = ["The county should not sell the Riverside hospital this winter.",
+          "It would leave 40,000 people without an emergency room.",
+          "A buyer will not keep the ward open."]
+
+
+@pytest.mark.parametrize("lines", [
+    COLUMN + ["Jane Smith is a writer and the host of a podcast called The Ward."],
+    COLUMN + ["Jane Smith is a columnist for the Guardian and author of a novel called The Ward."],
+    ["Selling the county's hospital would be a disaster for the poor, argues Jane Smith."] + COLUMN
+    + ["Jane Smith is a columnist who lives in Riverside."],
+    COLUMN + ["Jane Smith is a professor of history at Yale.",
+              "Mayor says the hospital sale will go ahead"],
+    # Someone else speaks, and a book is not a quotation.
+    COLUMN + ["Mayor Bob Hill said the offer was final.", "Jane Smith is a professor of history."],
+    COLUMN + ["My brother, Bob Smith, disagrees.", "Bob Smith said it would close anyway.",
+              "Jane Smith is a professor of history at Yale."],
+    COLUMN + ["Jane Smith is a professor of history at Yale.",
+              "She told the story of the ward in her book, The Ward."],
+    COLUMN + ["Jane Smith is a professor of history at Yale.",
+              "Jane Smith says the health service is broken"],
+])
+@pytest.mark.parametrize("section", ["commentisfree", "us-news"])
+def test_a_columnists_bio_keeps_its_author(lines, section):
+    from hyperfeed.text import genre
+    src = Source(f"https://www.theguardian.com/{section}/2026/dec/1/x", "Do not sell our hospital",
+                 "The Guardian", "", " ".join(lines), [Span(i, x) for i, x in enumerate(lines, 1)])
+    meta = genre.describe(src)
+    assert (meta.genre, meta.author) == ("opinion", "Jane Smith"), meta
+
+
+@pytest.mark.parametrize("proof", [
+    ["Jane Doe is a professor of law at UCLA who has followed the case.",
+     "She called the ruling unusual and said an appeal would take a year."],
+    ["Jane Doe is a professor of law at UCLA who has followed the case.",
+     "\u201cThis is unusual,\u201d she said."],
+    ["Doe said the ruling was unusual.", "Jane Doe is a professor of law at UCLA."],
+    ["\u201cThis is unusual,\u201d said Jane Doe.", "Jane Doe is a professor of law at UCLA."],
+])
+def test_a_person_quoted_in_the_body_is_not_the_author(proof):
+    from hyperfeed.text import genre
+    lines = ["A federal court rejected the plan on Tuesday, ending a two-year fight.",
+             "The state said it would appeal the ruling to the Ninth Circuit."] + proof
+    src = Source("https://www.latimes.com/business/story/x", "Court rejects plan",
+                 "Los Angeles Times", "", " ".join(lines),
+                 [Span(i, x) for i, x in enumerate(lines, 1)])
+    meta = genre.describe(src)
+    assert (meta.genre, meta.author) == ("news", ""), meta
+
+
 def test_a_column_frame_names_the_columnist_and_the_column():
     assert spoken.frame_problems("This is an opinion column Leander Schaerlaeckens wrote for "
                                  "the Guardian.", "Leander Schaerlaeckens", "opinion",
@@ -147,7 +196,73 @@ def test_compose_and_decompose():
 ])
 def test_a_credit_to_the_frame_party_is_left_to_the_frame(line, out):
     party = "Stampli" if line.startswith("Stampli") else "OpenAI"
-    assert spoken.strip_frame_credit(line, party) == out
+    assert spoken.strip_frame_credit(line, party, names=["Asana"]) == out
+
+
+@pytest.mark.parametrize("line", [
+    # The recheck's repros: "said" and no "that" right after it, so nothing
+    # marks where the reported clause begins.
+    "OpenAI said Tuesday that the tools were made 90,000 years ago.",
+    "OpenAI said Monday the dig was paid for by a state grant.",
+    "OpenAI said little about how the tools were dated.",
+    "OpenAI says why the model was delayed.",
+    "OpenAI said again that prices were cut.",
+    "OpenAI said via email that prices were cut.",
+    "OpenAI said without elaborating that prices were cut.",
+    "OpenAI said yesterday that prices were cut.",
+    "OpenAI said no to a request the board made.",
+    "OpenAI says plenty about how Codex was built.",
+    "OpenAI said when prices were cut that costs fell.",
+    "According to OpenAI, demand from customers in Europe.",
+    # The same faults behind a determiner or a name.
+    "OpenAI said the same day that prices were cut.",
+    "OpenAI said the next day the outage was over.",
+    "OpenAI said a week later prices were cut.",
+    "OpenAI said the day prices were cut that costs fell.",
+    "OpenAI said many times the tool was safe.",
+    "OpenAI said a lot about how Codex was built.",
+    "OpenAI said a few words about what was lost.",
+    "OpenAI said the opposite when the tool was launched.",
+    "OpenAI says the magic words the crowd wanted.",
+    "OpenAI said Christmas sales were strong.",
+    "OpenAI said the names of the victims.",
+    "According to OpenAI, the costs for teams in Europe.",
+    "According to OpenAI, a tool used in Europe.",
+    "According to OpenAI, Tuesday was the worst day.",
+    "A tool that cuts costs for teams, OpenAI says.",
+    "Little about how the tools were dated, OpenAI said.",
+    "For the smaller models, OpenAI says again that the speedup was larger.",
+    # A second reported clause hangs on the credit.
+    "OpenAI said that costs fell, that teams saved time and that errors dropped.",
+    "OpenAI said that the tool was free and, for teams in Europe, that hiring had stopped.",
+    "OpenAI said the tool cut costs and, in Europe, that hiring stopped.",
+    "OpenAI says the tool cut costs, a claim researchers dispute.",
+    # Whole without the credit, but not on the list: a repeat is acceptable.
+    "OpenAI says users should not rely on the tool.",
+    "Costs fell, OpenAI says.",
+])
+def test_a_credit_stays_unless_what_follows_is_surely_a_whole_clause(line):
+    assert spoken.strip_frame_credit(line, "OpenAI", names=["Asana", "Codex"]) == line
+
+
+@pytest.mark.parametrize("line,out", [
+    ("OpenAI says the outage lasted nine hours.", "The outage lasted nine hours."),
+    ("OpenAI said no customers were hit.", "No customers were hit."),
+    ("OpenAI said most teams saved time.", "Most teams saved time."),
+    ("OpenAI says the loop answers more questions with fewer tokens.",
+     "The loop answers more questions with fewer tokens."),
+    ("OpenAI says the checkpoints match Q5_K_M quality.", "The checkpoints match Q5_K_M quality."),
+    ("OpenAI said Altman's claim was false.", "Altman's claim was false."),
+    ("OpenAI said that the tool, which cuts costs, is free.", "The tool, which cuts costs, is free."),
+    ("OpenAI says Codex helped remove Enzyme, an old system that had become a blocker.",
+     "Codex helped remove Enzyme, an old system that had become a blocker."),
+    ("According to OpenAI, the figure cited by Contoso was wrong.",
+     "The figure cited by Contoso was wrong."),
+    ("The outage lasted nine hours, according to OpenAI.", "The outage lasted nine hours."),
+    ("Codex handled the work, OpenAI says.", "Codex handled the work."),
+])
+def test_a_credit_before_a_sure_clause_is_taken(line, out):
+    assert spoken.strip_frame_credit(line, "OpenAI", names=["Codex"]) == out
 
 
 @pytest.mark.parametrize("line", [
@@ -301,17 +416,73 @@ def test_deictic_times(text, found):
 ])
 def test_a_day_word_that_may_not_be_the_articles_day_never_blocks(text):
     assert not any(d.blocking for d in vf._deictic_defects(text))
+    assert spoken.deictic_problem(text) is None
 
 
-def test_a_deictic_time_blocks_and_today_is_advisory():
+@pytest.mark.parametrize("text", [
+    # The recheck's: a habit of a product or a person, or an event the line
+    # dates itself.
+    "Pulse reads last night's messages and lists what needs a reply.",
+    "With the new planner, ChatGPT drafts meals for next week from a photo of the fridge.",
+    "On Mondays, Codex summarises last week's tickets for the support team.",
+    "In August, the mayor told residents that the bridge would reopen next week.",
+    "At the time, the club promised a decision next week.",
+    "She had promised to be back tomorrow.",
+    "The agent plans next week's rota each Friday.",
+    "The ring scores last night's sleep.",
+    "The song says the sun will come out tomorrow.",
+    "ChatGPT can draft meals for next week from a photo of the fridge.",
+    "Workers log this week's hours before they leave.",
+    "The system forecasts how busy a ward will be tomorrow.",
+])
+def test_no_date_is_asked_for_a_habit_or_a_time_the_line_places(text):
+    assert spoken.deictic_problem(text) is None
+    assert not any(d.blocking for d in vf._deictic_defects(text))
+
+
+def test_a_deictic_time_asks_for_a_date_and_never_blocks():
     for text in ("They will decide whether to put up interest rates this week.",
-                 "Tomorrow, the Bank decides.", "The club folded the week before last."):
-        assert [d.blocking for d in vf._deictic_defects(text)] == [True], text
-    hard = vf._deictic_defects("The Bank decides on rates this week.")
-    assert [(d.check, d.blocking) for d in hard] == [("deictic_time", True)]
+                 "Tomorrow, the Bank decides.", "The club folded the week before last.",
+                 "OpenAI announced that ads will expand to 31 markets next week.",
+                 "The film debuted last week without much fanfare.",
+                 "The figure muddies the waters ahead of the rate decision this week."):
+        assert spoken.deictic_problem(text), text
+        assert [(d.check, d.blocking) for d in vf._deictic_defects(text)] \
+            == [("deictic_time", False)], text
     # "today" also means nowadays ("the recipe most teams use today").
-    soft = vf._deictic_defects("The recipe most teams use today is QAT.")
-    assert [(d.check, d.blocking) for d in soft] == [("deictic_time", False)]
+    text = "The recipe most teams use today is QAT."
+    assert spoken.deictic_problem(text) is None and vf._deictic_defects(text)
+
+
+BANK = "The Bank of England decides on rates this week."
+
+
+@pytest.mark.parametrize("before,after,fact,ok", [
+    (BANK, "The Bank of England decides on rates on Thursday.", "The Bank decides on Thursday.", True),
+    ("Tomorrow, the Bank of England decides on rates.",
+     "On Thursday, the Bank of England decides on rates.", "The Bank decides on Thursday.", True),
+    # No date to give: the time is left out and nothing else.
+    (BANK, "The Bank of England decides on rates.", "The Bank decides on rates.", True),
+    (BANK, "The Bank of England decides on rates.", "The Bank decides on Thursday.", False),
+    (BANK, "The Bank of England decides on rates on Friday.", "The Bank decides on Thursday.", False),
+    (BANK, "The Bank decides on Thursday.", "The Bank decides on Thursday.", False),
+    (BANK, "The Bank of England decides on rates next week.", "The Bank decides on Thursday.", False),
+    (BANK, "The Bank of England never decides on rates on Thursday.",
+     "The Bank never decides, except on Thursday.", False),
+    (BANK, "The Bank of England decides on rates on Thursday, December 18.",
+     "The Bank decides on Thursday, December 18.", True),
+    # Another claim of the fact's is not the time, and could fail.
+    (BANK, "The Bank of England decides on rates on Thursday, and analysts expect a rise.",
+     "The Bank decides on Thursday, and analysts expect a rise.", False),
+    # Which of two dates is this event's, no rule here can tell.
+    (BANK, "The Bank of England decides on rates on December 4.",
+     "The Bank met on December 4 and decides on December 18.", False),
+    ("The Bank will decide on rates this week.", "The Bank decided on rates on Thursday.",
+     "The Bank decides on Thursday.", False),
+])
+def test_a_dated_line_says_everything_the_line_said(before, after, fact, ok):
+    got = spoken.time_rewrite_problem(before, after, [Fact("f1", fact, "event", [1])])
+    assert (got is None) is ok, got
 
 
 # ------------------------------------------------------------- surnames
@@ -371,6 +542,27 @@ SERVERS = "Investigators found the servers were installed at a facility in Taiwa
     ("Contoso found the leak, fired two people, and launched a separate probe.",
      "Contoso launched a separate probe.", False),
     ("The trip was paid for.", "The trip was paid for by Kao.", False),
+    # The recheck's: a gap inside the sentence, and a last word stranded in a
+    # line that does not open as the fact does.
+    ("Servers bound for were seized at the port.",
+     "Investigators in Taiwan said servers bound for China were seized at the port.", True),
+    ("The servers were later seized in.",
+     "Investigators say the servers were later seized in Taiwan.", True),
+    ("Officials in said the chips were moved twice.",
+     "Officials in Taiwan said the chips were moved twice.", True),
+    ("After that arrest, launched separate probes.",
+     "After that arrest, Taiwan launched separate probes.", True),
+    # Sound neighbours.
+    ("The man the money was sent to was charged.",
+     "The man whose car was sent to Kao was charged.", False),
+    ("The firm he worked for was sold.", "He worked for Contoso, which was sold.", False),
+    ("The state stepped in.", "Officials said the state stepped in Nevada's way.", False),
+    ("The mayor was sworn in.", "Officials say the mayor was sworn in Ohio.", False),
+    ("The rules were voted in, and the club agreed.", "The rules were voted in Taiwan.", False),
+    ("The bill was voted on.", "Leaders said the bill was voted on Tuesday.", False),
+    ("It is the plant the servers were seized in.", "The servers were seized in Taiwan.", False),
+    ("In May, prices fell sharply.", "In May, Contoso prices fell sharply.", False),
+    ("Servers were seized at the port.", "Servers bound for China were seized at the port.", False),
 ])
 def test_a_hole_where_a_name_was(line, ref, hole):
     assert (spoken.dropped_name(line, [ref]) is not None) is hole
@@ -792,12 +984,123 @@ def test_a_return_to_the_frame_party_left_unnamed_is_recorded(asana):
     assert not any(s.deleted for s in out.sentences)
 
 
-def test_a_deictic_line_is_repaired_once_then_deleted(asana):
+OPENED = "Asana removed Enzyme in two weeks with Codex."
+TIMED = "Asana's migration cost about $12,000 last week."
+DATED = "Asana's migration cost about $12,000 in March."
+
+
+def reply(sentences, headline="Asana removed Enzyme, OpenAI says"):
+    return {"headline": headline, "bullets": [],
+            "sentences": [{"text": x, "type": "fact", "fact_ids": ids} for x, ids in sentences]}
+
+
+@pytest.fixture
+def dated(asana):
+    """The migration's month is in the source, and in the fact."""
     facts, spans = asana
-    v = framed([("Asana removed Enzyme in two weeks with Codex.", ["f1"]),
-                ("Asana's migration cost about $12,000 last week.", ["f2"])])
-    out = verify(v, facts, spans, repair=[gateway.BadJSON("x", "{")])
-    assert out.sentences[1].deleted and "deictic_time" in out.sentences[1].delete_reason
+    spans = {**spans, 2: Span(2, "Asana's migration cost about $12,000 in March.")}
+    f2 = replace(facts["f2"], text="Asana's migration cost about $12,000 in March.")
+    return {**facts, "f2": f2}, spans
+
+
+def is_advised(s):
+    return [d["blocking"] for d in s.verdicts["deterministic"] if d["check"] == "deictic_time"]
+
+
+def test_a_line_is_never_lost_for_a_deictic_time(dated):
+    facts, spans = dated
+    v = framed([(OPENED, ["f1"]), (TIMED, ["f2"])])
+    # The repair fails, returns the line unchanged, drops it, loses part of
+    # it, or gives a date no fact has: the line ships, with the advisory.
+    for r in (gateway.BadJSON("x", "{"), reply([(OPENED, ["f1"]), (TIMED, ["f2"])]),
+              reply([(OPENED, ["f1"])]),
+              reply([(OPENED, ["f1"]), ("The migration was cheap.", ["f2"])]),
+              reply([(OPENED, ["f1"]), ("Asana's migration cost about $12,000 in May.", ["f2"])])):
+        out = verify(v, facts, spans, repair=[r])
+        assert [s.text for s in out.sentences][1] == TIMED and not out.sentences[1].deleted
+        assert out.sentences[1].verdicts["final"] == "pass" and is_advised(out.sentences[1]) == [False]
+        assert json.loads(out.detail)["repair"]["accepted"] is False
+
+
+def test_a_repair_for_a_time_takes_the_dated_line_and_nothing_else(dated):
+    facts, spans = dated
+    v = framed([(OPENED, ["f1"]), (TIMED, ["f2"])])
+    r = reply([("Asana dropped Enzyme.", ["f1"]), (DATED, ["f2"])], headline="Asana moves on")
+    out = verify(v, facts, spans, repair=[r])
+    assert [s.text for s in out.sentences] == [FRAME + " " + OPENED, DATED]
+    assert out.headline == v.headline and out.sentences[1].repaired
+    # The dated line fails where the line that passed did not: nothing changes.
+    REFUTED.add(DATED)
+    try:
+        out = verify(v, facts, spans, scores={DATED: 0.01}, repair=[r])
+    finally:
+        REFUTED.clear()
+    assert out.sentences[1].text == TIMED and not out.sentences[1].deleted
+    assert json.loads(out.detail)["repair"]["accepted"] is False
+
+
+def test_a_repair_for_another_defect_does_not_cost_a_timed_line(dated):
+    facts, spans = dated
+    bad = "Asana removed Enzyme in nine weeks with Codex."
+    v = framed([(bad, ["f1"]), (TIMED, ["f2"]), ("Ada Moss said the team moved fast.", ["f4"])])
+    moss = ("Ada Moss said the team moved fast.", ["f4"])
+    for changed in ([], [("The migration was cheap for Asana.", ["f2"])],
+                    [("Asana's migration cost about $12,000 in May.", ["f2"])]):
+        out = verify(v, facts, spans, repair=[reply([(OPENED, ["f1"]), *changed, moss])])
+        assert [s.text for s in out.sentences if not s.deleted][:2] == [FRAME + " " + OPENED, TIMED]
+        assert out.sentences[2].text == moss[0] and [s.idx for s in out.sentences] == [0, 1, 2]
+    good = reply([(OPENED, ["f1"]), (DATED, ["f2"]), moss])
+    out = verify(v, facts, spans, repair=[good])
+    assert out.sentences[1].text == DATED and not out.sentences[1].deleted
+    REFUTED.add(DATED)
+    try:
+        out = verify(v, facts, spans, scores={DATED: 0.01}, repair=[good])
+    finally:
+        REFUTED.clear()
+    assert out.sentences[1].text == TIMED and not out.sentences[1].deleted
+    assert json.loads(out.detail)["repair"]["time_undone"][0]["text"] == DATED
+
+
+def test_a_headline_with_a_time_survives_a_repair_for_something_else(dated):
+    facts, spans = dated
+    v = framed([("Asana removed Enzyme in nine weeks with Codex.", ["f1"]), (DATED, ["f2"])])
+    v.headline = "Asana's $12,000 migration ended last week, OpenAI says"
+    good = [(OPENED, ["f1"]), (DATED, ["f2"])]
+    out = verify(v, facts, spans, repair=[reply(good, headline="Asana's migration ended")])
+    assert out.headline == v.headline
+    assert json.loads(out.detail)["repair"]["time_rejected"][0]["where"] == "headline"
+    new = "Asana's $12,000 migration ended in March, OpenAI says"
+    assert verify(v, facts, spans, repair=[reply(good, headline=new)]).headline == new
+    REFUTED.add(new)
+    try:
+        out = verify(v, facts, spans, scores={new: 0.01}, repair=[reply(good, headline=new)])
+    finally:
+        REFUTED.clear()
+    assert out.headline == v.headline and json.loads(out.detail)["headline"]["final"] == "pass"
+
+
+def test_a_habit_asks_for_no_repair(asana):
+    facts, spans = asana
+    line = "Asana's team reads last night's messages with Codex."
+    facts = {**facts, "f2": replace(facts["f2"], text=line, figures=[])}
+    spans = {**spans, 2: Span(2, line)}
+    out = verify(framed([(OPENED, ["f1"]), (line, ["f2"])]), facts, spans)   # no repair to pop
+    assert json.loads(out.detail)["repair"] == {"attempted": False}
+    assert not out.sentences[1].deleted and is_advised(out.sentences[1]) == [False]
+
+
+def test_the_writer_keeps_a_timed_line_unless_the_rewrite_is_the_same_line_dated():
+    facts = [Fact("f2", "The vote on the hospital sale is on Thursday.", "event", [2])]
+    line = "The vote on the hospital sale is tomorrow."
+    for new, used in (("The vote on the hospital sale is on Thursday.", True),
+                      ("The vote is on Thursday.", False),
+                      ("The vote on the hospital sale is on Friday.", False),
+                      ("The vote on the hospital sale is coming.", False)):
+        stub = Stub(draft([(line, ["f2"])], headline="Vote due"),
+                    {"sentences": [{"index": 0, "text": new}]})
+        v = wr.write_variant("s1", "full", facts, title="t", call=stub, source=NEWS)
+        assert v.sentences[0].text == (new if used else line), new
+        assert ("tomorrow" in v.detail) is not used
 
 
 def test_a_surname_left_unintroduced_is_recorded_not_deleted(asana):

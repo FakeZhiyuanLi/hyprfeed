@@ -71,9 +71,11 @@ the frame in front, a line in someone else's voice that names no one is
 recorded (frame_speaker_unnamed), and the frame is put in front of the first
 fact sentence that survives, AFTER deletion, so a deleted opening never takes
 it along. A time relative to the article's day (deictic_time: tomorrow, this
-week, the week before last) is blocking where the words can mean nothing
-else, so it is repaired once and then deleted; today, and the rest where
-they may not be the article's day, are advisory. A surname credited before
+week, the week before last) is advisory: it never blocks or deletes a line.
+Where the words read as the article's day the repair is asked for a date,
+once, and its line is used only when it keeps everything else the line said
+and passes; otherwise the line ships as it was (_time_requests,
+_keep_timed_lines, _time_repairs_only). A surname credited before
 any surviving line gives the full name, and a claim of the frame's party
 that follows someone else's without naming it again, are recorded in detail
 (surname_unintroduced, frame_return_unnamed). So is an allegation that ships
@@ -694,17 +696,17 @@ def _frame_defects(sentence: Sentence, facts: dict[str, Fact], spans: dict[int, 
 
 def _deictic_defects(text: str) -> list:
     """deictic_time: a day- or week-scale time relative to the day the
-    article ran (checks.spoken.deictic_times). BLOCKING (repaired once, then
-    deleted) only for one that can mean nothing else
-    (checks.spoken.deictic_certain): "the recipe most teams use today", "the
-    workers of tomorrow", "asks whether they worked last week" are advisory,
-    and "the last week of August" is not one at all."""
+    article ran (checks.spoken.deictic_times). ADVISORY, always: whether
+    "last week" counts from the article's day or from a habit or an event
+    the line gives is a reading, and each version of it was wrong about some
+    true line. _time_requests asks for a date where it reads as the
+    article's."""
     from hyperfeed.checks import spoken
     from hyperfeed.checks.prose import Defect
     found = spoken.deictic_times(text)
     if not found:
         return []
-    return [Defect("deictic_time", bool(spoken.deictic_certain(text)),
+    return [Defect("deictic_time", False,
                    f"says {', '.join(found)}, relative to the day the article ran, and the "
                    f"story is heard on a later day: give the date the facts give, or leave "
                    f"the time out")]
@@ -1486,6 +1488,142 @@ def _undo_holes(before: Variant, after: Variant) -> list[dict]:
     return out
 
 
+# ------------------------------------------------- times and the repair
+
+
+def _time_requests(units: list[_Unit]) -> list[dict]:
+    """What the repair is asked about times: one item per line whose time
+    reads as relative to the article's day (checks.spoken.deictic_certain).
+    Not defects: a line keeps its verdict whatever the repair does."""
+    from hyperfeed.checks import spoken
+    return [{"where": u.label, "check": d.check, "detail": d.detail}
+            for u in units if spoken.deictic_certain(u.sentence.text)
+            for d in _deictic_defects(u.sentence.text)]
+
+
+def _time_rewrite(old: Sentence, new: Sentence, facts: dict[str, Fact]) -> bool:
+    """May `new` stand in for `old`, a line that passed and says a deictic
+    time? The same line but for the time, on at least the same facts. Not
+    for a pronoun subject, whose verdict rests on the line before it."""
+    from hyperfeed.checks import spoken
+    return (new.type == old.type and set(old.fact_ids) <= set(new.fact_ids)
+            and not has_pronoun_subject(old.text)
+            and spoken.time_rewrite_problem(
+                old.text, new.text, [facts[f] for f in new.fact_ids if f in facts]) is None)
+
+
+def _keep_timed_lines(units: list[_Unit], before: Variant, after: Variant,
+                      facts: dict[str, Fact]) -> tuple[list[tuple[str, Sentence, Sentence]], list[dict]]:
+    """The repair ran for some other defect. A line that passed and says a
+    deictic time may have been reworded or dropped on the way, because the
+    repair is told to place nothing by the article's day. Keep such a line:
+    a rewrite of it that says the same with a date stands for now
+    (_time_rewrite), and anything else is undone, the line back where it was.
+    Changes `after`. Returns the rewrites that stand, as (part, new line,
+    line that passed), for the next round to undo if they fail, and a record
+    of what was put back."""
+    from hyperfeed.checks import spoken
+    swapped: list[tuple[str, Sentence, Sentence]] = []
+    undone: list[dict] = []
+    for u in units:
+        old = u.sentence
+        if u.defects or not spoken.deictic_times(old.text):
+            continue
+        if u.part == "headline":
+            if after.headline == before.headline:
+                continue
+            new = Sentence(0, after.headline, "fact", list(old.fact_ids))
+            if _time_rewrite(old, new, facts):
+                swapped.append(("headline", new, old))
+            else:
+                undone.append({"where": u.label, "text": after.headline})
+                after.headline = before.headline
+            continue
+        was = getattr(before, "bullets" if u.part == "bullet" else "sentences")
+        now = getattr(after, "bullets" if u.part == "bullet" else "sentences")
+        same = next((s for s in now if s.text == old.text), None)
+        if same is not None:
+            same.type, same.fact_ids = old.type, list(old.fact_ids)
+            continue
+        taken = {id(n) for _, n, _ in swapped}
+        new = next((s for s in now if s.repaired and id(s) not in taken
+                    and _time_rewrite(old, s, facts)), None)
+        if new is not None:
+            swapped.append((u.part, new, old))
+            continue
+        back = Sentence(0, old.text, old.type, list(old.fact_ids))
+        ratio = lambda a, b: difflib.SequenceMatcher(None, _sub_tokens(a), _sub_tokens(b)).ratio()  # noqa: E731
+        # What the reply made of it: the line nearest it in words, or the one
+        # on its facts when it alone was on those.
+        alone = sum(set(o.fact_ids) == set(old.fact_ids) for o in was) == 1
+        near = [s for s in now if s.repaired and id(s) not in taken
+                and (max(was, key=lambda o: ratio(o.text, s.text)) is old
+                     and ratio(old.text, s.text) >= 0.5
+                     or alone and set(s.fact_ids) == set(old.fact_ids))]
+        if near:
+            worse = max(near, key=lambda s: ratio(old.text, s.text))
+            undone.append({"where": u.label, "text": worse.text})
+            now[next(k for k, s in enumerate(now) if s is worse)] = back
+        else:
+            undone.append({"where": u.label, "text": None})
+            # Beside the neighbour that is still there, else at its own place.
+            k = next(k for k, s in enumerate(was) if s is old)
+            texts = [s.text for s in now]
+            if k and was[k - 1].text in texts:
+                at = texts.index(was[k - 1].text) + 1
+            elif k + 1 < len(was) and was[k + 1].text in texts:
+                at = texts.index(was[k + 1].text)
+            else:
+                at = min(k, len(now))
+            now.insert(at, back)
+        for k, s in enumerate(now):
+            s.idx = k
+    return swapped, undone
+
+
+def _undo_failed_times(units: list[_Unit], current: Variant,
+                       swapped: list[tuple[str, Sentence, Sentence]]) -> list[dict]:
+    """A dated line that fails where the line it replaced passed: that line
+    comes back with the verdicts it passed with."""
+    out = []
+    for part, new, old in swapped:
+        u = units[0] if part == "headline" else next(u for u in units if u.sentence is new)
+        if u.sentence.verdicts["final"] != FAIL:
+            continue
+        out.append({"where": u.label, "text": u.sentence.text,
+                    "failed": list(u.sentence.verdicts["blocking"])})
+        s = u.sentence
+        s.text, s.type, s.fact_ids, s.repaired = old.text, old.type, list(old.fact_ids), False
+        s.verdicts, u.defects = copy.deepcopy(old.verdicts), []
+        if part == "headline":
+            current.headline = old.text
+    return out
+
+
+def _time_repairs_only(units: list[_Unit], before: Variant, reply: Variant,
+                       facts: dict[str, Fact]) -> Variant | None:
+    """The repair ran for times alone, on a story that passed: take from its
+    reply only those lines, each where it says the same with the time mended
+    (_time_rewrite), and nothing else it changed. None when it has none."""
+    from hyperfeed.checks import spoken
+    out, changed = copy.deepcopy(before), False
+    for u in units:
+        old = u.sentence
+        if not spoken.deictic_certain(old.text):
+            continue
+        if u.part == "headline":
+            if _time_rewrite(old, Sentence(0, reply.headline, "fact", list(old.fact_ids)), facts):
+                out.headline, changed = reply.headline, True
+            continue
+        part = "bullets" if u.part == "bullet" else "sentences"
+        new = next((s for s in getattr(reply, part) if s.repaired and _time_rewrite(old, s, facts)), None)
+        if new is not None:
+            getattr(out, part)[old.idx] = Sentence(old.idx, new.text, old.type, list(new.fact_ids),
+                                                   repaired=True)
+            changed = True
+    return out if changed else None
+
+
 # ------------------------------------------------------------------ entry
 
 
@@ -1637,14 +1775,35 @@ def verify_variant(variant: Variant, facts: dict[str, Fact], spans: dict[int, Sp
     story_level = _check_round(units, facts, spans, round_no=1, **kw)
     problems = _problems(units, story_level)
     repair_record: dict[str, Any] = {"attempted": False}
-    if problems:
+    times = _time_requests(units)
+    if problems or times:
         before = _snapshot(units)
-        repaired, repair_record = _repair(current, facts, spans, problems, call)
+        passed = (current, units, story_level)
+        repaired, repair_record = _repair(current, facts, spans, problems + times, call)
         repair_record["draft_before"] = before
+        swapped: list[tuple[str, Sentence, Sentence]] = []
+        if repaired is not None and problems:
+            swapped, undone = _keep_timed_lines(units, current, repaired, facts)
+            if undone:
+                repair_record["time_rejected"] = undone
+        elif repaired is not None:
+            repaired = _time_repairs_only(units, current, repaired, facts)
+            if repaired is None:
+                repair_record.update(accepted=False, reason="no line came back the same but for "
+                                                            "its time")
         if repaired is not None:
             current = repaired
             units = _units(current)
             story_level = _check_round(units, facts, spans, round_no=2, **kw)
+            if not problems and (story_level or any(u.defects for u in units)):
+                # Asked for a date alone, on a story that passed: it may not
+                # cost that story anything.
+                current, units, story_level = passed
+                repair_record.update(accepted=False, reason="the story passed before its times "
+                                                            "were mended and not after")
+            failed = _undo_failed_times(units, current, swapped)
+            if failed:
+                repair_record["time_undone"] = failed
 
     head = units[0]
     detail: dict[str, Any] = {"headline": head.sentence.verdicts, "repair": repair_record,
