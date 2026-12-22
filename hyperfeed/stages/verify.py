@@ -1485,17 +1485,17 @@ def _same_line(text: str) -> str:
 
 def _unframe(variant: Variant) -> None:
     """A stored story already spoken with its frame (the mutation harness
-    re-verifies a verified story): its first fact sentence without the frame,
-    so it is checked as the writer wrote it and framed once at the end."""
+    re-verifies a verified story): each sentence that opens with the frame
+    loses it, so it is checked as the writer wrote it and framed once at the
+    end. Any sentence, not only the first: a mutation may insert a line
+    before the framed one."""
     from hyperfeed.checks import spoken
     if not (variant.frame or "").strip():
         return
-    first = next((s for s in variant.sentences if s.type == "fact" and not s.deleted), None)
-    if first is None:
-        return
-    rest = spoken.decompose(variant.frame.strip(), first.text)
-    if rest is not None:
-        first.text = rest
+    for s in variant.sentences:
+        rest = spoken.decompose(variant.frame.strip(), s.text)
+        if rest is not None:
+            s.text = rest
 
 
 def _speak_frame(variant: Variant, frame: str, detail: dict) -> None:

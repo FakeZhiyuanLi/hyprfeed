@@ -340,6 +340,7 @@ def test_an_allegation_aired_without_its_response_gets_the_response_added():
     assert stub.calls[1]["schema"]["properties"]["added"]["items"]["properties"]["fact_ids"][
         "items"]["enum"] == ["f2"]
     assert [s.fact_ids for s in v.sentences] == [["f1"], ["f2"], ["f3"]]
+    assert "added the response (f2) as sentence 1" in v.detail
     # An added line that cites no response is not used, and the gap is recorded.
     stub = Stub(draft(lines, headline="Navatek won $30 million in contracts"), {"added": []})
     v = wr.write_variant("s1", "full", facts, title="t", call=stub, source=NEWS)
@@ -436,9 +437,14 @@ def test_the_frame_is_spoken_before_the_first_surviving_line(asana):
     assert out.sentences[0].text == FRAME + " Asana removed Enzyme in two weeks with Codex."
     assert out.sentences[0].verdicts["framed"]["text"].startswith("Asana removed")
     assert json.loads(out.detail)["frame"]["sentence"] == 0
-    # Re-verified (the mutation harness does), it is not framed twice.
+    # Re-verified (the mutation harness does), it is not framed twice, even
+    # with a line inserted before the framed one.
     again = verify(out, facts, spans)
     assert again.sentences[0].text == out.sentences[0].text
+    moved = framed([("Asana's migration cost about $12,000.", ["f2"]),
+                    (out.sentences[0].text, ["f1"])])
+    again = verify(moved, facts, spans)
+    assert [s.text.count(FRAME) for s in again.sentences] == [1, 0]
     # A deleted opening does not take the frame with it.
     first = "Asana removed Enzyme in two weeks with Codex."
     REFUTED.add(first)

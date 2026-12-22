@@ -767,6 +767,7 @@ def _repair_credits(reply: dict, offered: list[Fact], title: str, kind: str,
             + sentences[at:]
         missing = []
         problems = line_problems(sentences, facts, party, speakers)
+        reply = dict(reply, _added=f"added the response ({', '.join(ids)}) as sentence {at}")
     return dict(reply, sentences=sentences), problems, frame, fproblems, missing
 
 
@@ -846,6 +847,8 @@ def write_variant(story_id: str, kind: str, facts: list[Fact], *, title: str,
                                     f"({', '.join(missing)})")
                 problems += [reply.pop(k) for k in ("_page_fault", "_credit_fault")
                              if k in reply]
+                if "_added" in reply:
+                    notes.append(reply.pop("_added"))
                 reply.pop("source_frame", None)
                 if frame:
                     reply, dropped = _drop_frame_sentences(reply, party)

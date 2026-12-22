@@ -201,12 +201,15 @@ def frame_problems(frame: str, party: str, genre: str, allowed: Sequence[str] = 
 _FRAME_VOCAB = frozenset("""a an the this that these is it it's its their his her our own
 of from by about for on in with and as to what which follows following comes come here
 account accounts story stories piece article post posts blog announcement announcements
-update report reports research paper write-up writeup customer customers case study
+update report reports reported research paper write-up writeup customer customers case study
 studies product products work company organisation organization using uses use used
 tells told telling says said say writes wrote written published publishes issued issues
 press release releases statement opinion column columns columnist op-ed oped commentary
 essay argues argued argue reporting describes described describe sets out lays unsigned
-signed showcase s""".split())
+signed showcase s how one ones some any that where when who whom whose at into over
+under behind inside across through more than all both each every other another such
+very just only also then there which while not no can could will would has have had was
+were be been being are am team teams staff people describing describes telling shows""".split())
 
 
 def fallback_frame(party: str, genre: str) -> str:
@@ -431,7 +434,8 @@ if __name__ == "__main__":
     assert frame_problems("This is OpenAI's own post. It says this.", "OpenAI", "vendor_post", [])
     assert frame_problems("This is an opinion column by Leander Schaerlaeckens, who wrote a book "
                           "about US men's soccer.", "Leander Schaerlaeckens", "opinion", [])
-    for ok_frame in ("This story is OpenAI's own account, published by OpenAI.",
+    for ok_frame in ("This is OpenAI's own account of how one customer uses its product.",
+                     "This story is OpenAI's own account, published by OpenAI.",
                      "OpenAI tells this story about a customer using its products.",
                      "This account comes from Liquid AI, reporting on its own work.",
                      "What follows is OpenAI's own account, published by OpenAI."):
