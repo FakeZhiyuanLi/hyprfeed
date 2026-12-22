@@ -328,7 +328,8 @@ def test_the_writer_is_told_to_credit_by_voice_carry_credit_and_keep_the_stakes(
 
 def test_a_run_of_uncredited_vendor_claims_is_credited_in_place():
     # Trial 2, QAH: eight spoken lines of Multiverse Computing's own results
-    # stated as fact. One credit may carry to the next sentence, no further.
+    # stated as fact. fix7/frame: a credit reaches the lines that go straight
+    # on in the same voice, and a line in another voice ends that run.
     facts = [Fact("f1", "Kiro now offers the GPT-5.6 models.", "event", [1], status="available"),
              Fact("f2", "GPT-5.6 Terra completed tasks at roughly 82% lower cost.", "figure", [2],
                   voice="publisher", attribution="OpenAI"),
@@ -339,16 +340,18 @@ def test_a_run_of_uncredited_vendor_claims_is_credited_in_place():
                   "type": "fact", "fact_ids": ["f2"]},
                  {"text": "GPT-5.6 delivers more useful work from every token.", "type": "fact",
                   "fact_ids": ["f3"]},
+                 {"text": "Kiro now offers the GPT-5.6 models to everyone.", "type": "fact",
+                  "fact_ids": ["f1"]},
                  {"text": "GPT-5.6 Terra completed tasks at roughly 82% lower cost.", "type": "fact",
                   "fact_ids": ["f2"]}]
     draft = reply(headline="Kiro now offers the GPT-5.6 models", bullets=[], sentences=sentences)
-    fixed = {"sentences": [{"index": 3, "text": "OpenAI says Terra did it at roughly 82% lower cost."}]}
+    fixed = {"sentences": [{"index": 4, "text": "OpenAI says Terra did it at roughly 82% lower cost."}]}
     stub = Stub(draft, fixed)
     v = wr.write_variant("s1", "full", facts, title="GPT-5.6 in Kiro", call=stub)
     assert [c["name"] for c in stub.calls] == ["write_full", "write_credit"]
     enum = stub.calls[1]["schema"]["properties"]["sentences"]["items"]["properties"]["index"]["enum"]
-    assert enum == [3], "sentence 2 rides on sentence 1's credit; sentence 3 does not"
-    assert v.sentences[3].text.startswith("OpenAI says") and v.sentences[2].text.startswith("GPT")
+    assert enum == [4], "sentence 2 goes on in OpenAI's voice; sentence 3 ends that run"
+    assert v.sentences[4].text.startswith("OpenAI says") and v.sentences[2].text.startswith("GPT")
     assert not v.detail
 
 

@@ -410,7 +410,8 @@ def with_genre(source: Source) -> Source:
     # "news" is a default, and the model's own reading of a first-party post
     # must not be overruled by it.
     genre = meta.genre if meta.genre in ("opinion", "interview", "press_release") else ""
-    return replace(source, genre=genre, author=meta.author, origin=meta.origin)
+    return replace(source, genre=genre, author=meta.author, origin=meta.origin,
+                   column=meta.column)
 
 
 FIRST_PARTY_GENRES = ("vendor_post", "customer_story")
