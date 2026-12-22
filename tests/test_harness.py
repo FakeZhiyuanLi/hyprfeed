@@ -1,5 +1,5 @@
 """The eval harness, offline: two synthetic packets through the REAL stages and
-checks with the model, FactCG and Granite stubbed. Proves the run files and
+checks with the model and FactCG stubbed. Proves the run files and
 summary come out, mutation recall is computed, and diff/promote apply the
 promotion rule."""
 
@@ -62,10 +62,11 @@ def supported(premise: str, claim: str) -> bool:
 
 
 class Stubs:
-    """The model, FactCG and Granite. Every call is recorded through the
+    """The model (the reader included) and FactCG. Every call is recorded through the
     harness's recorder, the way the real gateway and verifiers do."""
 
-    def __init__(self, fail_write: Exception | None = None):
+    def __init__(self, fail_write: Exception | None = None, passing: float = 0.9):
+        self.passing = passing      # FactCG's score for a supported line
         self.names: list[str] = []
         self.fail_write = fail_write
 
@@ -101,15 +102,16 @@ class Stubs:
                                else "judgment"} for it in items]}
         if name == "repair":
             raise gateway.BadJSON("stub repair declines", "")
+        if name == "read":
+            article, line = user.rsplit("\nLine to check: ", 1)
+            ok = supported(article.split("\n\nLine spoken before: ")[0], line)
+            return {"assertions": [{"assertion": line, "evidence": [1] if ok else [],
+                                    "verdict": "stated" if ok else "not_stated"}]}
         raise AssertionError(f"unexpected call {name}")
 
     def factcg(self, pairs, *, recorder=None):
         self._record(recorder, "verify.factcg", "factcg")
-        return [0.9 if supported(p, c) else 0.1 for p, c in pairs]
-
-    def granite(self, document, claim, *, recorder=None):
-        self._record(recorder, "verify.granite", "granite")
-        return {"supported": supported(document, claim), "raw": "stub", "seconds": 0.01}
+        return [self.passing if supported(p, c) else 0.1 for p, c in pairs]
 
     def health(self, *, recorder=None):
         self._record(recorder, "verify.health", "health")
@@ -129,7 +131,6 @@ def evaldir(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "CITATION_WINDOW", 1)
     monkeypatch.setattr(config, "FACTCG_SUPPORTED", 0.5)
     monkeypatch.setattr(config, "FACTCG_BORDERLINE", (0.35, 0.65))
-    monkeypatch.setattr(config, "GRANITE_NIGHTLY_CAP", 40)
     prior = [Fact("p1", "Harbor Robotics will ship its Tern 3 arm in March.", "claim", [])]
     packet_lib.save_packets([
         _packet("pkt-a", ["regular", "tech"], SPANS_A),
@@ -140,7 +141,7 @@ def evaldir(tmp_path, monkeypatch):
 
 def _run(stubs: Stubs, **kw):
     lines: list[str] = []
-    run_dir = harness.run(call=stubs.call, factcg=stubs.factcg, granite=stubs.granite,
+    run_dir = harness.run(call=stubs.call, factcg=stubs.factcg,
                           health=stubs.health, forward_calls=None, log=lines.append, **kw)
     return run_dir, lines
 
@@ -177,7 +178,11 @@ def test_run_writes_packet_files_and_summary(evaldir):
     assert m["usage"]["llm"]["prompt_tokens"] == 100 * len(stubs.names)
     assert m["usage"]["verifier"]["attempts"] > 0
     assert len(summary["config_hash"]) == 16
-    assert summary["config"]["verifier_models"] == {"factcg": {"repo": "stub"}, "granite": {"repo": "stub"}}
+    # The host still serves Granite; a run does not depend on it.
+    assert summary["config"]["verifier_models"] == {"factcg": {"repo": "stub"}}
+    assert summary["config"]["purposes"]["read"]["max_tokens"] == 6000
+    assert "verify.READER_SYSTEM" in summary["config"]["prompts"]
+    assert "granite" not in m and any(line.startswith("run ") and "reader {" in line for line in lines)
     assert summary["config"]["purposes"]["extract"]["model"] == config.PURPOSES["extract"].model
     assert files.read_json(run_dir / "manifest.json")["config_hash"] == summary["config_hash"]
     # Slim call log: no prompts in the run directory.
@@ -358,11 +363,26 @@ def test_unknown_packet_id_is_refused(evaldir):
         _run(Stubs(), packet_ids=["nope"])
 
 
-def test_granite_off_spends_no_granite(evaldir):
-    stubs = Stubs()
-    run_dir, _ = _run(stubs, use_granite=False, with_mutations=True)
-    summary = files.read_json(run_dir / "summary.json")
-    assert summary["granite_budget"]["used"] == 0 and summary["metrics"]["granite"]["checks"] == 0
+def test_a_mutation_run_asks_the_reader_about_a_line_once(evaldir):
+    stubs = Stubs(passing=0.6)      # borderline: every line is the reader's
+    asked = []
+    call = stubs.call
+
+    def spy(purpose, messages, schema, *, name, recorder=None, **kw):
+        if name == "read":
+            asked.append(messages[1]["content"])
+        return call(purpose, messages, schema, name=name, recorder=recorder, **kw)
+    stubs.call = spy
+    run_dir, _ = _run(stubs, with_mutations=True, samples=2)
+    assert asked and len(asked) == len(set(asked))     # across variants, samples and mutations
+    assert all(t.startswith("Article, published by example.test, titled 'Harbor ships Tern 3':\n[1] ")
+               for t in asked)
+    r = files.read_json(run_dir / "summary.json")["per_sample"][0]["reader"]
+    assert r["asked"] > 0 and r["asked"] == r["rescued"] + r["confirmed"] + r["refused"] + r["failed"]
+    assert sum(m["reader"]["checks"] for m in files.read_json(run_dir / "summary.json")["per_sample"]) \
+        == len(asked)
+    muts = files.read_json(run_dir / "packets" / "pkt-a.json")["mutations"]
+    assert muts and all("reader" in m and "granite" not in m for m in muts if not m.get("error"))
 
 
 # ------------------------------------------------------------- pure parts
@@ -392,8 +412,7 @@ def test_novelty_shares_over_the_smaller_fact_and_folds_plurals():
                                "claim", [1]), prior)
 
 
-def test_caches_do_not_resend_and_refund_granite_budget():
-    from hyperfeed.stages.verify import GraniteBudget
+def test_the_factcg_cache_does_not_resend():
     sent = []
     fc = harness.CachedFactCG(lambda pairs, recorder=None: sent.append(list(pairs)) or [0.5] * len(pairs),
                               recorder=None)
@@ -401,11 +420,50 @@ def test_caches_do_not_resend_and_refund_granite_budget():
     assert fc([("p", "a"), ("p", "c")]) == [0.5, 0.5]
     assert sent == [[("p", "a"), ("p", "b")], [("p", "c")]] and fc.hits == 1
 
-    budget = GraniteBudget(5)
-    g = harness.CachedGranite(lambda d, c, recorder=None: {"supported": True}, None, budget)
-    assert budget.take() and g("d", "c") == {"supported": True}
-    assert budget.take() and g("d", "c") == {"supported": True}
-    assert (budget.used, budget.remaining, g.hits) == (1, 4, 1)
+
+@pytest.mark.parametrize("verdicts,want", [
+    ({"factcg": 0.9, "reader": None}, {}),
+    ({"factcg": 0.2, "reader": {"ok": True}}, {"asked": 1, "rescued": 1}),
+    ({"factcg": 0.6, "reader": {"ok": True, "cached": True}}, {"asked": 1, "confirmed": 1, "memo_reused": 1}),
+    ({"factcg": 0.6, "reader": {"ok": False}}, {"asked": 1, "refused": 1}),
+    ({"factcg": 0.2, "reader": {"ok": False, "failure": "truncated: x"}}, {"asked": 1, "failed": 1}),
+    ({"factcg": 0.9, "reader": {"ok": True},
+      "deterministic": [{"check": "name_from_elsewhere", "blocking": False, "cleared_by": "reader"}]},
+     {"asked": 1, "rescued": 1, "names_cleared": 1}),
+    ({"factcg": 0.2, "reader": {"ok": True}, "reader_reread": {"ok": False}},
+     {"asked": 1, "rescued": 1, "reread": 1, "reread_refused": 1}),
+    ({"factcg": 0.2, "granite": {"supported": True}}, {}),       # a run made before the reader
+])
+def test_reader_outcomes(verdicts, want):
+    assert {k: n for k, n in harness.reader_outcomes(verdicts).items() if n} == want
+
+
+def test_an_alarm_the_reader_refused_is_the_models_catch():
+    both = ["name_from_elsewhere", "entailment"]
+    assert harness.caught_by(both, {"reader": {"ok": False}}) == ["model"]
+    assert harness.caught_by(["name_from_elsewhere"], {"reader": None}) == ["deterministic"]
+    assert harness.caught_by(both, {"granite": {"supported": False}}) == ["deterministic", "model"]
+    assert harness.caught_by(["name_unsourced"], {}) == ["deterministic"]
+
+
+def test_a_run_made_with_granite_still_reads_and_diffs():
+    """Baseline 7, the golden run, carries Granite verdicts and no reader."""
+    old = {"packet_id": "a", "sample": 1, "facts": [], "drafted": {"full": True},
+           "variants": [{"kind": "full", "dropped": "", "detail": "{}", "bullets": [], "sentences": [
+               {"verdicts": {"factcg": 0.2, "granite": {"supported": True, "cached": True}}},
+               {"verdicts": {"factcg": 0.3, "granite": "granite_skipped_budget"}}]}],
+           "usage": {"verify.granite": {"attempts": 2, "ok": 2, "seconds": 20.0}}}
+    m = harness.summarise([old])
+    assert m["granite"] == {"checks": 2, "skipped_budget": 1, "memo_reused": 1}
+    assert m["reader"]["asked"] == 0
+    stored = {"run_id": "old", "samples": 1, "granite_budget": {"cap": 40},
+              "metrics": {k: v for k, v in m.items() if k != "reader"}}
+    text = harness.format_report(stored)
+    assert "granite {'checks': 2" in text and "budget {'cap': 40}" in text and "reader" not in text
+    new = harness.summarise([dict(old, usage={"read": {"attempts": 1, "ok": 1}})])
+    d = harness.diff_summaries({"run_id": "new", "metrics": new}, stored)
+    assert d["regressions"] == []
+    assert "granite.checks: 2 -> None" in d["changes"] and "reader.checks: None -> 1" in d["changes"]
 
 
 def test_median_tree_counts_missing_ints_as_zero():
@@ -450,20 +508,6 @@ def test_a_failed_control_skips_mutations_without_killing_the_run(evaldir, monke
     assert a["mutation_control"]["error"]["kind"] == "budget_exhausted"
     assert a["mutations"] == [] and files.read_json(run_dir / "summary.json")
 
-
-
-def test_granite_cap_sets_the_run_budget(evaldir):
-    run_dir, _ = _run(Stubs(), granite_cap=1)
-    summary = files.read_json(run_dir / "summary.json")
-    assert summary["granite_budget"]["cap"] == 1 and summary["args"]["granite_cap"] == 1
-    assert summary["granite_budget"]["used"] <= 1
-    with pytest.raises(harness.HarnessError):
-        _run(Stubs(), granite_cap=-1)
-
-
-def test_default_granite_cap_is_the_nightly_cap(evaldir):
-    run_dir, _ = _run(Stubs())
-    assert files.read_json(run_dir / "summary.json")["granite_budget"]["cap"] == 40
 
 
 def test_mutation_floor_reports_and_fails_a_class_that_went_silent():

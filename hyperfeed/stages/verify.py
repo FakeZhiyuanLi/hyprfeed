@@ -53,24 +53,28 @@ Steps, per round (verify_variant runs at most two rounds):
      more than the subject (decontext_drift), the spoken text is scored too
      and the lower score stands. (Step 2 now rejects such a rewrite, so this
      is a second line of defence.)
-  4. Granite Guardian on FactCG fails and on scores inside
-     config.FACTCG_BORDERLINE, while the nightly budget lasts. When Granite
-     runs its verdict is final: unsupported if FactCG failed and Granite
-     agrees, or if Granite fails a borderline pass. With the budget spent,
-     FactCG's verdict stands and the verdict says "granite_skipped_budget".
-     One exception: Granite may not overrule a FactCG FAIL on a sentence
-     that credits its claim to a party its cited spans do not credit
-     (checks.credit, advisory, verdicts["credit_swap"]). Granite reads a
-     credit frame as decoration: all eight wrong rescues in baseline 6's 146
-     put a claim on the wrong party or changed its scope.
-  5. Speaker context (fix7/premise, _with_context). A line that fails on
-     entailment ALONE, when it credits the publisher by name or its premise
-     speaks as we outside a quotation, is scored once more with the byline
-     (and who we is) in front of its premise. FactCG AND Granite must both
-     pass it. A second look only: no line that passes today is touched. The
-     preceding line is never put in a premise: every way of adding it that
-     was measured lent support to labelled-false lines.
-  6. Causal links (fix7/premise, _check_causal_links). A passing fact line
+  4. The reader (_Reader), the second and last look at a line: the writer's
+     model with reasoning ON, given the WHOLE article as numbered sentences,
+     its publisher and title, the line spoken just before (none for the
+     opening, the headline and bullets) and the line as SPOKEN. It breaks the
+     line into assertions and says for each whether the article states it, and
+     where. Accepted only when every assertion is stated, at least one has
+     evidence and every number it gives is an article sentence. It is asked
+     about a line FactCG failed or scored inside config.FACTCG_BORDERLINE, and
+     about one that name_from_elsewhere blocks (an alarm, not a veto: the
+     check was wrong on all 16 lines it deleted in baseline 8), and only when
+     nothing else blocks the line. Its answer is final for both: accepted,
+     both blocks go and the name is kept as an advisory record; refused, the
+     line blocks as "entailment" and the repair is told which assertion
+     failed. Every other check keeps its veto. A failing line that has a hole
+     where a name was, states an allegation as fact or carries an unbound
+     credit (_NO_RESCUE_CHECKS) is not sent and stays failed. A credit_swap
+     line IS sent: it was barred while the second judge was Granite, which
+     read a credit as decoration, and the record stays. A headline is asked
+     about only when neither of its citations passes without it. The answer is
+     about one pair of lines: when a later deletion takes away the line
+     before, an accepted line is read again with the one now before it.
+  5. Causal links (fix7/premise, _check_causal_links). A passing fact line
      that joins two things with a causal connective (an opening "Because X,
      Y" included) whose two sides no source sentence holds together, each
      side known by its rarest article words, is asked about in one batched
@@ -96,7 +100,7 @@ ProPublica story lost the senator's denial for an "in an email" the source
 never says).
 
 A hole where a name was (name_dropped: "at a facility in.") asks for the
-repair and bars a Granite rescue of a line FactCG failed. It deletes nothing
+repair and bars the reader's rescue of a line FactCG failed. It deletes nothing
 itself: a line that passes ships with the advisory recorded. A repair that
 makes a hole is a failed repair of that line: the line before the repair
 comes back and is re-checked, so it is deleted if it still fails.
@@ -114,7 +118,7 @@ the page once.
 
 Then ONE informed repair: every blocking defect is sent to the model as DATA
 next to the draft (never phrased as text to copy), the reply must survive a
-prompt-echo check, and steps 1-6 re-run on it. Whatever still fails is
+prompt-echo check, and steps 1-5 re-run on it. Whatever still fails is
 deleted (deleted=True, delete_reason); a pronoun-subject sentence whose
 antecedent was deleted is deleted with it, because its spoken referent just
 changed, unless it still resolves without that line (antecedent_survives:
@@ -127,8 +131,9 @@ variant as "unverifiable".
 Correctness fails CLOSED: a failed decontext call blocks the sentences it
 should have resolved, an opening pronoun with no line before it blocks, the
 fallback keeps the lower of its two scores, an empty premise is
-unsupported, and a story-level
-blocking defect that cannot be pinned to a sentence drops the variant.
+unsupported, a reader reply that is malformed or cut off blocks its line,
+and a story-level blocking defect that cannot be pinned to a sentence drops
+the variant.
 Verifier and transport errors propagate: a story that could not be checked
 must not look like one that passed.
 
@@ -142,6 +147,7 @@ import copy
 import difflib
 import json
 import re
+import time
 from dataclasses import dataclass, field
 from collections.abc import Sequence
 from typing import Any, Callable
@@ -157,6 +163,7 @@ from hyperfeed.records import (BYLINE_SPAN_ID, SENTENCE_TYPES, Fact, Sentence, S
 DECONTEXT_PURPOSE = "repair"
 REPAIR_PURPOSE = "repair"
 CAUSAL_PURPOSE = "repair"
+READ_PURPOSE = "read"
 HEADLINE_MAX_CHARS = 120
 MAX_BULLETS = 3
 # A defect detail this long or longer, found verbatim in repaired text, means
@@ -504,24 +511,6 @@ def introduced_name_span_ids(spoken: str, standalone: str, spans: dict[int, Span
     return out
 
 
-# --------------------------------------------------------------------- budget
-
-
-class GraniteBudget:
-    """Granite checks left tonight. Shared across every variant in a run."""
-
-    def __init__(self, remaining: int | None = None):
-        self.remaining = config.GRANITE_NIGHTLY_CAP if remaining is None else remaining
-        self.used = 0
-
-    def take(self) -> bool:
-        if self.remaining <= 0:
-            return False
-        self.remaining -= 1
-        self.used += 1
-        return True
-
-
 # ------------------------------------------------------------ check hooks
 # The checks package is imported at call time so this module loads without it;
 # tests patch these three hooks.
@@ -544,7 +533,7 @@ def _credit_defects(sentence: Sentence, facts: dict[str, Fact], spans: dict[int,
     see credit.attribution_unbound_defects, advisory otherwise) and
     column_outlet_credit (blocking when the column's author is known and the
     article never credits its outlet itself). An advisory attribution_unbound
-    still stops Granite overruling a FactCG fail, as credit_swap does."""
+    still bars the reader's rescue of a FactCG fail (_NO_RESCUE_CHECKS)."""
     if sentence.type != "fact":
         return []
     from hyperfeed.checks import credit
@@ -564,8 +553,8 @@ def _spoken_defects(sentence: Sentence, facts: dict[str, Fact], *,
     """fix7/frame. On a fact sentence or bullet, against its cited facts:
     name_dropped (checks.spoken.dropped_name, a gap where the fact has a
     name: asks for the repair) and allegation_uncredited (every cited fact is
-    an allegation and the line says it as fact). Both advisory, and neither
-    lets Granite overrule a FactCG fail. A headline's citation is
+    an allegation and the line says it as fact). Both advisory, and either
+    bars the reader's rescue of a FactCG fail. A headline's citation is
     an estimate, so a hole in it is read against every fact, and it is not
     asked whose allegation it states."""
     if sentence.type != "fact":
@@ -584,14 +573,14 @@ def _spoken_defects(sentence: Sentence, facts: dict[str, Fact], *,
     return out
 
 
-# Advisory defects that still stop Granite overruling a FactCG fail. Over
-# the 481 labelled Granite rescues of baselines 5-7, attribution_unbound
-# (blocking or not) fired on 26, all labelled unsupported. An unsigned
-# column's "X reports" is not here: it fired on 4, and 3 were labelled
-# supported.
+# Advisory defects that bar a second look at a line FactCG failed: the reader
+# is never asked, so the line fails. Over the 481 labelled rescues of
+# baselines 5-7, attribution_unbound (blocking or not) fired on 26, all
+# labelled unsupported. An unsigned column's "X reports" is not here: it fired
+# on 4, and 3 were labelled supported.
 # allegation_uncredited: a charge someone makes, spoken as fact. FactCG
-# scored the two the review built 0.07 and 0.17, and Granite rescued both.
-# name_dropped: a gap in the sentence, which Granite reads over.
+# scored the two the review built 0.07 and 0.17.
+# name_dropped: a gap in the sentence, which a model reads over.
 _NO_RESCUE_CHECKS = ("attribution_unbound", "allegation_uncredited", "name_dropped")
 # Advisory defects that ask for the repair all the same.
 _REPAIR_CHECKS = ("name_dropped",)
@@ -626,13 +615,11 @@ def _credit_swap(sentence: Sentence, facts: dict[str, Fact], spans: dict[int, Sp
 # credit followed by the line (checks.spoken.framed_claim), which is what a
 # line carrying that credit itself was always checked as. speaker_swap reads
 # it that way instead of bare; attribution_unbound, column_outlet_credit and
-# credit_swap (where it gates Granite) add the framed reading to the bare
-# one; and a line in someone else's voice that names no one is recorded
+# credit_swap add the framed reading to the bare one; and a line in someone else's voice that names no one is recorded
 # (frame_speaker_unnamed, advisory). The frame's party is always one the
 # byline names, so the reading equals the line with that owner's credit in
-# it. FactCG and Granite score the line as spoken, without the frame: a
-# credit is the deterministic checks' to judge, and Granite reads one as
-# decoration. First-person checks read the line as spoken too: under a
+# it. FactCG and the reader judge the line as spoken, without the frame (the
+# reader is told the publisher). First-person checks read the line as spoken too: under a
 # frame a narrator who says "we" is still the narrator.
 
 
@@ -1095,209 +1082,220 @@ def _check_causal_links(units: list[_Unit], spans: dict[int, Span], call: Callab
         u.defects.append({"check": "causal_link", "blocking": True, "detail": detail})
 
 
-# ------------------------------------------------------ speaker context
-# fix7/premise. FactCG and Granite see only the cited source sentences, so
-# they cannot tell who is speaking. Baseline 7 deleted Harvey's own "Harvey
-# Tenet is a Kimi K3 base that we post-trained" written as "...that Harvey
-# post-trained", and "OpenAI says each proposed change is then reviewed" of
-# OpenAI's own customer story: true lines, failed for a speaker the premise
-# never names. A line that fails on entailment ALONE gets one more look with
-# the byline in front of its premise. Only a second look, never the first: a
-# line that passes today is untouched, and the context can only keep a line,
-# not delete one. Narrow on purpose, because every context measured lent
-# support to false lines (FactCG grows lenient as its premise grows):
-#   - The byline goes in only when the line credits the publisher by name, or
-#     its premise speaks as we, us or our outside a quotation (then it also
-#     says who we is). A byline is a fact of the source, not of the extractor,
-#     whose credits are where wrong attributions start.
-#   - The PRECEDING line is never added. Replayed on the labelled baseline
-#     5-7 entailment deletions, its text, its cited sentences or the two
-#     lines scored together put 13, 24 and 25 of 36 labelled-false lines at
-#     or over FactCG's bar (2 without it), against 24, 30 and 33 of 72 true
-#     ones (9 without it): no better than a coin at telling them apart.
-#     "Hugging Face says ..." borrowed the line before's wrong credit, and
-#     the hedge-dropped Gemini figure the sentence that carries it.
-#   - A hedge in the source sentence the line rests on that the line drops
-#     (was becoming a blocker, said as had become one) gets no second look:
-#     neither model sees a hedge, and the byline let that line score 0.75.
-#     Nor does one that turns a plan, hope or forecast into a done deed (we
-#     plan to, we will, expects to, said as did), read in the source text
-#     and in the cited fact's status: the byline lifted all of those over
-#     both models' bars when only third-person forms were listed.
-#   - A credit_swap line gets none either (Granite reads credit frames as
-#     decoration), and the second look needs BOTH models: FactCG at
-#     config.FACTCG_SUPPORTED and Granite, whatever FactCG scored.
+# ------------------------------------------------------------ the reader
+# The second look. FactCG sees only the cited sentences, so it fails a true
+# line whose support, speaker or referent sits elsewhere in the article. The
+# reader is the writer's model with reasoning ON, given the WHOLE article,
+# its publisher and the line spoken before. Measured on 700 labelled lines
+# (~/data/hyperfeed-eval/second-reader, 2026-12-22) against Granite Guardian
+# on the cited sentences, which it replaced: it accepts all 88 true lines the
+# old pair deleted and 215 of 222 it kept, and refuses 29 of 48 real errors
+# Granite approved and 254 of 267 planted ones. The prompt, the schema and
+# the acceptance rule are the measured ones, one line per call: batching was
+# not measured. Changing any of them means measuring again.
 
-_BYLINE_RE = re.compile(r"^This article was published by (.+)\.$")
-_QUOTED_RE = re.compile(r"[\"\u201c][^\"\u201c\u201d]*[\"\u201d]")
-_FIRST_PLURAL_RE = re.compile(r"\b(?:we|us|our|ours|ourselves)\b", re.IGNORECASE)
-_CONTEXT_HEDGE_RE = re.compile(
-    r"\b(?:apparently|appear|appears|appeared|seem|seems|seemed|seemingly|reportedly|allegedly|"
-    r"likely|unlikely|probably|possibly|perhaps|may|might|could|about|around|roughly|"
-    r"approximately|nearly|almost|up\s+to|as\s+much\s+as|as\s+many\s+as|estimated|"
-    r"becoming|suggests|suggested|potentially)\b", re.IGNORECASE)
-# A plan, hope or forecast. These are compared as ONE class: a claim that
-# keeps any of them ("Harvey plans to" for "we will") keeps the source's
-# tense, and a claim with none of them says a plan was done. The base and
-# first-person forms are the point: the publisher's own voice says "we plan
-# to", "we hope to", "we will", and that is exactly the premise the byline
-# lifts both models on (review of fix7/premise: "Harvey post-trained" for
-# "we plan to post-train" went from FactCG 0.25 and Granite no to 0.68 and
-# yes). Listing only "plans to" and "expected" let all of them through.
-_FORWARD_RE = re.compile(
-    r"\b(?:will|would|shall|won't|wouldn't|soon|upcoming|eventually|planned|"
-    r"going\s+to|about\s+to|on\s+track\s+to|"
-    r"(?:plan|plans|planning|hope|hopes|hoped|hoping|intend|intends|intended|intending|"
-    r"aim|aims|aimed|aiming|want|wants|wanted|wanting|seek|seeks|sought|seeking|"
-    r"try|tries|tried|trying|attempt|attempts|attempted|attempting|set|prepare|prepares|"
-    r"threaten|threatens|threatened|threatening|"
-    r"preparing|propose|proposes|proposing|look|looks|looking)\s+to|"
-    r"expect|expects|expected|expecting|anticipate|anticipates|anticipated|forecast|"
-    r"forecasts|projected|intention|intentions|plans\s+for|considering|exploring|"
-    r"working\s+towards?|in\s+talks|in\s+the\s+process\s+of)\b|\b\w+'ll\b", re.IGNORECASE)
-# Statuses whose fact is not a done deed: a claim citing one must carry a
-# forward (proposed) or any hedge or forward (rumored) word to get the
-# second look. The extractor's status is the less reliable signal, so it is
-# used only to SKIP the second look, never to fail a line.
-_FORWARD_STATUSES = frozenset({"proposed", "rumored"})
-_RUMOR_RE = re.compile(r"\b(?:rumou?r\w*|reported(?:ly)?|reports?|allegedly|said\s+to|according)\b",
-                       re.IGNORECASE)
+READER_SYSTEM = """\
+You check one line of a news script against the article it was written from.
+You receive the whole article as numbered sentences, the line spoken just
+before (only to show what a pronoun or "that" in the line refers to), and the
+line to check.
+
+First work out from the line before what every pronoun, "that" or short name
+in the line refers to. A listener hears only those two lines: if the line
+before makes "it" one thing, the line is about that thing, even when the
+article says the same of something else.
+
+Then break the line into every separate thing it asserts: who or what did it,
+what happened, to whom, each figure with its unit and what it measures, each
+time and place, each cause, how sure or how complete it is said to be, how
+many or which ones it covers, and who is credited with saying it. For each
+one give:
+- assertion: the thing asserted, in a few words, with pronouns replaced.
+- evidence: the numbers of the article sentences that say it. Empty when none
+  do.
+- verdict: stated when those sentences say the same thing, in any wording.
+  contradicted when the article says something different: another person,
+  another figure or unit, a plan where the line says done, may where the line
+  says will, a process under way where the line says finished, some where the
+  line says all. not_stated when the article does not say it, says it of
+  someone or something else, or only gives its parts without the link the
+  line makes between them.
+
+Credits. The publisher named above the article may be credited with anything
+the article itself says; that is stated. Anyone else may be credited only
+with what the article reports that party as saying, claiming, finding or
+writing; what the article says about a party in its own voice is not that
+party's statement. In a post, "we" is the party that published it.
+
+Do not refuse a line for being shorter than the article, for leaving out a
+detail that does not change what it says, or for using other words.
+"""
+
+READER_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "assertions": {
+            "type": "array", "minItems": 1, "maxItems": 14,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "assertion": {"type": "string"},
+                    "evidence": {"type": "array", "items": {"type": "integer"}, "maxItems": 8},
+                    "verdict": {"type": "string", "enum": ["stated", "contradicted", "not_stated"]},
+                },
+                "required": ["assertion", "evidence", "verdict"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["assertions"],
+    "additionalProperties": False,
+}
+
+# The one blocking check the reader may clear. It is an alarm, not a veto: it
+# was wrong on all 16 lines it deleted in baseline 8 ("Governor Newsom" for
+# the article's "Gov. Gavin Newsom").
+ALARM_CHECK = "name_from_elsewhere"
+_PUBLISHED_BY_RE = re.compile(r"\bpublished by (.+)\.$")
+# What a refusal shows the repair: per failed assertion, this many of the
+# article sentences it pointed to, each cut at this many characters.
+_EVIDENCE_SENTENCES = 2
+_EVIDENCE_CHARS = 200
 
 
-def _forward(text: str) -> str | None:
-    m = _FORWARD_RE.search((text or "").replace("\u2019", "'"))
-    return " ".join(m.group(0).lower().split()) if m else None
+def _article_ids(spans: dict[int, Span]) -> list[int]:
+    return [i for i in sorted(spans) if i != BYLINE_SPAN_ID]
 
 
-def publisher_context(claims: Sequence[str], ids: Sequence[int], spans: dict[int, Span]) -> str:
-    """The speaker context put in front of a premise for the second look, or
-    "": the byline when a claim names its publisher, plus who we is when the
-    premise speaks as we, us or our outside a quotation. Nothing when the
-    byline is already in the premise or there is none."""
+def reader_messages(before: str, line: str, spans: dict[int, Span], title: str = "") -> list[dict]:
+    """The reader's two messages. The publisher is the one the byline (span 0)
+    names; the byline itself is no article sentence and gets no number."""
     byline = spans.get(BYLINE_SPAN_ID)
-    m = _BYLINE_RE.match(byline.text) if byline is not None else None
-    if m is None or BYLINE_SPAN_ID in ids:
-        return ""
-    publisher = m.group(1).strip()
-    we = any(_FIRST_PLURAL_RE.search(_QUOTED_RE.sub(" ", spans[i].text))
-             for i in ids if i in spans)
-    if we:
-        return (f"{byline.text} In it, we, us and our mean {publisher} unless a quotation "
-                f"says otherwise.")
-    named = re.compile(rf"(?<!\w){re.escape(publisher)}(?!\w)", re.IGNORECASE)
-    return byline.text if any(named.search(c) for c in claims) else ""
+    m = _PUBLISHED_BY_RE.search(byline.text) if byline is not None else None
+    head = ("Article" + (f", published by {m.group(1)}" if m else "")
+            + (f", titled {title!r}" if title else ""))
+    article = "\n".join(f"[{i}] {spans[i].text}" for i in _article_ids(spans))
+    return [{"role": "system", "content": READER_SYSTEM},
+            {"role": "user", "content": f"{head}:\n{article}\n\nLine spoken before: "
+                                        f"{before or '(none)'}\nLine to check: {line}"}]
 
 
-def dropped_hedges(claim: str, premise_texts: Sequence[str]) -> list[str]:
-    """Hedge words the claim leaves out, of every premise sentence it rests
-    on: each sharing at least half as many content words with the claim as
-    the sentence sharing the most (and at least two). Not the best match
-    alone: "Codex helped Asana's engineers remove Enzyme, ... that had become
-    a blocker" matches the removal sentence best and takes its blocker from
-    the next one, which says was becoming. A plan, hope or forecast
-    (_FORWARD_RE) counts as kept when the claim carries any of them."""
-    c = _retrieval_tokens(claim)
-    if not c or not premise_texts:
-        return []
-    shared = [(len(c & _retrieval_tokens(t)), t) for t in premise_texts]
-    top = max(n for n, _ in shared)
-    low = " ".join((claim or "").lower().split())
-    forward_kept = _forward(claim) is not None
-    out = set()
-    for n, t in shared:
-        if n < 2 or 2 * n < top:
-            continue
-        for h in _CONTEXT_HEDGE_RE.findall(t):
-            h = " ".join(h.lower().split())
-            if not re.search(rf"\b{re.escape(h)}\b", low):
-                out.add(h)
-        f = _forward(t)
-        if f is not None and not forward_kept:
-            out.add(f)
-    return sorted(out)
+def reader_accepts(assertions: Sequence[dict], spans: dict[int, Span]) -> bool:
+    """Every assertion is stated, at least one points at the article, and
+    every number it points at is an article sentence."""
+    ids = set(_article_ids(spans))
+    return (all(a["verdict"] == "stated" for a in assertions)
+            and any(a["evidence"] for a in assertions)
+            and all(set(a["evidence"]) <= ids for a in assertions))
 
 
-def unhedged_status(claims: Sequence[str], fact_ids: Sequence[str],
-                    facts: dict[str, Fact]) -> list[str]:
-    """Statuses of the cited facts that are not done deeds (proposed,
-    rumored) which some claim states without a forward word (or, for
-    rumored, any hedge): the same hardening dropped_hedges looks for in the
-    source text, read off the extracted fact."""
-    out = set()
-    for fid in fact_ids:
-        f = facts.get(fid)
-        status = getattr(f, "status", None)
-        if status not in _FORWARD_STATUSES:
-            continue
-        for c in claims:
-            if _forward(c) is not None:
-                continue
-            if status == "rumored" and (_CONTEXT_HEDGE_RE.search(c) or _RUMOR_RE.search(c)):
-                continue
-            out.add(status)
-    return sorted(out)
+@dataclass
+class _Reader:
+    """The reader for one story: the article, and a memo of its answers keyed
+    by (line before, line), so an unchanged line is not asked twice."""
+    call: Callable
+    spans: dict[int, Span]
+    title: str = ""
+    memo: dict[tuple[str, str], dict] = field(default_factory=dict)
+
+    def __call__(self, before: str, line: str) -> dict:
+        """{"ok", "assertions", "seconds"}, with "failure" when the reply was
+        malformed or cut off (never ok: correctness fails closed; remembered
+        like any answer, so a line is not asked again until it passes) and
+        "cached" when it came from the memo. Transport errors propagate."""
+        key = (before, line)
+        if key in self.memo:
+            return dict(self.memo[key], cached=True)
+        started = time.monotonic()
+        try:
+            reply = self.call(READ_PURPOSE, reader_messages(before, line, self.spans, self.title),
+                              READER_SCHEMA, name="read")
+            out = {"ok": reader_accepts(reply["assertions"], self.spans),
+                   "assertions": reply["assertions"]}
+        except BAD_OUTPUT as exc:
+            out = {"ok": False, "assertions": [], "failure": f"{exc.kind}: {str(exc)[:200]}"}
+        self.memo[key] = dict(out, seconds=round(time.monotonic() - started, 1))
+        return dict(self.memo[key])
 
 
-def _with_context(scored: list[tuple[_Unit, str, list[str]]], spans: dict[int, Span],
-                  facts: dict[str, Fact], *, factcg: Callable, granite: Callable, budget: GraniteBudget,
-                  granite_memo: dict, alts: dict) -> None:
-    """The second look (see the comment above publisher_context) for each
-    unit whose ONLY blocking defect is entailment. Records
-    verdicts["speaker_context"] whenever a context was built."""
-    todo: list[tuple[_Unit, str, str, list[str]]] = []
-    for u, text, claims in scored:
-        v = u.sentence.verdicts
-        if [d["check"] for d in u.defects] != ["entailment"] or v.get("credit_swap"):
-            continue
-        alt = alts.get(id(u))
-        if alt is not None and not alt.defects:
-            continue   # the opening citation passes this headline anyway
-        ids = v.get("premise_spans") or []
-        head = publisher_context(claims, ids, spans)
-        if not head:
-            continue
-        if len(f"{head} {text}".split()) > config.CONTEXT_PREMISE_MAX_WORDS:
-            continue   # FactCG refuses an over-long premise rather than truncating it
-        texts = [spans[i].text for i in ids if i in spans and i != BYLINE_SPAN_ID]
-        hedges = sorted(set().union(*(dropped_hedges(c, texts) for c in claims)))
-        if hedges:
-            v["speaker_context"] = {"context": head, "skipped": "drops a source hedge: "
-                                    + ", ".join(hedges)}
-            continue
-        status = unhedged_status(claims, u.sentence.fact_ids, facts)
-        if status:
-            v["speaker_context"] = {"context": head, "skipped": "states a fact the extractor "
-                                    "marked " + ", ".join(status) + " as done"}
-            continue
-        todo.append((u, head, f"{head} {text}", claims))
-    if not todo:
+def _clipped(text: str) -> str:
+    if len(text) <= _EVIDENCE_CHARS:
+        return text
+    return text[:_EVIDENCE_CHARS].rsplit(" ", 1)[0] + " ..."
+
+
+def failed_assertions(answer: dict, spans: dict[int, Span]) -> list[dict]:
+    """What a refusal rests on, as data for the repair: each assertion that is
+    not stated, or that points at no real sentence, with its verdict and the
+    article sentences it was read against."""
+    ids = set(_article_ids(spans))
+    return [{"assertion": a["assertion"],
+             "verdict": a["verdict"] if a["verdict"] != "stated" else "no such article sentence",
+             "article": [_clipped(spans[i].text) for i in a["evidence"] if i in ids]
+             [:_EVIDENCE_SENTENCES]}
+            for a in answer["assertions"]
+            if a["verdict"] != "stated" or not set(a["evidence"]) <= ids]
+
+
+def _wants_reader(u: _Unit, score: float) -> bool:
+    """Is this fact unit the reader's to judge? FactCG failed it or scored it
+    in config.FACTCG_BORDERLINE, or it carries ALARM_CHECK; and nothing else
+    blocks it. A _NO_RESCUE_CHECKS advisory bars a line that would need
+    rescuing. Read BEFORE FactCG's own defect is added."""
+    blocking = {d["check"] for d in u.defects}
+    if blocking - {ALARM_CHECK}:
+        return False
+    failing = score < config.FACTCG_SUPPORTED or bool(blocking)
+    if failing and any(d["check"] in _NO_RESCUE_CHECKS
+                       for d in u.sentence.verdicts.get("deterministic") or []):
+        return False
+    lo, hi = config.FACTCG_BORDERLINE
+    return failing or lo <= score <= hi
+
+
+def _headline_settled(primary: _Unit, alt: _Unit, wants: set[int]) -> bool:
+    """Do the headline's two citations settle it without the reader? The
+    reader reads the whole article, so it answers for the LINE, not for one
+    citation: it is asked only when neither citation passes on its own, and
+    never when the bullets' citation failed on content (_rescuable)."""
+    if id(primary) not in wants and not _rescuable(primary):
+        return True   # passed outright, or a content veto the reader cannot lift
+    return id(alt) not in wants and not alt.defects
+
+
+def _apply_reader(u: _Unit, answer: dict, spans: dict[int, Span]) -> None:
+    """The reader's answer is final for entailment and for ALARM_CHECK.
+    Accepted: both blocks go, and the alarm stays in the record as advisory
+    (cleared_by). Refused: the line blocks as "entailment", with what failed
+    as data for the repair, and the alarm keeps blocking."""
+    v = u.sentence.verdicts
+    v["reader"] = answer
+    if answer["ok"] != (v["factcg"] >= config.FACTCG_SUPPORTED):
+        v["disagreement"] = True  # queued for owner labelling
+    others = [d for d in u.defects if d["check"] != "entailment"]
+    if answer["ok"]:
+        v["entailment"] = SUPPORTED
+        for d in v["deterministic"]:
+            if d["check"] == ALARM_CHECK and d["blocking"]:
+                d.update(blocking=False, cleared_by="reader")
+        u.defects = [d for d in others if d["check"] != ALARM_CHECK]
         return
-    pairs = [(t, c) for _, _, t, claims in todo for c in claims]
-    scores = list(factcg(pairs))
-    if len(scores) != len(pairs):
-        raise RuntimeError(f"factcg returned {len(scores)} scores for {len(pairs)} pairs")
-    k = 0
-    for u, head, text, claims in todo:
-        score, claim = min((float(scores[k + n]), c) for n, c in enumerate(claims))
-        k += len(claims)
-        record: dict[str, Any] = {"context": head, "factcg": round(score, 4), "granite": None}
-        u.sentence.verdicts["speaker_context"] = record
-        if score < config.FACTCG_SUPPORTED:
-            continue
-        key = (text, claim)
-        if key in granite_memo:
-            g = dict(granite_memo[key], cached=True)
-        elif budget.take():
-            g = granite(text, claim)
-            g = {"supported": bool(g["supported"]), "raw": g.get("raw"), "seconds": g.get("seconds")}
-            granite_memo[key] = g
-        else:
-            record["granite"] = "granite_skipped_budget"
-            continue
-        record["granite"] = g
-        if g["supported"]:
-            u.sentence.verdicts["entailment"] = SUPPORTED
-            u.defects = [d for d in u.defects if d["check"] != "entailment"]
+    v["entailment"] = UNSUPPORTED
+    failed = failed_assertions(answer, spans)
+    if answer.get("failure"):
+        detail = f"the line could not be checked against the article ({answer['failure']})"
+    elif failed:
+        detail = "the article does not support everything the line asserts; see failed"
+    else:
+        detail = "no article sentence was found that says what the line asserts"
+    u.defects = others + [{"check": "entailment", "blocking": True,
+                           "detail": detail + _swap_note(v), **({"failed": failed} if failed else {})}]
+
+
+def _swap_note(v: dict) -> str:
+    """What credit_swap or a _NO_RESCUE_CHECKS advisory said, for the repair."""
+    notes = (v.get("credit_swap") or []) + (v.get("no_rescue") or [])
+    return "; the sentence " + "; ".join(notes) if notes else ""
 
 
 # ----------------------------------------------------------- decontext
@@ -1498,25 +1496,16 @@ def _decontextualise(units: list[_Unit], call: Callable) -> None:
 
 
 def _check_round(units: list[_Unit], facts: dict[str, Fact], spans: dict[int, Span], *,
-                 call: Callable, factcg: Callable, granite: Callable,
-                 budget: GraniteBudget, round_no: int,
-                 granite_memo: dict | None = None,
+                 call: Callable, factcg: Callable, reader: _Reader, round_no: int,
                  offered: list[str] | None = None, published: str = "",
                  frame_party: str = "", article_text: str = "",
                  causal_memo: dict | None = None) -> list[dict]:
-    """Run steps 1-4 on every unit. Fills each sentence's verdicts and
-    returns the story-level blocking defects that name no sentence.
-
-    granite_memo carries Granite verdicts between the rounds of one story:
-    the repair round re-checks every sentence, and an unchanged (premise,
-    claim) pair must not spend the nightly budget twice."""
-    if granite_memo is None:
-        granite_memo = {}
+    """Run steps 1-5 on every unit. Fills each sentence's verdicts and
+    returns the story-level blocking defects that name no sentence."""
     if causal_memo is None:
         causal_memo = {}
     alts = {id(u): _Unit("headline", Sentence(0, u.sentence.text, "fact", list(u.alt_fact_ids)))
             for u in units if u.part == "headline" and u.alt_fact_ids}
-    primary_of = {id(a): u for u in units for a in [alts.get(id(u))] if a is not None}
     every = units + list(alts.values())
     runs = frame_runs([u.sentence for u in units if u.part == "sentence"], facts,
                       frame_party) if frame_party else {}
@@ -1597,7 +1586,7 @@ def _check_round(units: list[_Unit], facts: dict[str, Fact], spans: dict[int, Sp
         u.sentence.verdicts["premise_spans"] = ids
         text = " ".join(spans[i].text for i in ids)
         if not text:
-            u.sentence.verdicts.update(factcg=None, granite=None, entailment=UNSUPPORTED)
+            u.sentence.verdicts.update(factcg=None, reader=None, entailment=UNSUPPORTED)
             u.defects.append({"check": "entailment", "blocking": True,
                               "detail": "no cited source sentences to check against"})
             continue
@@ -1660,66 +1649,42 @@ def _check_round(units: list[_Unit], facts: dict[str, Fact], spans: dict[int, Sp
                                      f"source does not clearly support it (FactCG {v['factcg']}): "
                                      f"{worst}. Make it a fact sentence citing the facts it "
                                      f"rests on, or cut what it asserts")})
-    lo, hi = config.FACTCG_BORDERLINE
-    for u, text, at in scored:
+    wants: set[int] = set()
+    for u, _, at in scored:
         score, claim = min((float(scores[i]), pairs[i][1]) for i in at)
         v = u.sentence.verdicts
         v["factcg"] = round(score, 4)
         if len(at) > 1:
             v["factcg_claim"] = claim
-        factcg_ok = score >= config.FACTCG_SUPPORTED
-        borderline = lo <= score <= hi
-        v["granite"] = None
-        verdict = SUPPORTED if factcg_ok else UNSUPPORTED
-        wants_granite = (not factcg_ok or borderline) and not u.defects
+        v["reader"] = None
+        if _wants_reader(u, score):
+            wants.add(id(u))
+        if score >= config.FACTCG_SUPPORTED:
+            v["entailment"] = SUPPORTED
+            continue
+        v["entailment"] = UNSUPPORTED
         under = (frame_party,) if frame_party and u.part == "sentence" else ()
-        swap = _credit_swap(u.sentence, facts, spans, *under) if not factcg_ok else []
-        if not factcg_ok and not swap:
-            swap = [d["detail"] for d in v.get("deterministic") or []
-                    if d.get("check") in _NO_RESCUE_CHECKS]
+        swap = _credit_swap(u.sentence, facts, spans, *under)
         if swap:
-            # Granite reads a credit frame as decoration and cannot be
-            # trusted to overrule FactCG on a claim put on the wrong party.
             v["credit_swap"] = swap
-            wants_granite = False
-        primary = primary_of.get(id(u))
-        if primary is not None and not _rescuable(primary):
-            # The headline's other citation already settled it (passed, or
-            # failed on a content veto): this one cannot change the verdict,
-            # so it must not spend tonight's Granite budget.
-            wants_granite = False
-        if wants_granite:
-            key = (text, claim)
-            if key in granite_memo:
-                g = granite_memo[key]
-                v["granite"] = dict(g, cached=True)
-            elif budget.take():
-                g = granite(text, claim)
-                g = {"supported": bool(g["supported"]), "raw": g.get("raw"),
-                     "seconds": g.get("seconds")}
-                granite_memo[key] = g
-                v["granite"] = dict(g)
-            else:
-                g = None
-                v["granite"] = "granite_skipped_budget"
-            if g is not None:
-                verdict = SUPPORTED if g["supported"] else UNSUPPORTED
-                if g["supported"] != factcg_ok:
-                    v["disagreement"] = True  # queued for owner labelling
-        v["entailment"] = verdict
-        if verdict == UNSUPPORTED:
-            detail = f"not supported by its cited source sentences (FactCG {v['factcg']}"
-            if isinstance(v["granite"], dict):
-                detail += ", Granite agrees"
-            if swap:
-                detail += "; the sentence " + "; ".join(swap)
-            u.defects.append({"check": "entailment", "blocking": True, "detail": detail + ")"})
+        barred = [d["detail"] for d in v["deterministic"] if d["check"] in _NO_RESCUE_CHECKS]
+        if barred:
+            v["no_rescue"] = barred
+        u.defects.append({"check": "entailment", "blocking": True,
+                          "detail": f"not supported by its cited source sentences "
+                                    f"(FactCG {v['factcg']})" + _swap_note(v)})
 
-    # fix7/premise: a line failing on entailment alone gets one more look with
-    # the speaker context in front of its premise (_with_context).
-    _with_context([(u, text, [pairs[i][1] for i in at]) for u, text, at in scored
-                   if id(u) not in primary_of], spans, facts, factcg=factcg, granite=granite,
-                  budget=budget, granite_memo=granite_memo, alts=alts)
+    # The reader: one question per line, headline and bullets on their own.
+    for u in units:
+        alt = alts.get(id(u))
+        if alt is not None and _headline_settled(u, alt, wants):
+            wants -= {id(u), id(alt)}
+    before: dict[int, str] = {}
+    for previous, u in zip([None, *spoken], spoken):
+        before[id(u)] = previous.sentence.text if previous is not None else ""
+    for u, _, _ in scored:
+        if id(u) in wants:
+            _apply_reader(u, reader(before.get(id(u), ""), u.sentence.text), spans)
 
     for u in units:
         alt = alts.get(id(u))
@@ -1781,6 +1746,10 @@ Rules:
 - Taking a name out leaves a whole sentence: never leave a gap
   where the name stood, a preposition with nothing after it or a verb with
   no subject.
+- A problem may carry failed: the parts of that line the article contradicts
+  or does not state, each with the article sentences read for it. Change
+  that part to what the facts say, or take it out, and keep the rest of the
+  line. The article sentences are evidence, never wording to copy.
 - headline: at most 120 characters. bullets: at most three, each citing its
   facts.
 """
@@ -1824,7 +1793,8 @@ def _draft_json(variant: Variant) -> dict:
 
 
 def _problems(units: list[_Unit], story_level: list[dict]) -> list[dict]:
-    out = [{"where": u.label, "check": d["check"], "detail": d["detail"]}
+    out = [{"where": u.label, "check": d["check"], "detail": d["detail"],
+            **({"failed": d["failed"]} if d.get("failed") else {})}
            for u in units for d in u.defects + [
                x for x in u.sentence.verdicts.get("deterministic") or []
                if x["check"] in _REPAIR_CHECKS]]
@@ -2097,6 +2067,20 @@ def antecedent_survives(s: Sentence, kept: list[Sentence], facts: dict[str, Fact
     return {"rewritten": standalone, "spoken": s.text}
 
 
+def _reread(s: Sentence, before: str, reader: _Reader) -> None:
+    """A line the reader accepted was read with the line before it, and that
+    line has been deleted: ask again with the line a listener now hears
+    before it ("" when it opens the story), and delete it when the answer
+    changes. Its decontext rewrite proves nothing here: the reader judged the
+    spoken line, so a rewrite FactCG failed may name the wrong subject."""
+    if not (s.verdicts.get("reader") or {}).get("ok"):
+        return
+    answer = s.verdicts["reader_reread"] = dict(reader(before, s.text), before=before)
+    if not answer["ok"]:
+        s.deleted = True
+        s.delete_reason = "antecedent_deleted"
+
+
 def headline_cut(text: str) -> str | None:
     """The headline stops mid-phrase at the length limit: what it ends on,
     or None. A schema maxLength makes a model stop AT the limit (baseline 6
@@ -2176,22 +2160,24 @@ def _surname_advisories(variant: Variant, facts: dict[str, Fact],
 
 def verify_variant(variant: Variant, facts: dict[str, Fact], spans: dict[int, Span], *,
                    call: Callable = gateway.json_call,
-                   factcg: Callable = verifiers.factcg, granite: Callable = verifiers.granite,
-                   granite_budget: GraniteBudget, published: str = "",
-                   article_text: str = "") -> Variant:
+                   factcg: Callable = verifiers.factcg, title: str = "", published: str = "",
+                   article_text: str = "", reader_memo: dict | None = None) -> Variant:
     """Check, repair once, re-check, delete what still fails, maybe drop.
 
     Returns a NEW Variant; the input is not mutated. Its `detail` holds
     a JSON record: headline verdicts, the repair (with the pre-repair draft
-    and its verdicts), story-level defects and the Granite budget left.
+    and its verdicts) and story-level defects. `title` is the article's, for
+    the reader; `reader_memo` holds its answers and may be shared by every
+    variant checked against the SAME article (the mutation harness does).
     """
     if variant.dropped:
         return variant
     current = copy.deepcopy(variant)
     frame = (current.frame or "").strip()
     _unframe(current)
-    kw = dict(call=call, factcg=factcg, granite=granite, budget=granite_budget,
-              granite_memo={}, offered=list(variant.fact_ids), published=published,
+    reader = _Reader(call, spans, title, reader_memo if reader_memo is not None else {})
+    kw = dict(call=call, factcg=factcg, reader=reader, offered=list(variant.fact_ids),
+              published=published,
               frame_party=(current.frame_party or "").strip() if frame else "",
               article_text=article_text, causal_memo={})
 
@@ -2210,8 +2196,7 @@ def verify_variant(variant: Variant, facts: dict[str, Fact], spans: dict[int, Sp
 
     head = units[0]
     detail: dict[str, Any] = {"headline": head.sentence.verdicts, "repair": repair_record,
-                              "story_defects": story_level,
-                              "granite_remaining": granite_budget.remaining}
+                              "story_defects": story_level}
     if variant.detail and not variant.detail.lstrip().startswith("{"):
         detail["write"] = variant.detail     # what the writer's repairs left (write.py)
     if head.sentence.verdicts["final"] == FAIL:
@@ -2263,6 +2248,8 @@ def verify_variant(variant: Variant, facts: dict[str, Fact], spans: dict[int, Sp
                 s.verdicts["antecedent_deleted_but"] = how
                 if how.get("rewritten"):
                     s.text = how["rewritten"]
+        if not s.deleted and previous is not None and previous.deleted:
+            _reread(s, kept[-1].text if kept else "", reader)
         previous = s
         if not s.deleted:
             kept.append(s)
@@ -2280,7 +2267,9 @@ def verify_variant(variant: Variant, facts: dict[str, Fact], spans: dict[int, Sp
                 s.deleted = True
                 s.delete_reason = "opening_lost"
                 continue
-            break
+            _reread(s, "", reader)
+            if not s.deleted:
+                break
 
     _speak_frame(current, frame, detail)
     if frame:
@@ -2326,9 +2315,8 @@ if __name__ == "__main__":
                  Sentence(1, "It costs $4,200.", "fact", ["f2"])])
 
     if "--live" in sys.argv:
-        # One real decontext call; verifiers stubbed (they live on rack1).
-        out = verify_variant(v, facts, spans, factcg=lambda pairs: [0.9] * len(pairs),
-                             granite=lambda d, c: {"supported": True}, granite_budget=GraniteBudget(0))
+        # One real decontext call; FactCG stubbed (it lives on rack1).
+        out = verify_variant(v, facts, spans, factcg=lambda pairs: [0.9] * len(pairs))
         for s in out.sentences:
             print(s.text, "->", s.verdicts.get("decontext"), s.verdicts.get("decontext_kind"))
         sys.exit(0)
@@ -2343,8 +2331,7 @@ if __name__ == "__main__":
         assert name == "decontext", name
         return {"items": [{"i": 0, "standalone": "The Tern 3 arm costs $4,200.", "kind": "claim"}]}
 
-    out = verify_variant(v, facts, spans, call=stub, factcg=lambda pairs: [0.9] * len(pairs),
-                         granite=lambda d, c: {"supported": True}, granite_budget=GraniteBudget())
+    out = verify_variant(v, facts, spans, call=stub, factcg=lambda pairs: [0.9] * len(pairs))
     assert not out.dropped and all(s.verdicts["final"] == PASS for s in out.sentences), out
     assert out.sentences[1].verdicts["decontext"] == "The Tern 3 arm costs $4,200."
     assert decontext_drift("It costs $4,000.", "The Tern 3 arm costs $4,200.") == ["4,000"]
