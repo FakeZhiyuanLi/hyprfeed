@@ -59,8 +59,8 @@ class Source:
     genre: str = ""          # one of GENRES, "" when not read (text.genre)
     author: str = ""         # the writer the article names (a column's author), or ""
     origin: str = ""         # the organisation that issued a republished release, or ""
-    column: str = ""         # what the page proves of an opinion piece (text.genre): "signed"
-                             # (labelled, and `author` is sure), "labelled", or "" (inferred)
+    column: str = ""         # "labelled" when the site itself calls the piece an opinion
+                             # column (text.genre), "" when that is only inferred
 
 
 @dataclass
@@ -132,9 +132,9 @@ class Variant:
     sentences: list[Sentence] = field(default_factory=list)
     dropped: str = ""        # "" or a drop kind: thin, undraftable, unverifiable, ...
     detail: str = ""
-    # fix7/frame: the lead-in spoken once before the first sentence of a story
-    # whose source is one party's own account (checks.spoken), and that party.
-    # Lines under it carry no credit of their own.
+    # fix7/frame: the fixed sentence spoken once before the first sentence of a
+    # story (checks.spoken.story_frame), and the party whose claims it credits
+    # ("" for a column whose author the lines name).
     frame: str = ""
     frame_party: str = ""
 

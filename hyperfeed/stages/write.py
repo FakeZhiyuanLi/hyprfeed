@@ -34,14 +34,15 @@ names its party there (credit-carry): baseline 6 shipped ~54 vendor and
 reported claims as plain fact only in a headline or bullet. A page defect
 earns ONE repair of the page in place, never a redraft of the spoken story.
 The spoken story earns ONE in-place repair (fix7/frame): the sentences that
-state a credited claim no credit reaches, that place an event relative to
-the article's day, that credit a surname before the full name, or that leave
-a hole where a name was; the source frame; and a response the story leaves out while it airs the
-allegation. A source is credited when it starts speaking and again only when
-the speaker changes, and a story whose source is one party's own account says
-so once, in a frame spoken before the first sentence (checks.spoken):
-baseline 7 opened all ten lines of asana-update with OpenAI says because a
-credit could carry one line and no further.
+state a credited claim no credit reaches, that credit a surname before the
+full name, or that leave a hole where a name was; and a response the story
+leaves out while it airs the allegation. A time relative to the article's day
+asks for nothing: verify records it. A source is credited when it starts
+speaking and again only when the speaker changes, and a story whose source is
+one party's own account says so once, in a fixed sentence the code puts before
+the first line (checks.spoken.story_frame): baseline 7 opened all ten lines of
+asana-update with OpenAI says because a credit could carry one line and no
+further. No line is rewritten by code: a credit the writer repeats stays.
 
 Bad output (schema violation, invalid JSON, truncation) earns ONE redraft that
 names the fault; then the variant is dropped as "undraftable". Transport
@@ -131,28 +132,25 @@ Rules for the telling:
   credited to the one it is credited to, named as the fact names them and
   with the verb the fact uses. Voice publisher: the article's own
   publisher, or an opinion piece's author, makes the claim, so it is said
-  to be theirs, by the source_frame when the story has one, and a
+  to be theirs, by the source sentence when that credits them, and a
   customer's view or result it reports stays inside that credit. No voice:
   the article states the fact itself; state it plainly, crediting no one.
 - Credit a source when it starts speaking, and again only when the speaker
   changes. Sentences that go on in the same speaker's voice carry no credit
   of their own; a sentence in someone else's voice names them. An
   allegation against someone is credited in its own sentence.
-- source_frame: when the Source line says the whole article is one party's
-  own account, write source_frame as one short sentence, spoken before the
-  story, that tells the listener whose account follows and what kind of
-  piece it is. It names that party once, as the Source line does, carries
-  no figure, refers to no one by he, she, his or her, and makes no claim of
-  its own. It is not one of the sentences, and no sentence repeats it. The
-  sentences of that party's account are under the frame and carry no credit
-  to that party, with two exceptions that name it: an allegation it makes,
-  and its first claim after anyone else has been credited. Anyone else the
-  account quotes or credits is named when they start speaking. When the
-  Source line gives no frame, source_frame is empty.
-- The story is heard on a later day than the article ran. Never place an
-  event relative to that day, with today, tonight, tomorrow, yesterday, or
-  this, last or next week: give the date the facts give, or leave the time
-  out.
+- The Source line may give a source sentence. It is spoken before the story,
+  so do not write it, repeat it or say again what kind of piece the article
+  is. When the Source line says it credits a party, the sentences of that
+  party's account carry no credit to it, with two exceptions that name it: an
+  allegation it makes, and its first claim after anyone else has spoken, by
+  name or not. Anyone else the account quotes or credits is named when they
+  start speaking. When it credits no one, credit every claim as its voice
+  says.
+- The story is heard on a later day than the article ran. Where the facts
+  give a date, say that date rather than today, tonight, tomorrow, yesterday,
+  or this, last or next week. Where they give none, keep the time as the fact
+  has it: a sentence without its time can say something else.
 - When the facts carry an allegation and a response to it, a story that
   airs the allegation also gives the response.
 - Keep every hedge and limit the fact has, in the headline and bullets as
@@ -205,14 +203,11 @@ def max_sentences(n_facts: int) -> int:
 
 
 def variant_schema(fact_ids: list[str]) -> dict:
-    """The reply shape for a writer offered `fact_ids` (enum of real ids).
-    source_frame is optional: a story with no frame may leave it out, and a
-    frame the source needs but the reply lacks is repaired in place."""
+    """The reply shape for a writer offered `fact_ids` (enum of real ids)."""
     cite = {"type": "string", "enum": list(fact_ids)}
     return {
         "type": "object",
         "properties": {
-            "source_frame": {"type": "string"},
             # No maxLength: a decoder held to one stops mid-word. The
             # ceiling is checked after the reply (headline_problem).
             "headline": {"type": "string", "minLength": 1},
@@ -260,7 +255,7 @@ def fact_lines(facts: list[Fact], recap: set[str], frame_party: str = "") -> str
         party = f.attribution or (f.speaker if voice == "quoted" else "") or ""
         if voice != "none" and party and frame_party and f.role != "allegation" \
                 and spoken.same_party(party, frame_party):
-            tags.append(f"voice {voice}, {party}'s own account, which the source_frame credits")
+            tags.append(f"voice {voice}, {party}'s own account, which the source sentence credits")
         elif voice != "none" and party:
             tags.append(f"voice {voice}, credited to {party}")
         if f.id in recap:
@@ -280,7 +275,7 @@ def user_prompt(title: str, kind: str, facts: list[Fact], recap: set[str],
     parts = [f"Story: {title}"]
     if source is not None:
         parts.append(spoken.source_line(source))
-    parts += ["", "Facts:", fact_lines(facts, recap, spoken.frame_party(source))]
+    parts += ["", "Facts:", fact_lines(facts, recap, spoken.story_frame(source)[1])]
     if kind == "update":
         parts += ["", UPDATE_RULES]
     return "\n".join(parts)
@@ -540,7 +535,8 @@ def spoken_credit_problems(sentences: list[tuple[str, str, list[str]]],
                 if frame_party and spoken.same_party(party, frame_party) \
                         and f.role != "allegation" and i not in back:
                     continue
-                if run and spoken.same_party(party, run) and f.role != "allegation":
+                if run and spoken.same_party(party, run) and f.role != "allegation" \
+                        and i not in back:
                     continue
                 out[i] = (f"sentence {i} states {f.id} as fact; it is {party}'s claim"
                           + (" and an allegation, which is credited in its own sentence"
@@ -561,39 +557,23 @@ def spoken_credit_problems(sentences: list[tuple[str, str, list[str]]],
     return out
 
 
-def redundant_credits(sentences: list[tuple[str, str, list[str]]], frame_party: str) -> list[int]:
-    """Lines under a frame that credit the frame's party again (measured,
-    never a gate: how a story sounds is the editorial review's)."""
-    if not frame_party:
-        return []
-    return [i for i, (text, kind, _ids) in enumerate(sentences)
-            if kind == "fact" and _CREDITS_RE.search(text or "") and names_party(text, frame_party)]
-
-
 def line_problems(sentences: list[dict], facts: dict[str, Fact], frame_party: str = "",
                   speakers: Iterable[str] = ()) -> dict[int, list[str]]:
     """Every spoken-line defect the writer repairs in place, by index: a
-    credit no credit reaches (spoken_credit_problems), a time relative to the
-    article's day (checks.spoken.deictic_problem, a request: it never costs
-    a line), a surname credited before
-    the full name is given (checks.spoken.unintroduced_surnames; the frame,
-    spoken first, introduces its party) and a hole where a name was
-    (checks.spoken.name_hole_problem).
+    credit no credit reaches (spoken_credit_problems), a surname credited
+    before the full name is given (checks.spoken.unintroduced_surnames) and a
+    hole where a name was (checks.spoken.name_hole_problem).
     `speakers` are full names the source binds to speech."""
     triples = [(x["text"], x["type"], x["fact_ids"]) for x in sentences]
     out: dict[int, list[str]] = {}
     for i, why in spoken_credit_problems(triples, facts, frame_party).items():
         out.setdefault(i, []).append(why)
     for i, x in enumerate(sentences):
-        d = spoken.deictic_problem(x["text"])
-        if d:
-            out.setdefault(i, []).append(f"sentence {i} {d}")
         h = spoken.name_hole_problem(x["text"], [facts[f] for f in x["fact_ids"] if f in facts])
         if h:
             out.setdefault(i, []).append(f"sentence {i} {h}")
     for i, why in spoken.unintroduced_surnames([x["text"] for x in sentences],
-                                               list(facts.values()), list(speakers),
-                                               intro=frame_party).items():
+                                               list(facts.values()), list(speakers)).items():
         out.setdefault(i, []).append(f"sentence {i} {why}")
     return out
 
@@ -669,20 +649,17 @@ def _repair_page(reply: dict, problems: list[str], offered: list[Fact], ids: lis
 
 CREDIT_REPAIR = """\
 The story below is final except what the reasons listed after it, as data,
-name: the numbered sentences listed, the source_frame when a reason names
-it, and one added sentence when a reason asks for one. Rewrite each listed
-sentence so that its reasons no longer hold, naming anyone it credits as
-the fact does, and change nothing else in it. A source_frame is one short
-sentence, and only that sentence, that names whose account the article is
-as the Source line does, says what kind of piece it is, and carries no
-figure. An added sentence is a fact sentence that gives the response the
-reason names, cites that response fact, and goes right after the sentence
-given as after.
+name: the numbered sentences listed, and one added sentence when a reason
+asks for one. Rewrite each listed sentence so that its reasons no longer
+hold, naming anyone it credits as the fact does, and change nothing else in
+it. An added sentence is a fact sentence that gives the response the reason
+names, cites that response fact, and goes right after the sentence given as
+after.
 """
 
 
-def credit_schema(indices: list[int], *, frame: bool = False,
-                  response_ids: list[str] | None = None, n_sentences: int = 0) -> dict:
+def credit_schema(indices: list[int], *, response_ids: list[str] | None = None,
+                  n_sentences: int = 0) -> dict:
     props: dict = {}
     required: list[str] = []
     if indices:
@@ -693,9 +670,6 @@ def credit_schema(indices: list[int], *, frame: bool = False,
                                      "text": {"type": "string", "minLength": 1}},
                       "required": ["index", "text"], "additionalProperties": False}}
         required.append("sentences")
-    if frame:
-        props["source_frame"] = {"type": "string", "minLength": 1}
-        required.append("source_frame")
     if response_ids:
         props["added"] = {
             "type": "array", "maxItems": 1,
@@ -726,67 +700,37 @@ def _count(problems: dict[int, list[str]]) -> int:
     return sum(len(v) for v in problems.values())
 
 
-def _time_rewrite_refused(sentence: dict, text: str, had: int, has: int,
-                          facts: dict[str, Fact]) -> str | None:
-    """Why a rewrite of a line with a deictic time is not used. The line's
-    time is a request, never a fault that costs it: a rewrite that mends
-    nothing else may only drop the time or give the cited facts' one date
-    (checks.spoken.time_rewrite_problem), and one that also mends a real
-    problem may bring in no other date (checks.spoken.ungrounded_date)."""
-    before = sentence["text"]
-    if not spoken.deictic_problem(before):
-        return None
-    cited = [facts[f] for f in sentence["fact_ids"] if f in facts]
-    if has - bool(spoken.deictic_problem(text)) >= had - 1:
-        return spoken.time_rewrite_problem(before, text, cited)
-    return spoken.ungrounded_date(before, text, cited)
-
-
 def _repair_credits(reply: dict, offered: list[Fact], title: str, kind: str,
                     recap: set[str], call: Callable, source: Source | None = None,
-                    party: str = "", frame: str = "") -> tuple[dict, dict[int, list[str]],
-                                                               str, list[str], list[str]]:
+                    party: str = "") -> tuple[dict, dict[int, list[str]], list[str]]:
     """One in-place repair of the spoken story: the sentences line_problems
-    lists, the source_frame when the source needs one and the draft's
-    cannot be used, and the response a story airing an allegation leaves out
+    lists, and the response a story airing an allegation leaves out
     (checks.spoken.missing_response). Nothing else changes. A rewrite is
     kept only when it lowers that sentence's problems and adds none
-    elsewhere, and, when all it mends is a time relative to the article's
-    day, only when the line keeps everything else it said and takes its date
-    from the facts it cites (_time_rewrite_refused); a frame only when it
-    passes checks.spoken.frame_problems; an added sentence only when it cites
-    a missing response. Returns the reply,
-    the line problems left, the frame, its problems left, and the responses
-    still missing."""
+    elsewhere; an added sentence only when it cites a missing response.
+    Returns the reply, the line problems left and the responses still
+    missing."""
     facts = {f.id: f for f in offered}
-    genre = source.genre if source is not None else ""
-    allowed = [f.text for f in offered] + [title]
-    outlets = [source.outlet] if source is not None and source.outlet else []
     speakers = _speakers(source)
     sentences = [dict(x) for x in reply["sentences"]]
     problems = line_problems(sentences, facts, party, speakers)
-    fproblems = spoken.frame_problems(frame, party, genre, allowed, outlets) if party else []
     missing = spoken.missing_response([x["fact_ids"] for x in sentences if x["type"] == "fact"],
                                       offered)
-    if not problems and not fproblems and not missing:
-        return reply, {}, frame, [], []
+    if not problems and not missing:
+        return reply, {}, []
     numbered = "\n".join(f"{i}: {x['text']}" for i, x in enumerate(sentences))
     reasons = [f"{i}: {why}" for i, whys in sorted(problems.items()) for why in whys]
-    reasons += [f"source_frame: {why}" for why in fproblems]
     if missing:
         reasons.append(f"added: the story airs an allegation and gives no response; facts "
                        f"{', '.join(missing)} carry the response")
     messages = [{"role": "system", "content": SYSTEM_PROMPT},
                 {"role": "user", "content": user_prompt(title, kind, offered, recap, source)
                  + "\n\n" + CREDIT_REPAIR + "\nStory:\n" + numbered
-                 + ("\nsource_frame: " + (frame or "(empty)") if party else "")
                  + "\nReasons: [" + "; ".join(reasons) + "]"}]
-    schema = credit_schema(sorted(problems), frame=bool(fproblems), response_ids=missing,
-                           n_sentences=len(sentences))
+    schema = credit_schema(sorted(problems), response_ids=missing, n_sentences=len(sentences))
     fixed, fault = _optional(call, PURPOSE, messages, schema, name="write_credit")
     if fixed is None:
-        return (dict(reply, _credit_fault=f"credit repair not run ({fault})"), problems, frame,
-                fproblems, missing)
+        return dict(reply, _credit_fault=f"credit repair not run ({fault})"), problems, missing
     for item in fixed.get("sentences", []):
         i = item["index"]
         if i not in problems:
@@ -794,14 +738,8 @@ def _repair_credits(reply: dict, offered: list[Fact], title: str, kind: str,
         trial = [dict(x) for x in sentences]
         trial[i]["text"] = item["text"].strip()
         after = line_problems(trial, facts, party, speakers)
-        if len(after.get(i, [])) < len(problems.get(i, [])) and _count(after) < _count(problems) \
-                and not _time_rewrite_refused(sentences[i], trial[i]["text"], len(problems[i]),
-                                              len(after.get(i, [])), facts):
+        if len(after.get(i, [])) < len(problems.get(i, [])) and _count(after) < _count(problems):
             sentences, problems = trial, after
-    if fproblems:
-        new = (fixed.get("source_frame") or "").strip()
-        if not spoken.frame_problems(new, party, genre, allowed, outlets):
-            frame, fproblems = new, []
     for item in fixed.get("added", [])[:1]:
         text = item["text"].strip()
         ids = [x for x in dict.fromkeys(item["fact_ids"]) if x in missing]
@@ -814,20 +752,20 @@ def _repair_credits(reply: dict, offered: list[Fact], title: str, kind: str,
         missing = []
         problems = line_problems(sentences, facts, party, speakers)
         reply = dict(reply, _added=f"added the response ({', '.join(ids)}) as sentence {at}")
-    return dict(reply, sentences=sentences), problems, frame, fproblems, missing
+    return dict(reply, sentences=sentences), problems, missing
 
 
-def _drop_frame_sentences(reply: dict, party: str) -> tuple[dict, list[str]]:
+def _drop_frame_sentences(reply: dict, who: str) -> tuple[dict, list[str]]:
     """A story with a frame does not also say whose account follows in a
     sentence of its own. fix7/frame's first trial wrote "This is an account
     from OpenAI ... and it says the following." as a context line; the
     verifier deleted it as an uncited claim, and the deletion cost the true
     opening after it. A context or transition sentence that cites nothing
-    and names the frame's party (which such sentences may not name anyway)
-    is dropped: the frame says it. Never the last sentence."""
+    and names whoever the frame names (`who`; such sentences may name no one
+    anyway) is dropped: the frame says it. Never the last sentence."""
     keep, dropped = [], []
     for x in reply["sentences"]:
-        if x["type"] != "fact" and not x["fact_ids"] and spoken._party_named(x["text"], party):
+        if x["type"] != "fact" and not x["fact_ids"] and spoken._party_named(x["text"], who):
             dropped.append(x["text"])
         else:
             keep.append(x)
@@ -849,14 +787,10 @@ def write_variant(story_id: str, kind: str, facts: list[Fact], *, title: str,
     verifier's to judge, not a reason to drop a story.
 
     fix7/frame: `source` (its genre, outlet, author and issuer) decides
-    whether the story takes a source frame and whose (checks.spoken). The
-    spoken story earns ONE in-place repair of its lines, its frame and a
-    missing response together (_repair_credits). A frame still unusable
-    after it is replaced by one built from the packet alone
-    (checks.spoken.fallback_frame), so a story from one party's own account
-    never ships without saying so. A line's own credit to the frame's party
-    is then left to the frame, except where the line needs it
-    (checks.spoken.strip_frame_credits)."""
+    whether the story takes a source frame and whose (checks.spoken
+    .story_frame). The code writes it; the writer is shown it. The spoken
+    story earns ONE in-place repair of its lines and a missing response
+    together (_repair_credits)."""
     if kind not in VARIANT_KINDS:  # a caller bug, not a drop
         raise ValueError(f"unknown variant kind {kind!r}; expected one of {VARIANT_KINDS}")
     offered = [f for f in facts if f.ok]
@@ -867,8 +801,7 @@ def write_variant(story_id: str, kind: str, facts: list[Fact], *, title: str,
     schema = variant_schema(ids)
     messages = [{"role": "system", "content": SYSTEM_PROMPT},
                 {"role": "user", "content": user_prompt(title, kind, offered, recap, source)}]
-    party = spoken.frame_party(source)
-    genre = source.genre if source is not None else ""
+    frame, party = spoken.story_frame(source)
     faults: list[str] = []
     for attempt in range(1, WRITE_ATTEMPTS + 1):
         try:
@@ -881,18 +814,10 @@ def write_variant(story_id: str, kind: str, facts: list[Fact], *, title: str,
                 if problems:
                     reply = _repair_page(reply, problems, offered, ids, title, kind, recap, call)
                     problems = page_problems(reply, by_id)
-                frame = (reply.get("source_frame") or "").strip() if party else ""
-                if spoken.column_outlet(party):
-                    # Who wrote the column is not proven: nothing the writer
-                    # could say of it would be checked.
-                    frame = spoken.fallback_frame(party, genre)
-                reply, lines, frame, fproblems, missing = _repair_credits(
-                    reply, offered, title, kind, recap, call, source, party, frame)
+                reply, lines, missing = _repair_credits(reply, offered, title, kind, recap, call,
+                                                        source, party)
                 problems += [why for i in sorted(lines) for why in lines[i]]
                 notes = []
-                if party and fproblems:
-                    notes.append("frame: " + "; ".join(fproblems) + " (built from the packet)")
-                    frame = spoken.fallback_frame(party, genre)
                 if missing:
                     problems.append(f"the story airs an allegation and gives no response "
                                     f"({', '.join(missing)})")
@@ -900,22 +825,13 @@ def write_variant(story_id: str, kind: str, facts: list[Fact], *, title: str,
                              if k in reply]
                 if "_added" in reply:
                     notes.append(reply.pop("_added"))
-                reply.pop("source_frame", None)
                 if frame:
-                    reply, dropped = _drop_frame_sentences(reply, party)
+                    reply, dropped = _drop_frame_sentences(reply, party or source.outlet)
                     if dropped:
                         notes.append("dropped a sentence that only introduced the source: "
                                      + " | ".join(dropped))
-                    stripped = spoken.strip_frame_credits(
-                        [(x["text"], x["type"], x["fact_ids"]) for x in reply["sentences"]],
-                        by_id, party, opinion=genre == "opinion")
-                    for i, new in stripped.items():
-                        reply["sentences"][i]["text"] = new
-                    if stripped:
-                        notes.append(f"{len(stripped)} spoken credit(s) to {party} left to the "
-                                     f"frame")
                 v = to_variant(story_id, kind, ids, reply)
-                v.frame, v.frame_party = frame, party if frame else ""
+                v.frame, v.frame_party = frame, party
                 if problems or notes:
                     v.detail = "; ".join((["page: " + "; ".join(problems)] if problems else [])
                                          + notes)
