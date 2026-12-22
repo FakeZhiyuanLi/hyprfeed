@@ -9,22 +9,12 @@ Code: `hyperfeed/eval/harness.py`. Packets: `hyperfeed/eval/packets.py`
 (stored in `$HYPERFEED_EVAL_DIR/packets/`, default `~/data/hyperfeed-eval/`).
 Mutations: `hyperfeed/eval/mutations.py`. Tests: `tests/test_harness.py`.
 
-## Before you run: the verifier tunnel
+## Before you run
 
-The harness calls oMLX on ms1 (extract, write, decontext, repair) and the
-verifier host on rack1 (FactCG and Granite Guardian). On ms1 the verifier is
-reached through an SSH tunnel. Start it and check it as described in
-[verifier.md](verifier.md#reach-it-from-ms1-development-tunnel):
-
-```sh
-pgrep -f '18090:10.80.72.166:8090' >/dev/null || \
-  ssh -f -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 \
-      -L 127.0.0.1:18090:10.80.72.166:8090 rack1
-curl -s http://127.0.0.1:18090/health | head -c 200; echo
-```
-
-A run calls `/health` first. If the verifier is unreachable or not healthy,
-the run stops before it writes anything (exit code 2).
+The harness calls one server: oMLX on ms1, for every model step (extract,
+write, repair, classify and read). It needs no other host and no tunnel. Runs
+before 2026-12-22 also used FactCG and Granite Guardian on rack1. Sections
+below that describe those runs mention both.
 
 oMLX on ms1 is shared with another project. Keep runs small unless you need
 the whole set.
@@ -35,7 +25,7 @@ All commands run on ms1 in `~/code/hyperfeed`.
 
 ```sh
 ~/.local/bin/uv run python -m hyperfeed.eval.harness run \
-    [--samples N] [--packets id,id] [--tags t,t] [--no-granite | --granite-cap N] [--mutations]
+    [--samples N] [--packets id,id] [--tags t,t] [--mutations]
 ```
 
 - `--packets`: comma-separated packet ids. List them with
@@ -44,14 +34,6 @@ All commands run on ms1 in `~/code/hyperfeed`.
   `v1_failure`, `update`, `regular`, `sports`).
 - `--samples N`: run each packet N times. The summary reports the median of
   each metric. Packet files for sample k > 1 are `<id>.s<k>.json`.
-- `--no-granite`: set the Granite budget to 0, so FactCG decides alone. Use
-  it for a fast run; its safety numbers are not comparable with a Granite run.
-- `--granite-cap N`: Granite checks for the whole run (default
-  `GRANITE_NIGHTLY_CAP`, 40). The default is sized for one night of ~15
-  stories. A run over all 55 packets spends it early: the first full
-  baseline wanted 160 checks and got 40, so 61 of its 63 FactCG deletions
-  never had a second opinion. Use about 250 for a calibration run (~1 hour
-  more at 9-28 s per check).
 - `--mutations`: also measure how many planted errors the verifier catches
   (see below). This makes the most calls: one control verification plus one
   verification per mutation, per packet.
@@ -63,21 +45,18 @@ What happens per packet:
 2. `write` drafts a `full` variant from the facts that passed.
 3. For a packet with `prior_facts` (tag `update`), `write` also drafts an
    `update` variant. It is offered only the facts that are new (rule below).
-4. `verify` checks every variant: deterministic checks, decontextualisation,
-   FactCG, and Granite while the budget lasts. Then one repair, a recheck,
-   deletion, and the drop rule.
+4. `verify` checks every variant: deterministic checks, then the reader (see
+   [verifier.md](verifier.md)). Then one repair, a recheck, deletion, and the
+   drop rule.
 5. With `--mutations`, the surviving sentences of the verified full variant
    are mutated and re-verified.
 
-One `GraniteBudget` (`config.GRANITE_NIGHTLY_CAP`) is shared by the whole run,
-mutations included. A Granite verdict already paid for in the run is reused
-and does not spend budget. FactCG scores are cached the same way, because the
-model is deterministic.
+The reader's answers are remembered for the run by (line before, line), so a
+line it has judged is not paid for twice.
 
-A stage that fails (a transport fault, a provider refusal, the verifier going
-down) drops that story as `error:<kind>`, and the run goes on. A `TypeError`,
-`AttributeError`, `KeyError` or `NameError` means the code is wrong, so it
-stops the run.
+A stage that fails (a transport fault or a provider refusal) drops that story
+as `error:<kind>`, and the run goes on. A `TypeError`, `AttributeError`,
+`KeyError` or `NameError` means the code is wrong, so it stops the run.
 
 ### The update novelty rule
 
@@ -116,7 +95,7 @@ is refused, so the score measures detection, not repair.
 - **Confounded**: the mutation landed on a sentence that the control already
   failed. Nothing can be learned from it, so it is left out of recall.
 - **caught_by**: `model` when the blocking check came from a model
-  (entailment, context/transition claim, decontext failure), otherwise
+  (entailment, context/transition claim), otherwise
   `deterministic`. Compare it with each mutation's `expected_catcher`.
 
 ## Read the results
@@ -127,8 +106,8 @@ A run writes `$HYPERFEED_EVAL_DIR/runs/<UTC run id>/`:
 | --- | --- |
 | `manifest.json` | arguments, config snapshot and its hash; written first |
 | `packets/<id>.json` | `packet_id`, `facts` (with every check result), `spans`, `variant` (full), `variants` (full and update), `novelty`, `mutation_control`, `mutations`, `timings` per stage in seconds, `calls`, `usage`, `error` |
-| `calls.jsonl` | every model and verifier call record, tagged with packet and stage, prompts and bodies stripped (the full records also go to `var/calls.jsonl`) |
-| `summary.json` | the metrics below, the config, its hash and the Granite budget |
+| `calls.jsonl` | every model call record, tagged with packet and stage, prompts and bodies stripped (the full records also go to `var/calls.jsonl`) |
+| `summary.json` | the metrics below, the config and its hash |
 
 Print a summary with:
 
@@ -147,17 +126,15 @@ Metrics in `summary.json` under `metrics`:
   the same per kind.
 - `sentences`: spoken, deleted, `deleted_by_check` (from `delete_reason`),
   deleted headlines and bullets, and repairs attempted and accepted.
-- `granite`: checks run, verdicts skipped for budget, and memo reuses.
-- `factcg_histogram`: final FactCG scores in 0.1 bins (headline, bullets and
-  spoken sentences).
+- `reader`: lines asked, accepted, refused and failed, names it cleared, and
+  second readings after a deletion. Runs before 2026-12-22 have `granite` and
+  `factcg_histogram` instead.
 - `mutations`: recall `overall`, `by_expected` catcher, `by_class` (each with
   `caught_by`, `confounded` and `errors`), and the control false-flag rate.
-- `usage`: LLM attempts, tokens and seconds; verifier attempts and seconds;
-  and the same per purpose.
+- `usage`: LLM attempts, tokens and seconds, and the same per purpose.
 - `timings`: seconds per stage, summed over packets.
 
-The config hash covers the model and settings of each purpose, the verifier
-models reported by `/health`, the thresholds in `config.py`, the stage
+The config hash covers the model and settings of each purpose, the thresholds in `config.py`, the stage
 constants, and a hash of every prompt. Two runs with the same hash ran the
 same configuration.
 
@@ -192,8 +169,8 @@ With few packets, a recall moves in large steps (one mutation out of three is
 
 ## Label
 
-The FactCG thresholds are uncalibrated until the owner labels about 200
-claims. Every run directory is a labelling source:
+Labels say whether the judge is right. Every run directory is a labelling
+source:
 
 ```sh
 ~/.local/bin/uv run python -m services.labeller.server --build-from RUN_DIR --limit 200
@@ -1385,6 +1362,81 @@ relative time can still be spoken; a vendor post can still be labelled
 `customer_story` in the data, although the sentence no longer says so. This
 version had no trial with the real models before merging. Baseline 8 ran without
 it, so baseline 9 measures it alone.
+
+## Baseline 8: the baseline 7 fixes, without the frame (2026-12-22)
+
+Run 20261222T090022Z: 55 packets × 3 samples, mutations on, Granite cap 750
+(config 57f4c23e44bd9975). Not promoted: the judge changed before it was
+reviewed in full, so baseline 7 stays golden.
+
+| | baseline 7 | baseline 8 |
+| --- | --- | --- |
+| planted errors caught | 514 of 534 | 527 of 532 |
+| dropped hedges caught | 3 of 24 | 22 of 26 |
+| untouched sentences flagged | | 0 of 658 |
+| spoken sentences, deleted (medians) | | 717, 12 |
+
+The four hedge misses are small ("up to four", "nearly covers").
+
+Labels: `labels/baseline8-deletions.jsonl`. Of 57 deletions over the three
+samples, 11 removed an unsupported line, 3 followed another deletion, and **43
+removed a true line**. Two causes:
+- Both judges saw only the cited sentences and their neighbours, so a short name
+  ("ER 2") or "these tools" had nothing to refer to.
+- `name_from_elsewhere` was wrong in all 16 lines it deleted ("Governor Newsom"
+  for the article's "Gov. Gavin Newsom").
+
+## One reader of the whole article is the only model judge (2026-12-22)
+
+**Decision.** FactCG and Granite no longer judge anything. The writer's model
+(Qwen4-35B-A3B on ms1), with reasoning on, gets the whole article, the line
+before and one line. It lists what the line asserts and points at the sentence
+behind each thing. [verifier.md](verifier.md) has the rules and the final
+measurement. The deterministic checks stay.
+
+**Why.** Each step was measured on labelled lines before it was decided:
+- Giving FactCG and Granite more of the article made them worse at both jobs.
+  They are built for a short premise.
+- The reader accepted all 88 true lines the two had wrongly deleted for
+  entailment, and refused 29 of 48 real errors Granite had approved.
+- Keeping FactCG in front of it bought nothing. Of 695 lines baseline 8 shipped,
+  the reader refused 11. Nine were real errors, and FactCG had scored most of
+  them at 0.8 or more.
+- On linking lines it accepted 47 of 50 true ones (FactCG 36) and refused 105 of
+  107 false ones (FactCG 102).
+- It takes about 3 seconds a line, three at a time. The old pair took about 24.
+
+**The prompt.** The first version accepted a party's claim or an allegation said
+as plain fact. One paragraph ("Whose word it is") and the publication date were
+added. On the same lines, real errors accepted fell from 33 to 29 of 82. True
+lines did not suffer: 685 of 695 shipped lines accepted against 684, and 88 of 88
+known true lines both times. A stricter wording was tried and rejected because
+it refused good lines.
+
+**What went.** About 3,300 net lines: both clients, premises, retrieval, the
+thresholds, the causal-link question, and the rewriting of a line to stand alone.
+
+**What it costs.**
+- The model that writes also judges. The two judges came from other families, so
+  a mistake Qwen makes twice now has only the deterministic checks behind it.
+- `entity_swap` and `pronoun_contradiction` rest mostly or wholly on the reader.
+  Watch both in every baseline.
+- About a third of the subtle real errors in the labels still pass: one analyst
+  told as several, "apparently" dropped.
+- It fills in a missing name from the article. "He told ministers ..." with
+  nobody named before it was accepted, so a pronoun line now goes with the
+  deleted line that named it, in code.
+- A line filed as judgment ships unread (7 lines in three runs). A true line that
+  cites the wrong facts is not noticed.
+
+To reverse it, revert the merge. The rack1 service is still running, and it stays
+until baseline 9 confirms this.
+
+**Labels corrected.** The reader found 11 labels that said supported and were
+wrong: "Newsom, whom Guerrero had appointed" (backwards), "had become a blocker"
+for "was becoming", and three lines crediting Asana with OpenAI's words. The rows
+keep `label_was`. The old files are in `labels/before-20261222/`. Rescue figures
+in the sections above were counted before this.
 
 ## Tests
 

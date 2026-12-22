@@ -21,8 +21,6 @@ from services.labeller import server
 def eval_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "EVAL_DIR", tmp_path / "eval")
     monkeypatch.setattr(config, "CITATION_WINDOW", 1)
-    monkeypatch.setattr(config, "FACTCG_SUPPORTED", 0.5)
-    monkeypatch.setattr(config, "FACTCG_BORDERLINE", (0.35, 0.65))
     return tmp_path / "eval"
 
 
@@ -77,12 +75,31 @@ def test_build_queue_items_carry_windowed_source_evidence(tmp_path):
     assert [(e["id"], e["cited"]) for e in a["evidence"]] == [(2, False), (3, True), (4, False)]
     assert a["evidence"][1]["text"] == "p1 source sentence 3."
     assert a["decontext"] == "Acme shipped the Acme X1."
-    assert a["model"] == {"factcg": 0.9, "granite": {"supported": True}, "final": "supported"}
+    assert a["model"] == {"factcg": 0.9, "granite": {"supported": True}, "reader": None, "cleared": [],
+                          "final": "supported"}
     assert a["previous"] == "p1 headline" and a["run"] == "run1"
     # The last span has no successor; the window clips instead of inventing one.
     assert [e["id"] for e in queue["It costs $5."]["evidence"]] == [7, 8]
     assert queue["It costs $5."]["previous"] == "That matters a lot."
     assert [e["id"] for e in queue["Acme X1 is out."]["evidence"]] == [2, 3, 4, 5, 6]
+
+
+def test_an_item_shows_what_the_reader_decided_and_rested_on():
+    line = sentence(0, "Acme shipped the X1.", ["f3"], score=0.2, final="pass")
+    line["verdicts"]["reader"] = {"ok": True, "seconds": 8.0, "assertions": [
+        {"assertion": "Acme shipped the X1", "evidence": [7, 99], "verdict": "stated"}]}
+    [item] = labels.candidates_from_packet(packet("p1", [line]))
+    assert item["model"]["reader"]["ok"] is True and item["model"]["granite"] is None
+    assert [e["id"] for e in item["evidence"]] == [2, 3, 4, 7]   # it read the whole article
+    assert labels.is_hard(item)
+    # A run without FactCG: hard only when the reader overruled a check.
+    del line["verdicts"]["factcg"]
+    assert not labels.is_hard(labels.candidates_from_packet(packet("p1", [line]))[0])
+    line["verdicts"]["deterministic"] = [
+        {"check": "name_from_elsewhere", "blocking": False, "cleared_by": "reader"},
+        {"check": "deictic_time", "blocking": False}]
+    [item] = labels.candidates_from_packet(packet("p1", [line]))
+    assert item["model"]["cleared"] == ["name_from_elsewhere"] and labels.is_hard(item)
 
 
 def test_deleted_claims_are_queued_separately_with_full_weight(tmp_path):
@@ -195,7 +212,11 @@ def test_hard_means_borderline_or_disagreeing():
     assert labels.is_disagreement({"factcg": 0.9, "granite": None, "final": "unsupported"})
     assert labels.is_disagreement({"factcg": 0.1, "granite": {"supported": True}, "final": None})
     assert not labels.is_disagreement({"factcg": 0.9, "granite": {"verdict": "supported"}, "final": "supported"})
+    assert labels.is_disagreement({"factcg": 0.1, "reader": {"ok": True}, "final": None})
+    assert not labels.is_disagreement({"factcg": 0.1, "reader": {"ok": False}, "final": "fail"})
     assert not labels.is_disagreement({"factcg": None, "granite": None, "final": "judgment"})
+    # A failed reply blocked the line and said nothing about it.
+    assert labels.opinions({"reader": {"ok": False, "failure": "truncated: x"}, "final": "fail"}) == {"final": False}
 
 
 # ------------------------------------------------------------------ answers
@@ -270,52 +291,38 @@ def test_record_refuses_unknown_labels_and_items():
 
 # ------------------------------------------------------------------ calibration
 
-def test_threshold_row_math():
-    pts = [(0.9, "supported", 1.0), (0.4, "supported", 1.0), (0.3, "unsupported", 1.0),
-           (0.2, "unsupported", 1.0), (0.7, "unsupported", 1.0)]
-    r = labels.threshold_row(pts, 0.5)
-    # dropped: 0.4 (supported, a false drop), 0.3 and 0.2 (caught); 0.7 is a miss.
+def test_verdict_row_math():
+    r = labels.verdict_row([(True, "supported", 1.0), (False, "supported", 1.0), (False, "unsupported", 1.0),
+                            (False, "unsupported", 1.0), (True, "unsupported", 1.0)])
+    # one false drop, two caught, one miss
     assert r["accuracy"] == 0.6 and r["false_drop"] == 0.5 and r["miss"] == round(1 / 3, 4)
-    assert r["precision"] == round(2 / 3, 4) and r["recall"] == round(2 / 3, 4)
-    assert r["f1"] == round(2 / 3, 4)
-    empty = labels.threshold_row([], 0.5)
+    assert r["precision"] == r["recall"] == r["f1"] == round(2 / 3, 4) and r["n"] == 5
+    empty = labels.verdict_row([])
     assert empty["accuracy"] is None and empty["f1"] is None
 
 
-def test_weights_count_in_the_rates():
-    pts = [(0.9, "supported", 9.0), (0.4, "supported", 1.0)]
-    assert labels.threshold_row(pts, 0.5)["false_drop"] == 0.1
-
-
-def test_calibrate_picks_best_f1_within_false_drop_cap():
-    # Supported scores 0.62..0.98; unsupported 0.05..0.43 with one stubborn 0.69.
-    sup = [0.62 + 0.02 * i for i in range(19)]
-    uns = [0.05 + 0.02 * i for i in range(20)] + [0.69]
-    for i, s in enumerate(sup + uns):
-        files.append_jsonl(labels.queue_path(), {
-            "item_id": f"i{i}", "claim": f"c{i}", "evidence": [], "weight": 1.0,
-            "model": {"factcg": s, "granite": None, "final": "supported" if s >= 0.5 else "unsupported"}})
-        labels.record(f"i{i}", "supported" if i < len(sup) else "unsupported")
-    files.append_jsonl(labels.queue_path(), {"item_id": "j", "claim": "j", "evidence": [],
-                                             "model": {"factcg": 0.1, "granite": None, "final": None}})
-    labels.record("j", "judgment")
+def test_calibrate_scores_every_judge_against_the_labels():
+    rows = [("a", {"reader": {"ok": True}, "final": "pass"}, "supported", 9.0),
+            ("b", {"reader": {"ok": False}, "final": "fail"}, "supported", 1.0),
+            ("c", {"reader": {"ok": False, "failure": "truncated: x"}, "final": "fail"}, "unsupported", 1.0),
+            ("d", {"factcg": 0.9, "granite": None, "final": "pass"}, "unsupported", 1.0),   # an older run
+            ("e", {"reader": {"ok": True}, "final": "pass"}, "judgment", 1.0)]
+    for iid, model, label, w in rows:
+        files.append_jsonl(labels.queue_path(), {"item_id": iid, "claim": iid, "evidence": [], "weight": w,
+                                                 "model": model})
+        labels.record(iid, label)
     out = labels.calibrate()
-    assert out["labels"]["judgment"] == 1 and out["n_supported"] == 19 and out["n_unsupported"] == 21
-    best = out["best"]
-    # 0.45..0.6 tie on F1 with no false drops; the tie goes to the lowest.
-    assert best["threshold"] == 0.45 and best["false_drop"] == 0.0
-    assert best["miss"] == round(1 / 21, 4) and best["f1"] == round(2 * 20 / 21 / (1 + 20 / 21), 4)
-    # 0.7 catches the stubborn one but drops 0.62..0.68 (4 of 19, over the 15% cap).
-    row70 = next(r for r in out["rows"] if r["threshold"] == 0.7)
-    assert row70["miss"] == 0.0 and row70["false_drop"] > labels.MAX_FALSE_DROP
-    assert out["current"]["threshold"] == config.FACTCG_SUPPORTED
-    assert out["final"]["n"] == 40 and out["final"]["miss"] == round(1 / 21, 4)
-    assert any("want at least" in w for w in out["warnings"])  # 19 supported < MIN_PER_CLASS
+    assert out["labels"] == {"supported": 2, "unsupported": 2, "judgment": 1, "skip": 0}
+    assert {k: v["n"] for k, v in out["judges"].items()} == {"reader": 2, "final": 4, "factcg": 1}
+    assert out["judges"]["reader"]["false_drop"] == 0.1 and out["judges"]["final"]["miss"] == 0.5
+    assert out["judges"]["factcg"]["miss"] == 1.0
+    assert labels.calibrate(weighted=False)["judges"]["reader"]["false_drop"] == 0.5
+    assert any("want at least" in w for w in out["warnings"])
 
 
 def test_calibrate_with_nothing_labelled():
     out = labels.calibrate()
-    assert out["best"] is None and out["n_scored"] == 0 and out["warnings"]
+    assert out["judges"]["reader"]["n"] == 0 and out["warnings"]
 
 
 # ------------------------------------------------------------------ server
@@ -369,17 +376,6 @@ def test_handler_refuses_bad_posts():
 def test_server_refuses_a_wildcard_bind(monkeypatch):
     monkeypatch.setattr(server, "make_server", lambda *a, **k: pytest.fail("bound a wildcard"))
     assert server.main(["--host", "0.0.0.0"]) == 2
-
-
-def test_weighted_calibrate_uses_each_items_stratum_weight():
-    # One supported claim at 0.4 stands for nine like it (weight 9); one at 0.9 for itself.
-    for iid, score, w in (("a", 0.4, 9.0), ("b", 0.9, 1.0)):
-        files.append_jsonl(labels.queue_path(), {"item_id": iid, "claim": iid, "evidence": [], "weight": w,
-                                                 "model": {"factcg": score, "granite": None, "final": None}})
-        labels.record(iid, "supported")
-    at = lambda out: next(r for r in out["rows"] if r["threshold"] == 0.5)  # noqa: E731
-    assert at(labels.calibrate())["false_drop"] == 0.9
-    assert at(labels.calibrate(weighted=False))["false_drop"] == 0.5
 
 
 def test_handler_lets_code_bugs_through(monkeypatch):

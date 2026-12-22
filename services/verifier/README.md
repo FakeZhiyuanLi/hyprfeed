@@ -6,8 +6,8 @@ the Incus container `hyperfeed` as `hf-verifier.service` (this directory's
 unit file), from a root-owned copy in `/opt/hyperfeed-verifier/`.
 
 - `GET /health`, `POST /factcg`, `POST /granite`; POSTs need `X-HyperFeed-Token`.
-- The pipeline never imports this package: it calls the host over HTTP through
-  `hyperfeed/providers/verifiers.py` (enforced by tests/test_architecture.py).
+- **Nothing in the pipeline calls it since 2026-12-22.** The reader replaced both
+  models (`docs/verifier.md`). It stays until a baseline confirms that.
 - `python server.py --selfcheck` checks verdict parsing, request validation and
   the no-wildcard bind rule without loading a model.
 

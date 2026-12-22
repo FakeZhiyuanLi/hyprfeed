@@ -43,13 +43,6 @@ ENDPOINTS: dict[str, Endpoint] = {
         os.environ.get("HYPERFEED_OMLX_URL", "http://127.0.0.1:8000/v1"),
         "HYPERFEED_OMLX_API_KEY",
     ),
-    # FactCG + Granite Guardian on rack1's hyperfeed container (services/verifier).
-    # Reached from ms1 through an SSH tunnel during development (docs/verifier.md).
-    "verifier": Endpoint(
-        "verifier",
-        os.environ.get("HYPERFEED_VERIFIER_URL", "http://127.0.0.1:18090"),
-        None,
-    ),
 }
 
 QWEN4 = "Qwen4-35B-A3B-oQ3e-mtp"
@@ -57,7 +50,7 @@ QWEN4 = "Qwen4-35B-A3B-oQ3e-mtp"
 # Qwen4 reasons by default and bills reasoning as output: an enum probe took 107
 # tokens (95 reasoning) and 12.3 s with it, 8 tokens and 0.5 s without, schema
 # enforced both ways (M0 probe, 2026-12-16). Reasoning is OFF except for rank,
-# where v1 measured that turning it off reorders the ranking. The M1 eval
+# where v1 measured that turning it off reorders the ranking, and read. The M1 eval
 # harness decides each purpose; max_tokens is sized for reasoning where it is on.
 NO_THINKING = {"enable_thinking": False}
 
@@ -68,6 +61,9 @@ PURPOSES: dict[str, Purpose] = {
     "extract": Purpose("omlx", QWEN4, temperature=0.0, max_tokens=8192, extra=NO_THINKING),
     "write": Purpose("omlx", QWEN4, temperature=0.7, max_tokens=4096, extra=NO_THINKING),
     "repair": Purpose("omlx", QWEN4, temperature=0.3, max_tokens=4096, extra=NO_THINKING),
+    # The judge of every written line, against the whole article (stages/verify.py).
+    # Reasoning ON: measured that way, about 8 s a call.
+    "read": Purpose("omlx", QWEN4, temperature=0.0, max_tokens=6000),
 }
 
 # Transport policy. The timeout is per HTTP attempt; the budget is absolute per
@@ -93,21 +89,8 @@ EVAL_DIR = Path(os.environ.get("HYPERFEED_EVAL_DIR", Path.home() / "data/hyperfe
 V1_DATA_DIR = Path(os.environ.get("HYPERFEED_V1_DIR", Path.home() / "data/hyperfeed-v1"))
 
 
-# Verification thresholds. Uncalibrated until the owner labels ~200 claim/span
-# pairs (M1); the harness reports how sensitive results are to them.
-FACTCG_SUPPORTED = 0.5            # FactCG score at or above: supported
-FACTCG_BORDERLINE = (0.35, 0.65)  # scores in this band also go to Granite
-# A context or transition sentence the classifier calls a claim cites no fact,
-# so it is checked against RETRIEVED source sentences and must clear a higher
-# bar. Measured 2026-12-18 on 158 sentences (51 true and 7 false real
-# deletions, 100 confirmed-false written ones): at 0.85, 37/51 true pass and
-# 6/7 real and 96/100 written false ones are blocked; at 0.5, 5 of the 7 real
-# false ones passed. Granite changed nothing at 0.85, so it is not spent here.
-CONTEXT_CLAIM_SUPPORTED = 0.85
-CONTEXT_PREMISE_TOP_K = 6         # best-matching source sentences
-CONTEXT_PREMISE_LEDE = 3          # plus the article's opening sentences
-CONTEXT_PREMISE_MAX_WORDS = 1200  # inside FactCG's 2,048-token window
-GRANITE_NIGHTLY_CAP = 40          # measured 9.3 s/check with a cached prefix (M0)
+# Verification (stages/verify.py).
+READER_CONCURRENCY = 3            # reader calls in flight for one story
 CITATION_WINDOW = 1               # a sentence may match its cited spans +/- this many
 MAX_FACTS_PER_STORY = 12
 MIN_FACT_SENTENCES = 2            # fewer verified fact sentences: the story is dropped

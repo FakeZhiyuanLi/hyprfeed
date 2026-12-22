@@ -1,26 +1,24 @@
-"""Owner labels for calibrating the verifiers.
+"""Owner labels: how often the pipeline's verdicts are right.
 
-The verifier thresholds in config (FACTCG_SUPPORTED, FACTCG_BORDERLINE) are
-guesses until the owner has labelled ~200 claim/evidence pairs. This module
-turns a harness run into a labelling QUEUE, stores the owner's answers, and
-fits the FactCG threshold against them. The browser front end lives in
-services/labeller/; everything here is pure logic plus storage.files.
+This module turns a harness run into a labelling QUEUE, stores the owner's
+answers, and scores the stored verdicts against them. The browser front end
+lives in services/labeller/; everything here is pure logic plus storage.files.
 
 Files, both under config.EVAL_DIR/labels/ and both APPEND-ONLY:
 
   queue.jsonl   one item per line: a written claim, the SOURCE spans it cites
-                (+/- config.CITATION_WINDOW, the same window the verifiers
-                judge), and the model verdicts, which the UI hides by default
-                so the owner is not anchored by them.
+                (+/- config.CITATION_WINDOW) and those the reader rested on,
+                and the model verdicts, which the UI hides by default so the
+                owner is not anchored by them.
   labels.jsonl  one answer per line. Re-labelling appends; the LATEST answer
                 for an item wins, so a mistake is corrected, never edited.
 
 Evidence comes from the source spans, never from the fact sheet: a fact that
 paraphrased its span wrongly must not be what the claim is checked against.
 
-The queue over-samples the cases a threshold actually depends on (the
-verifiers disagreeing, or a FactCG score inside config.FACTCG_BORDERLINE):
-about HARD_SHARE of each batch, the rest sampled at random from the easy
+The queue over-samples the hard cases (is_hard: the judges disagreeing, the
+reader overruling a check, or a borderline FactCG score in an older run): about
+HARD_SHARE of each batch, the rest sampled at random from the easy
 pool. Each item records an inverse-probability WEIGHT for its stratum, so
 calibrate() estimates rates for the whole population rather than for the
 over-sampled slice.
@@ -41,9 +39,11 @@ from hyperfeed.storage import files
 
 LABELS = ("supported", "unsupported", "judgment", "skip")
 HARD_SHARE = 0.4              # share of each batch drawn from disagreements / borderline
-MAX_FALSE_DROP = 0.15         # a threshold may drop at most this share of supported claims
 MIN_PER_CLASS = 30            # below this many supported or unsupported, calibrate() warns
-SWEEP = tuple(round(0.05 * i, 2) for i in range(1, 20))   # 0.05 .. 0.95
+# What runs before the reader decided with: FactCG passed a claim at or above
+# the first, and was unsure inside the second.
+FACTCG_SUPPORTED = 0.5
+FACTCG_BORDERLINE = (0.35, 0.65)
 
 # How verifier verdicts are written varies by checker; these words are read
 # as a pass or a fail. Anything else (including "judgment") is no opinion.
@@ -112,22 +112,31 @@ def factcg_score(v: Any) -> float | None:
     return None
 
 
+def opinions(model: dict) -> dict[str, bool]:
+    """judge -> did it pass the claim, for each stored verdict that says.
+    factcg and granite judged the runs before the reader. A reader reply that
+    failed blocked the line without saying anything about it."""
+    out: dict[str, bool] = {}
+    score = model.get("factcg")
+    if score is not None:
+        out["factcg"] = score >= FACTCG_SUPPORTED
+    for key in ("granite", "reader", "final"):
+        v = model.get(key)
+        o = None if isinstance(v, dict) and v.get("failure") else verdict_supported(v)
+        if o is not None:
+            out[key] = o
+    return out
+
+
 def is_borderline(score: float | None) -> bool:
-    lo, hi = config.FACTCG_BORDERLINE
+    lo, hi = FACTCG_BORDERLINE
     return score is not None and lo <= score <= hi
 
 
 def is_disagreement(model: dict) -> bool:
-    """The verifiers (and the final verdict) do not all say the same thing."""
-    opinions = set()
-    score = model.get("factcg")
-    if score is not None:
-        opinions.add(score >= config.FACTCG_SUPPORTED)
-    for key in ("granite", "final"):
-        o = verdict_supported(model.get(key))
-        if o is not None:
-            opinions.add(o)
-    return len(opinions) > 1
+    """The judges do not all say the same thing, or the reader passed a line
+    over a check that had blocked it."""
+    return len(set(opinions(model).values())) > 1 or bool(model.get("cleared"))
 
 
 def is_hard(item: dict) -> bool:
@@ -157,13 +166,12 @@ def candidates_from_packet(packet: dict, window: int | None = None, *, deleted: 
 
     Every non-deleted bullet, and every non-deleted sentence of type "fact",
     whose cited facts all exist and all have spans in the source. A claim
-    citing nothing has no evidence to judge it by, and the verifiers fail it
-    closed anyway; a claim whose evidence is incomplete would be mislabelled.
+    citing nothing has no evidence to judge it by, and is blocked anyway; a
+    claim whose evidence is incomplete would be mislabelled.
 
     With deleted=True, the DELETED claims instead, under the same rules. A
-    queue of survivors only cannot measure a false drop: every claim the
-    verifier wrongly deleted is missing from it, and those are the claims a
-    threshold is calibrated against. A deleted line was never heard, so its
+    queue of survivors only cannot measure a false drop: every claim wrongly
+    deleted is missing from it. A deleted line was never heard, so its
     "previous" is the last line that survived.
     """
     window = config.CITATION_WINDOW if window is None else window
@@ -201,12 +209,15 @@ def candidates_from_packet(packet: dict, window: int | None = None, *, deleted: 
             cited = sorted({i for fid in fids for i in fact_spans[fid]})
             verdicts = s.get("verdicts") or {}
             shown = sorted({j for i in cited for j in range(i - window, i + window + 1) if j in spans})
-            # The verifier's own premise when it recorded one: it may add the
-            # span that first names the claim's subject, and the owner must
+            # What FactCG was shown, in a run before the reader: the owner must
             # judge the same evidence the score was computed on.
             recorded = verdicts.get("premise_spans")
             if isinstance(recorded, list):
                 shown = sorted(set(shown) | {int(j) for j in recorded if int(j) in spans})
+            # And the article sentences the reader rested on: it reads the
+            # whole article, so its evidence may lie outside the citation.
+            read = (verdicts.get("reader") or {}).get("assertions") or []
+            shown = sorted(set(shown) | {j for a in read for j in a["evidence"] if j in spans})
             iid = item_id_for(packet_id, text)
             if iid in seen:
                 continue
@@ -218,10 +229,9 @@ def candidates_from_packet(packet: dict, window: int | None = None, *, deleted: 
                 "where": where,
                 "claim": text,
                 "previous": prior,
+                # Runs before the reader: the claim's standalone rewrite, and
+                # what FactCG scored when it was neither the claim nor that.
                 "decontext": verdicts.get("decontext"),
-                # What FactCG actually scored when it was not the claim or its
-                # rewrite: the lower of two claims, or the decontext fallback's
-                # "<earlier fact line> <claim>".
                 "scored_claim": verdicts.get("factcg_claim"),
                 "decontext_fallback": verdicts.get("decontext_fallback"),
                 "evidence": [{"id": j, "text": spans[j], "cited": j in cited} for j in shown],
@@ -230,7 +240,10 @@ def candidates_from_packet(packet: dict, window: int | None = None, *, deleted: 
                 "delete_reason": s.get("delete_reason") or "",
                 "model": {
                     "factcg": factcg_score(verdicts.get("factcg")),
-                    "granite": verdicts.get("granite"),
+                    "granite": verdicts.get("granite"),   # runs before the reader
+                    "reader": verdicts.get("reader"),
+                    "cleared": [d["check"] for d in verdicts.get("deterministic") or []
+                                if d.get("cleared_by")],
                     "final": verdicts.get("final"),
                 },
             })
@@ -240,8 +253,7 @@ def candidates_from_packet(packet: dict, window: int | None = None, *, deleted: 
 def select(candidates: list[dict], limit: int, seed: int = 0, hard_share: float = HARD_SHARE) -> list[dict]:
     """Stratified sample of at most `limit` items, in a shuffled order. Pure.
 
-    About hard_share of the batch comes from the hard pool (disagreements and
-    borderline FactCG), the rest from the easy pool; when one pool runs short
+    About hard_share of the batch comes from the hard pool (is_hard), the rest from the easy pool; when one pool runs short
     the other fills in. Each chosen item gets its stratum and an inverse
     sampling-probability weight.
     """
@@ -396,7 +408,7 @@ def evidence_text(item: dict) -> str:
 
 def export_pairs(include: tuple[str, ...] = ("supported", "unsupported")) -> list[tuple[str, str, str]]:
     """(claim, evidence text, label) for every labelled item whose latest label
-    is in `include`, in queue order. Evidence is the window the verifiers see."""
+    is in `include`, in queue order."""
     done = latest_labels()
     return [(i["claim"], evidence_text(i), done[i["item_id"]]["label"])
             for i in read_queue() if i["item_id"] in done and done[i["item_id"]]["label"] in include]
@@ -408,57 +420,41 @@ def _ratio(a: float, b: float) -> float | None:
     return round(a / b, 4) if b else None
 
 
-def threshold_row(points: list[tuple[float, str, float]], t: float) -> dict:
-    """Metrics for one threshold. points: (score, label, weight); label is
-    "supported" or "unsupported". A score below t is a DROP (predicted
-    unsupported); "unsupported" is the positive class."""
+def verdict_row(points: list[tuple[bool, str, float]]) -> dict:
+    """How one judge's verdicts compare with the labels. points: (passed,
+    label, weight); label is "supported" or "unsupported", and "unsupported"
+    is the positive class."""
     tp = fp = fn = tn = 0.0
-    for score, label, w in points:
-        dropped = score < t
+    for passed, label, w in points:
         if label == "unsupported":
-            tp, fn = (tp + w, fn) if dropped else (tp, fn + w)
+            tp, fn = (tp, fn + w) if passed else (tp + w, fn)
         else:
-            fp, tn = (fp + w, tn) if dropped else (fp, tn + w)
+            fp, tn = (fp, tn + w) if passed else (fp + w, tn)
     precision = _ratio(tp, tp + fp)
     recall = _ratio(tp, tp + fn)
     f1 = (round(2 * precision * recall / (precision + recall), 4)
           if precision is not None and recall is not None and precision + recall else None)
     return {
-        "threshold": t,
+        "n": len(points),
         "accuracy": _ratio(tp + tn, tp + tn + fp + fn),
-        "false_drop": _ratio(fp, fp + tn),   # supported claims the verifier would drop
-        "miss": _ratio(fn, tp + fn),         # unsupported claims it would let through
+        "false_drop": _ratio(fp, fp + tn),   # supported claims the judge refused
+        "miss": _ratio(fn, tp + fn),         # unsupported claims it let through
         "precision": precision,
         "recall": recall,
         "f1": f1,
     }
 
 
-def best_row(rows: list[dict], max_false_drop: float = MAX_FALSE_DROP) -> dict | None:
-    """Highest F1 on "unsupported" among thresholds within the false-drop cap.
-    Ties: lower false drop, then higher accuracy, then the lower threshold."""
-    ok = [r for r in rows if r["f1"] is not None and r["false_drop"] is not None
-          and r["false_drop"] <= max_false_drop]
-    if not ok:
-        return None
-    return min(ok, key=lambda r: (-r["f1"], r["false_drop"], -(r["accuracy"] or 0), r["threshold"]))
+def calibrate(*, weighted: bool = True) -> dict:
+    """Score each judge's stored verdicts against the labels.
 
-
-def calibrate(*, thresholds: tuple[float, ...] = SWEEP, max_false_drop: float = MAX_FALSE_DROP,
-              weighted: bool = True) -> dict:
-    """Sweep FactCG thresholds against the owner's labels.
-
-    Uses items labelled supported/unsupported that carry a FactCG score;
-    judgment and skip are counted and left out. With weighted=True each item
-    counts by its stratum weight, undoing the queue's over-sampling of
-    borderline cases. Also scores the stored "final" verdict as it stands.
-    """
+    Uses items labelled supported/unsupported; judgment and skip are counted
+    and left out. With weighted=True each item counts by its stratum weight,
+    undoing the queue's over-sampling of hard cases."""
     done = latest_labels()
     counts = {label: 0 for label in LABELS}
     by: dict[str, int] = {}
-    points: list[tuple[float, str, float]] = []
-    final_points: list[tuple[float, str, float]] = []
-    unscored = 0
+    points: dict[str, list[tuple[bool, str, float]]] = {"reader": [], "final": []}
     for item in read_queue():
         rec = done.get(item["item_id"])
         if rec is None:
@@ -469,41 +465,17 @@ def calibrate(*, thresholds: tuple[float, ...] = SWEEP, max_false_drop: float = 
         if rec["label"] not in ("supported", "unsupported"):
             continue
         w = float(item.get("weight") or 1.0) if weighted else 1.0
-        score = item["model"].get("factcg")
-        if score is None:
-            unscored += 1
-        else:
-            points.append((float(score), rec["label"], w))
-        final = verdict_supported(item["model"].get("final"))
-        if final is not None:
-            final_points.append((1.0 if final else 0.0, rec["label"], w))
-    grid = sorted(set(thresholds) | {config.FACTCG_SUPPORTED})
-    rows = [threshold_row(points, t) for t in grid]
-    n_sup = sum(1 for p in points if p[1] == "supported")
-    n_uns = len(points) - n_sup
+        for judge, passed in opinions(item["model"]).items():
+            points.setdefault(judge, []).append((passed, rec["label"], w))
     warnings = []
-    if min(n_sup, n_uns) < MIN_PER_CLASS:
-        warnings.append(f"only {n_sup} supported and {n_uns} unsupported scored labels; "
-                        f"want at least {MIN_PER_CLASS} of each before trusting a threshold")
-    if unscored:
-        warnings.append(f"{unscored} labelled items have no FactCG score")
+    if min(counts["supported"], counts["unsupported"]) < MIN_PER_CLASS:
+        warnings.append(f"only {counts['supported']} supported and {counts['unsupported']} unsupported "
+                        f"labels; want at least {MIN_PER_CLASS} of each before trusting a rate")
     if set(by) - {"owner"}:
         warnings.append("labels by " + ", ".join(f"{k}: {v}" for k, v in sorted(by.items()))
                         + "; a model labeller is a stand-in for the owner, not ground truth")
-    return {
-        "labels": counts,
-        "labelled_by": by,
-        "n_scored": len(points),
-        "n_supported": n_sup,
-        "n_unsupported": n_uns,
-        "weighted": weighted,
-        "max_false_drop": max_false_drop,
-        "rows": rows,
-        "best": best_row(rows, max_false_drop),
-        "current": next(r for r in rows if r["threshold"] == config.FACTCG_SUPPORTED),
-        "final": {**threshold_row(final_points, 0.5), "threshold": None, "n": len(final_points)},
-        "warnings": warnings,
-    }
+    return {"labels": counts, "labelled_by": by, "weighted": weighted,
+            "judges": {judge: verdict_row(p) for judge, p in points.items()}, "warnings": warnings}
 
 
 if __name__ == "__main__":
@@ -535,8 +507,8 @@ if __name__ == "__main__":
     broken = {**packet, "facts": [{"id": "f1", "span_ids": [2, 99]}, {"id": "f2", "span_ids": [5]}]}
     assert [i["claim"] for i in candidates_from_packet(broken, window=1)] == ["Claim B."]
     assert is_disagreement({"factcg": 0.9, "granite": {"risk": True}})
-    pts = [(0.9, "supported", 1.0), (0.8, "supported", 1.0), (0.2, "unsupported", 1.0), (0.6, "unsupported", 1.0)]
-    r = threshold_row(pts, 0.5)
+    assert not is_disagreement({"reader": {"ok": True, "assertions": [], "seconds": 1.0}, "final": "pass"})
+    r = verdict_row([(True, "supported", 1.0), (True, "supported", 1.0), (False, "unsupported", 1.0),
+                     (True, "unsupported", 1.0)])
     assert (r["accuracy"], r["false_drop"], r["miss"], r["f1"]) == (0.75, 0.0, 0.5, 0.6667), r
-    assert best_row([threshold_row(pts, t) for t in SWEEP])["threshold"] == 0.65
     print("labels OK")

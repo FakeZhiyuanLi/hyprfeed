@@ -9,11 +9,11 @@ read the queue or post labels from the owner's browser.
 
     uv run python -m services.labeller.server                 # serve the queue
     uv run python -m services.labeller.server --build-from RUN_DIR [--limit 200]
-    uv run python -m services.labeller.server --calibrate     # print the sweep
+    uv run python -m services.labeller.server --calibrate     # score the verdicts
     uv run python -m services.labeller.server --selftest      # in-memory check
 
 The model verdicts are behind a "show model" toggle, closed by default: an
-owner who sees "FactCG 0.91" first is labelling the model, not the claim.
+owner who sees "refused" first is labelling the model, not the claim.
 
 Routes: GET /  (next item, or ?item=ID to change an answer), POST /label,
 GET /progress.json, GET /calibrate.json, GET /healthz.
@@ -117,11 +117,13 @@ def _model_panel(item: dict) -> str:
     m = item.get("model") or {}
     score = m.get("factcg")
     rows = [
-        ("FactCG", "none" if score is None else f"{score:.3f}"),
-        ("Granite", json.dumps(m.get("granite"), ensure_ascii=False)),
+        ("Reader", json.dumps(m.get("reader"), ensure_ascii=False)),
+        ("Checks it overruled", ", ".join(m.get("cleared") or []) or "none"),
         ("Final", json.dumps(m.get("final"), ensure_ascii=False)),
-        ("Standalone rewrite", item.get("decontext") or "none"),
-        ("Scored claim", item.get("scored_claim") or "the claim or its rewrite"),
+        ("FactCG (older runs)", "none" if score is None else f"{score:.3f}"),
+        ("Granite (older runs)", json.dumps(m.get("granite"), ensure_ascii=False)),
+        ("Standalone rewrite (older runs)", item.get("decontext") or "none"),
+        ("Scored claim (older runs)", item.get("scored_claim") or "none"),
         ("Sampled as", f"{item.get('stratum', '?')} (packet {item.get('packet_id')})"),
     ]
     cells = "".join(f"<dt>{_e(k)}</dt><dd>{_e(v)}</dd>" for k, v in rows)
@@ -176,7 +178,7 @@ def render_done(prog: dict, last: dict | None = None) -> str:
     change = (f"<p><a href='/?item={_e(last['item_id'])}'>Change the last answer</a></p>" if last else "")
     body = (_header(prog) + "<main><h1 class=claim>Nothing left to label.</h1>"
             f"<p>{_e(counts)}.</p>{change}"
-            "<p><a href='/calibrate.json'>Threshold sweep (JSON)</a></p></main>")
+            "<p><a href='/calibrate.json'>The verdicts against your labels (JSON)</a></p></main>")
     return _page("Labelling done", body)
 
 
@@ -427,7 +429,7 @@ def main(argv: list[str] | None = None) -> int:
                     help="compare the owner's answers with another labeller's side file, then exit")
     ap.add_argument("--limit", type=int, default=200)
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--calibrate", action="store_true", help="print the threshold sweep as JSON, then exit")
+    ap.add_argument("--calibrate", action="store_true", help="score the stored verdicts against the labels as JSON, then exit")
     ap.add_argument("--selftest", action="store_true", help="render and post in memory, then exit")
     args = ap.parse_args(argv)
     if args.selftest:

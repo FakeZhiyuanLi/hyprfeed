@@ -1,10 +1,9 @@
 """The eval harness: frozen story packets through extract -> write -> verify.
 
-Run on ms1 in ~/code/hyperfeed (docs/eval.md; the verifier tunnel of
-docs/verifier.md must be up):
+Run on ms1 in ~/code/hyperfeed (docs/eval.md):
 
     python -m hyperfeed.eval.harness run [--samples N] [--packets id,id] [--tags t,t]
-                                         [--no-granite | --granite-cap N] [--mutations]
+                                         [--mutations]
     python -m hyperfeed.eval.harness promote RUN_ID [--force]
     python -m hyperfeed.eval.harness diff RUN_ID [--against golden|RUN_ID]
     python -m hyperfeed.eval.harness report RUN_ID
@@ -14,16 +13,16 @@ RUN_ID may be "latest". A run writes config.EVAL_DIR/runs/<UTC run id>/:
 
     manifest.json           arguments, config snapshot and its hash (written first)
     packets/<id>.json       one per packet and sample (sample k > 1: <id>.s<k>.json)
-    calls.jsonl             every model and verifier call record, prompts stripped
+    calls.jsonl             every model call record, prompts stripped
     summary.json            metrics (medians over samples when --samples > 1)
 
 Per packet: extract(source) -> facts; a "full" variant from the ok facts;
 for a packet with prior_facts also an "update" variant offered only the facts
-that are NEW (see is_new); each variant is written then verified. One
-GraniteBudget (config.GRANITE_NIGHTLY_CAP, or --granite-cap) is shared by the
-whole run. The nightly cap is sized for one night's ~15 stories; a run over
-all 55 packets spent it early (the first full baseline wanted 160 checks and
-got 40), so calibration runs raise it.
+that are NEW (see is_new); each variant is written then verified. The
+reader's answers (stages/verify.py) are kept per packet for the whole run: an
+unchanged line, with the same line before it, is asked about once however many
+variants, samples and mutations carry it. Runs made before the reader carry
+FactCG scores and Granite verdicts instead, and every command still reads them.
 
 With --mutations the verified full variant's surviving sentences are mutated
 (eval.mutations.mutate_all, `other` = a different story's packet) and ONLY the
@@ -32,7 +31,8 @@ mutation counts as caught when round one deletes the mutated sentence or adds
 a story-level blocking defect. An unmutated CONTROL verification of the same
 sentences runs first; a mutation whose original sentence already failed in the
 control is "confounded" and left out of recall, because nothing about the
-mutation can be learned from it.
+mutation can be learned from it. So is one that only a FAILED model reply
+blocked: nobody read it, and it is recorded as an error.
 
 Fails closed: a stage that raises leaves its story dropped as
 "error:<kind>"; TypeError, AttributeError, KeyError and NameError mean the
@@ -49,6 +49,7 @@ import json
 import re
 import statistics
 import sys
+import threading
 import time
 from collections import Counter
 from dataclasses import asdict, replace
@@ -60,8 +61,8 @@ from hyperfeed import config
 from hyperfeed.checks import numbers
 from hyperfeed.eval import mutations as mutation_lib
 from hyperfeed.eval import packets as packet_lib
-from hyperfeed.providers import gateway, verifiers
-from hyperfeed.records import Fact, Packet, Span, Variant, check_spans, to_dict
+from hyperfeed.providers import gateway
+from hyperfeed.records import BYLINE_SPAN_ID, Fact, Packet, Span, Variant, check_spans, to_dict
 from hyperfeed.stages import extract as extract_stage
 from hyperfeed.stages import verify as verify_stage
 from hyperfeed.stages import write as write_stage
@@ -93,9 +94,13 @@ but its it's one two new now per via who whom which what when where while
 # Promotion rule: no safety metric worse, drop rate up by at most this much.
 DROP_RATE_SLACK = 0.05
 # Blocking checks that a MODEL made (everything else is deterministic).
+# causal_link: runs before the reader judged every line.
 MODEL_CHECKS = frozenset({"entailment", "context_claim", "transition_claim", "decontext_failed",
                           "causal_link"})
-HIST_BINS = 10
+# A deterministic check that blocks only when the reader refuses the line: the
+# reader's catch, whenever it was asked (verdicts["reader"]).
+ALARM_CHECKS = frozenset({verify_stage.ALARM_CHECK})
+HIST_BINS = 10                # the FactCG scores of runs before the reader
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 
@@ -156,9 +161,10 @@ def is_new(fact: Fact, prior_facts: Iterable[Fact]) -> bool:
 
 
 class CallLog:
-    """The recorder handed to every gateway and verifier call. Tags each record
-    with the packet and stage, keeps a slim copy (no prompts or bodies) for the
-    run, and forwards the full record to the project call log."""
+    """The recorder handed to every gateway call. Tags each record with the
+    packet and stage, keeps a slim copy (no prompts or bodies) for the run, and
+    forwards the full record to the project call log. The reader calls it from
+    several threads."""
 
     SLIM_DROP = ("request_messages", "response_text")
 
@@ -168,6 +174,7 @@ class CallLog:
         self.records: list[dict] = []
         self.packet = ""
         self.stage = ""
+        self._lock = threading.Lock()
 
     def __call__(self, rec: dict) -> None:
         full = dict(rec, harness_packet=self.packet, harness_stage=self.stage)
@@ -176,7 +183,8 @@ class CallLog:
         if self.forward is not None:
             self.forward(full)
         if self.run_dir is not None:
-            files.append_jsonl(self.run_dir / "calls.jsonl", slim)
+            with self._lock:
+                files.append_jsonl(self.run_dir / "calls.jsonl", slim)
 
 
 def usage_of(records: list[dict]) -> dict:
@@ -191,50 +199,6 @@ def usage_of(records: list[dict]) -> dict:
         u["completion_tokens"] += r.get("completion_tokens") or 0
         u["seconds"] = round(u["seconds"] + (r.get("latency_s") or 0.0), 3)
     return out
-
-
-class CachedFactCG:
-    """FactCG is deterministic (float32 on CPU), so a (premise, claim) pair
-    scored once in a run is not sent again: mutation scoring re-verifies every
-    unchanged sentence of a story once per mutation."""
-
-    def __init__(self, fn: Callable, recorder: Callable):
-        self.fn, self.recorder = fn, recorder
-        self.cache: dict[tuple[str, str], float] = {}
-        self.hits = 0
-
-    def __call__(self, pairs: list[tuple[str, str]]) -> list[float]:
-        pairs = [tuple(p) for p in pairs]
-        todo = list(dict.fromkeys(p for p in pairs if p not in self.cache))
-        if todo:
-            scores = list(self.fn(todo, recorder=self.recorder))
-            if len(scores) != len(todo):
-                raise gateway.GatewayError(f"factcg returned {len(scores)} scores for {len(todo)} pairs")
-            self.cache.update(zip(todo, scores))
-        self.hits += len(pairs) - len(todo)
-        return [self.cache[p] for p in pairs]
-
-
-class CachedGranite:
-    """A Granite verdict already paid for in this run is reused, and the
-    budget unit verify took for it is given back: verify's own memo does the
-    same within one story, and an identical check is not a second check."""
-
-    def __init__(self, fn: Callable, recorder: Callable, budget: verify_stage.GraniteBudget):
-        self.fn, self.recorder, self.budget = fn, recorder, budget
-        self.cache: dict[tuple[str, str], dict] = {}
-        self.hits = 0
-
-    def __call__(self, document: str, claim: str) -> dict:
-        key = (document, claim)
-        if key in self.cache:
-            self.hits += 1
-            self.budget.remaining += 1
-            self.budget.used -= 1
-            return dict(self.cache[key])
-        g = self.fn(document, claim, recorder=self.recorder)
-        self.cache[key] = dict(g)
-        return g
 
 
 class RepairRefused(gateway.BadJSON):
@@ -257,16 +221,12 @@ def _sha(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
-def config_snapshot(verifier_models: Any = None) -> dict:
+def config_snapshot() -> dict:
     """Everything a result depends on that is not the packet: models,
     thresholds, prompt text (hashed), stage constants, harness rules."""
     return {
         "purposes": {k: asdict(v) for k, v in sorted(config.PURPOSES.items())},
-        "verifier_models": verifier_models,
         "thresholds": {
-            "FACTCG_SUPPORTED": config.FACTCG_SUPPORTED,
-            "FACTCG_BORDERLINE": list(config.FACTCG_BORDERLINE),
-            "GRANITE_NIGHTLY_CAP": config.GRANITE_NIGHTLY_CAP,
             "CITATION_WINDOW": config.CITATION_WINDOW,
             "MAX_FACTS_PER_STORY": config.MAX_FACTS_PER_STORY,
             "MIN_FACT_SENTENCES": config.MIN_FACT_SENTENCES,
@@ -276,10 +236,10 @@ def config_snapshot(verifier_models: Any = None) -> dict:
             "extract.SYSTEM_PROMPT": _sha(extract_stage.SYSTEM_PROMPT),
             "write.SYSTEM_PROMPT": _sha(write_stage.SYSTEM_PROMPT),
             "write.UPDATE_RULES": _sha(write_stage.UPDATE_RULES),
-            "verify.DECONTEXT_SYSTEM": _sha(verify_stage.DECONTEXT_SYSTEM),
-            "verify.DECONTEXT_RETRY_SYSTEM": _sha(verify_stage.DECONTEXT_RETRY_SYSTEM),
+            "verify.CLASSIFY_SYSTEM": _sha(verify_stage.CLASSIFY_SYSTEM),
             "verify.REPAIR_SYSTEM": _sha(verify_stage.REPAIR_SYSTEM),
-            "verify.CAUSAL_SYSTEM": _sha(verify_stage.CAUSAL_SYSTEM),
+            "verify.READER_SYSTEM": _sha(verify_stage.READER_SYSTEM),
+            "verify.READER_SCHEMA": _sha(json.dumps(verify_stage.READER_SCHEMA, sort_keys=True)),
         },
         "stages": {
             "extract.SPAN_TOKEN_BUDGET": extract_stage.SPAN_TOKEN_BUDGET,
@@ -356,18 +316,18 @@ def _detail(variant: dict) -> dict:
 
 
 class _Context:
-    def __init__(self, *, call, factcg, granite, budget, calls: CallLog, with_mutations: bool,
+    def __init__(self, *, call, calls: CallLog, with_mutations: bool,
                  all_packets: list[Packet]):
         self.call = bind_call(call, calls)
         self.scoring_call = bind_call(call, calls, refuse_repair=True)
-        self.factcg = CachedFactCG(factcg, calls)
-        self.granite = CachedGranite(granite, calls, budget)
-        self.budget = budget
+        self.reader_memos: dict[str, dict] = {}  # packet id -> the reader's answers
         self.calls = calls
         self.with_mutations = with_mutations
         self.all_packets = all_packets
         self.published = ""  # the packet in hand's publication date (set by run_packet)
         self.article_text = ""  # and its whole text: a stat callout states a figure flat
+        self.title = ""
+        self.reader_memo: dict = {}
 
 
 class _Stage:
@@ -386,11 +346,11 @@ class _Stage:
 
 
 def _verify(variant: Variant, facts: dict[str, Fact], spans: dict[int, Span], ctx: _Context,
-            *, scoring: bool = False) -> Variant:
+            *, call=None, memo: dict | None = None) -> Variant:
     return verify_stage.verify_variant(
-        variant, facts, spans, call=ctx.scoring_call if scoring else ctx.call,
-        factcg=ctx.factcg, granite=ctx.granite, granite_budget=ctx.budget,
-        published=ctx.published, article_text=ctx.article_text)
+        variant, facts, spans, call=call or ctx.call,
+        title=ctx.title, published=ctx.published, article_text=ctx.article_text,
+        reader_memo=ctx.reader_memo if memo is None else memo)
 
 
 def _variant(kind: str, story_id: str, offered: list[Fact], title: str, facts: dict[str, Fact],
@@ -404,7 +364,7 @@ def _variant(kind: str, story_id: str, offered: list[Fact], title: str, facts: d
                                           **({"source": source} if source is not None else {}))
         except CODE_BUGS:
             raise
-        except Exception as exc:  # transport, provider refusal, verifier down: a drop
+        except Exception as exc:  # transport, provider refusal: a drop
             err = _error(f"write_{kind}", exc)
             return Variant(story_id, kind, [f.id for f in offered if f.ok],
                            dropped=f"error:{err['kind']}", detail=json.dumps({"error": err})), False
@@ -435,10 +395,9 @@ def _fresh(sentences, start: int = 0) -> list:
 def clean_variant(variant: Variant) -> Variant:
     """The verified variant's survivors, re-indexed, verdicts cleared.
 
-    A headline verify deleted is restored: an empty headline is an empty
-    FactCG claim, which the host refuses (HTTP 400). It fails again in the
-    control, at no cost (both verifier caches hit), and changes nothing for
-    the spoken sentences being mutated."""
+    A headline verify deleted is restored, so the control checks a whole
+    story. It fails again, at no cost (the reader's memo), and changes nothing
+    for the spoken sentences being mutated."""
     v = copy.deepcopy(variant)
     v.sentences = _fresh([s for s in v.sentences if not s.deleted])
     v.bullets = _fresh([b for b in v.bullets if not b.deleted])
@@ -477,8 +436,47 @@ def _other_packet(packet: Packet, pool: list[Packet]) -> Packet | None:
     return None
 
 
+def _verify_mutated(mutated: Variant, line: str, facts: dict[str, Fact],
+                    spans: dict[int, Span], ctx: _Context) -> Variant:
+    """Verify a mutated story, asking the reader only about the mutated line,
+    the one that is scored. The line after it has a new line before it, so it
+    would be asked too, five times as often as the mutated ones. Its made-up
+    answer never reaches the memo real verifications read."""
+    def scored(asked: str) -> bool:
+        return line.endswith(asked)       # the reader is given it without the story's frame
+
+    def call(purpose, messages, schema, *, name, **kw):
+        if name == "read" and not scored(messages[-1]["content"].rsplit("\nLine to check: ", 1)[1]):
+            return {"assertions": [{"assertion": "not scored", "verdict": "stated",
+                                    "evidence": [i for i in spans if i != BYLINE_SPAN_ID][:1]}]}
+        return ctx.scoring_call(purpose, messages, schema, name=name, **kw)
+
+    memo = dict(ctx.reader_memo)
+    out = _verify(mutated, facts, spans, ctx, call=call, memo=memo)
+    ctx.reader_memo.update((q, a) for q, a in memo.items() if scored(q[1]))
+    return out
+
+
 def _story_checks(variant: Variant) -> set[str]:
     return {d.get("check") for d in _detail({"detail": variant.detail}).get("story_defects", [])}
+
+
+def caught_by(checks: list[str], verdicts: dict) -> list[str]:
+    """Which layers made these blocks. An alarm the reader was asked about
+    blocks because the reader refused the line, so it is the model's."""
+    model = MODEL_CHECKS | (ALARM_CHECKS if verdicts.get("reader") else frozenset())
+    return sorted({"model" if c in model else "deterministic" for c in checks})
+
+
+def failed_reply(checks: list[str], verdicts: dict) -> tuple[list[str], str]:
+    """(the blocks someone made, the failure) for a mutated line. A model
+    reply that was cut off or malformed blocks the line, and caught nothing:
+    its blocks, and the alarm it left standing, are taken out."""
+    failure = (verdicts.get("reader") or {}).get("failure") or (
+        "no classification" if "decontext_failed" in checks else "")
+    if failure:
+        checks = [c for c in checks if c not in MODEL_CHECKS | ALARM_CHECKS]
+    return checks, failure
 
 
 def score_mutations(packet: Packet, verified: Variant, facts: dict[str, Fact],
@@ -492,7 +490,7 @@ def score_mutations(packet: Packet, verified: Variant, facts: dict[str, Fact],
     if not muts:
         return {"skipped": "no mutation applied", "other": other.id if other else None}, []
     try:
-        control = _verify(clean, facts, spans, ctx, scoring=True)
+        control = _verify(clean, facts, spans, ctx, call=ctx.scoring_call)
     except CODE_BUGS:
         raise
     except Exception as exc:  # without a control nothing can be scored
@@ -510,7 +508,7 @@ def score_mutations(packet: Packet, verified: Variant, facts: dict[str, Fact],
                  "confounded": m.original.idx in flagged}
         try:
             mutated, pos = apply_mutation(clean, m)
-            got = _verify(mutated, facts, spans, ctx, scoring=True)
+            got = _verify_mutated(mutated, m.mutated.text, facts, spans, ctx)
         except CODE_BUGS:
             raise
         except Exception as exc:
@@ -520,18 +518,19 @@ def score_mutations(packet: Packet, verified: Variant, facts: dict[str, Fact],
         s = got.sentences[pos]
         blocking = list(dict.fromkeys(s.verdicts.get("blocking", [])))
         story = sorted(_story_checks(got) - control_story)
+        made, failure = failed_reply(blocking, s.verdicts)
         entry.update(
             position=pos,
-            caught=bool(blocking or story),
+            caught=bool(made or story),
             blocking=blocking,
             story_defects=story,
-            caught_by=sorted({"model" if c in MODEL_CHECKS else "deterministic"
-                              for c in blocking + story}),
-            factcg=s.verdicts.get("factcg"),
-            granite=s.verdicts.get("granite"),
-            decontext=s.verdicts.get("decontext"),
+            caught_by=caught_by(made + story, s.verdicts),
+            reader=s.verdicts.get("reader"),
             decontext_kind=s.verdicts.get("decontext_kind"),
         )
+        if failure and not entry["caught"]:
+            entry.update(caught=None, error={"stage": "mutation", "kind": "model_reply_failed",
+                                             "detail": failure})
         out.append(entry)
     return control_info, out
 
@@ -544,6 +543,8 @@ def run_packet(packet: Packet, sample: int, ctx: _Context) -> dict:
     spans = check_spans(packet.source)
     ctx.published = packet.source.published or ""
     ctx.article_text = packet.source.text or ""
+    ctx.title = packet.source.title or ""
+    ctx.reader_memo = ctx.reader_memos.setdefault(packet.id, {})
     timings: dict[str, float] = {}
     record: dict[str, Any] = {
         "packet_id": packet.id, "sample": sample, "tags": list(packet.tags),
@@ -637,7 +638,9 @@ def summarise(records: list[dict]) -> dict:
     dropped = Counter(v["dropped"] for v in variants if v.get("dropped"))
 
     spoken = deleted = bullets_deleted = headlines_deleted = 0
-    repair_attempted = repair_accepted = granite_skipped = granite_cached = 0
+    repair_attempted = repair_accepted = 0
+    reader, granite = Counter(), Counter()
+    reading: list[float] = []     # wall seconds of reading, one per story
     by_check: Counter = Counter()
     hist: Counter = Counter()
     for r in records:
@@ -660,12 +663,15 @@ def summarise(records: list[dict]) -> dict:
             rep = d.get("repair") or {}
             repair_attempted += bool(rep.get("attempted"))
             repair_accepted += bool(rep.get("accepted"))
+            if d.get("reading"):
+                reading.append(d["reading"]["seconds"])
             for vs in verdict_sets:
                 if isinstance(vs.get("factcg"), (int, float)):
                     hist[_bin(float(vs["factcg"]))] += 1
-                g = vs.get("granite")
-                granite_skipped += g == "granite_skipped_budget"
-                granite_cached += isinstance(g, dict) and bool(g.get("cached"))
+                reader.update(reader_outcomes(vs))
+                g = vs.get("granite")   # a run made before the reader
+                granite["skipped_budget"] += g == "granite_skipped_budget"
+                granite["memo_reused"] += isinstance(g, dict) and bool(g.get("cached"))
 
     usage: dict[str, dict] = {}
     for r in records:
@@ -698,14 +704,50 @@ def summarise(records: list[dict]) -> dict:
                       "deleted_by_check": dict(sorted(by_check.items())),
                       "bullets_deleted": bullets_deleted, "headlines_deleted": headlines_deleted,
                       "repair_attempted": repair_attempted, "repair_accepted": repair_accepted},
-        "granite": {"checks": usage.get("verify.granite", {}).get("ok", 0),
-                    "skipped_budget": granite_skipped, "memo_reused": granite_cached},
-        "factcg_histogram": {b: hist.get(b, 0) for b in
-                             (_bin((k + 0.5) / HIST_BINS) for k in range(HIST_BINS))},
+        "reader": {"checks": usage.get("read", {}).get("ok", 0),
+                   **{k: reader[k] for k in READER_COUNTS},
+                   "seconds_per_story": round(statistics.median(reading), 1) if reading else None,
+                   "seconds_max": max(reading, default=None)},
+        **({"granite": {"checks": usage["verify.granite"]["ok"],
+                        "skipped_budget": granite["skipped_budget"],
+                        "memo_reused": granite["memo_reused"]}}
+           if "verify.granite" in usage else {}),
+        **({"factcg_histogram": {b: hist.get(b, 0) for b in
+                                 (_bin((k + 0.5) / HIST_BINS) for k in range(HIST_BINS))}}
+           if hist else {}),
         "mutations": mutation_metrics(records),
-        "usage": {"llm": llm, "verifier": verifier, "by_purpose": dict(sorted(usage.items()))},
+        "usage": {"llm": llm, **({"verifier": verifier} if verifier["attempts"] else {}),
+                  "by_purpose": dict(sorted(usage.items()))},
         "timings": dict(sorted(timings.items())),
     }
+
+
+# What became of the lines the reader read, as they stand after the last round:
+# asked = accepted + refused + failed. ("checks" counts its calls instead, and
+# a mutation run's are among them.)
+READER_COUNTS = ("asked", "accepted", "refused", "failed", "names_cleared",
+                 "memo_reused", "reread", "reread_refused", "reread_failed")
+
+
+def reader_outcomes(verdicts: dict) -> Counter:
+    """One line's counts. failed: no usable reply, so the line blocked.
+    names_cleared: accepted over name_from_elsewhere. reread: asked again
+    after the line before was deleted (reread_failed: no usable reply)."""
+    out: Counter = Counter()
+    again = verdicts.get("reader_reread")
+    if again:
+        out["reread"] += 1
+        if not again["ok"]:
+            out["reread_failed" if again.get("failure") else "reread_refused"] += 1
+    r = verdicts.get("reader")
+    if not r:
+        return out
+    out["asked"] += 1
+    out["memo_reused"] += bool(r.get("cached"))
+    out["names_cleared"] += any(d.get("cleared_by") == "reader"
+                                for d in verdicts.get("deterministic") or [])
+    out["failed" if r.get("failure") else "accepted" if r["ok"] else "refused"] += 1
+    return out
 
 
 def mutation_metrics(records: list[dict]) -> dict:
@@ -931,18 +973,14 @@ def select_packets(all_packets: list[Packet], packet_ids: list[str] | None,
 
 
 def run(*, samples: int = 1, packet_ids: list[str] | None = None, tags: list[str] | None = None,
-        use_granite: bool = True, with_mutations: bool = False, granite_cap: int | None = None,
-        call: Callable = gateway.json_call, factcg: Callable = verifiers.factcg,
-        granite: Callable = verifiers.granite, health: Callable | None = verifiers.health,
+        with_mutations: bool = False,
+        call: Callable = gateway.json_call,
         forward_calls: Callable[[dict], None] | None = gateway.log_call,
         run_id: str | None = None, log: Callable[[str], None] = _log) -> Path:
-    """Run the eval; returns the run directory. Injected callables take the
-    gateway/verifier signatures, including the `recorder=` keyword."""
+    """Run the eval; returns the run directory. An injected `call` takes the
+    gateway's signature, including the `recorder=` keyword."""
     if samples < 1:
         raise HarnessError("--samples must be at least 1")
-    if granite_cap is not None and granite_cap < 0:
-        raise HarnessError("--granite-cap must be at least 0")
-    cap = 0 if not use_granite else (config.GRANITE_NIGHTLY_CAP if granite_cap is None else granite_cap)
     all_packets = packet_lib.load_packets()
     chosen = select_packets(all_packets, packet_ids, tags)
     run_id = run_id or _new_run_id()
@@ -951,32 +989,15 @@ def run(*, samples: int = 1, packet_ids: list[str] | None = None, tags: list[str
         raise HarnessError(f"run {run_id} already exists")
     calls = CallLog(run_dir, forward_calls)
 
-    models = None
-    if health is not None:
-        calls.stage = "health"
-        try:
-            h = health(recorder=calls)
-        except CODE_BUGS:
-            raise
-        except Exception as exc:
-            raise HarnessError(f"verifier unreachable ({type(exc).__name__}: {exc}); "
-                               "start the tunnel (docs/verifier.md)") from exc
-        if not h.get("ok"):
-            raise HarnessError(f"verifier not healthy: {json.dumps(h)[:300]} (docs/verifier.md)")
-        models = h.get("models")
-        calls.stage = ""
-
-    snapshot = config_snapshot(models)
-    budget = verify_stage.GraniteBudget(cap)
+    snapshot = config_snapshot()
     args = {"samples": samples, "packets": [p.id for p in chosen], "tags": tags or [],
-            "granite": use_granite, "granite_cap": cap, "mutations": with_mutations}
+            "mutations": with_mutations}
     files.write_json(run_dir / "manifest.json",
                      {"run_id": run_id, "started": _now(), "args": args,
                       "config": snapshot, "config_hash": config_hash(snapshot)}, immutable=True)
-    ctx = _Context(call=call, factcg=factcg, granite=granite, budget=budget, calls=calls,
-                   with_mutations=with_mutations, all_packets=all_packets)
+    ctx = _Context(call=call, calls=calls, with_mutations=with_mutations, all_packets=all_packets)
     log(f"run {run_id}: {len(chosen)} packet(s) x {samples} sample(s), "
-        f"granite {f'on (cap {cap})' if use_granite else 'off'}, mutations {'on' if with_mutations else 'off'}")
+        f"mutations {'on' if with_mutations else 'off'}")
     started = time.monotonic()
     per_sample: list[list[dict]] = []
     for sample in range(1, samples + 1):
@@ -994,10 +1015,6 @@ def run(*, samples: int = 1, packet_ids: list[str] | None = None, tags: list[str
     summary = {
         "run_id": run_id, "finished": _now(), "seconds": round(time.monotonic() - started, 1),
         "args": args, "samples": samples, "config": snapshot, "config_hash": config_hash(snapshot),
-        "granite_budget": {"enabled": use_granite, "cap": cap,
-                           "used": budget.used, "remaining": budget.remaining,
-                           "run_cache_hits": ctx.granite.hits},
-        "factcg_run_cache_hits": ctx.factcg.hits,
         "metrics": metrics[0] if samples == 1 else median_tree(metrics),
     }
     if samples > 1:
@@ -1041,8 +1058,10 @@ def format_report(summary: dict) -> str:
         f"sentences {s.get('spoken')} spoken, {s.get('deleted')} deleted {s.get('deleted_by_check') or {}}; "
         f"headlines deleted {s.get('headlines_deleted')}, bullets deleted {s.get('bullets_deleted')}; "
         f"repair {s.get('repair_accepted')}/{s.get('repair_attempted')} accepted",
-        f"granite {m.get('granite')}; budget {summary.get('granite_budget')}",
-        f"factcg histogram {m.get('factcg_histogram')}",
+        *([f"reader {m['reader']}"] if m.get("reader") else []),
+        # A run made before the reader:
+        *([f"granite {m['granite']}; budget {summary.get('granite_budget')}"] if m.get("granite") else []),
+        *([f"factcg histogram {m['factcg_histogram']}"] if m.get("factcg_histogram") else []),
     ]
     if mut.get("applied"):
         lines.append(f"mutations {mut.get('applied')} applied; recall {mut['overall']}; "
@@ -1062,7 +1081,8 @@ def format_report(summary: dict) -> str:
             named = [f"{c} (under {round(100 * floors.get(c, floor.get('floor', 0)))}%)" for c in silent]
             lines.append(f"  SILENT classes: {', '.join(named)}"
                          if silent else "  no class under the planting floor")
-    lines.append(f"llm {use.get('llm')}; verifier {use.get('verifier')}")
+    lines.append(f"llm {use.get('llm')}"
+                 + (f"; verifier {use['verifier']}" if use.get("verifier") else ""))
     lines.append(f"timings {m.get('timings')}")
     return "\n".join(lines)
 
@@ -1143,10 +1163,6 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--samples", type=int, default=1)
     r.add_argument("--packets", help="comma-separated packet ids")
     r.add_argument("--tags", help="comma-separated tags; a packet must carry all of them")
-    g = r.add_mutually_exclusive_group()
-    g.add_argument("--no-granite", action="store_true", help="Granite budget 0 (FactCG only)")
-    g.add_argument("--granite-cap", type=int, default=None,
-                   help=f"Granite checks for the whole run (default {config.GRANITE_NIGHTLY_CAP})")
     r.add_argument("--mutations", action="store_true", help="score mutation recall too")
     p = sub.add_parser("promote", help="make a run's summary the golden one")
     p.add_argument("run_id")
@@ -1161,8 +1177,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if a.cmd == "run":
             run(samples=a.samples, packet_ids=_csv(a.packets), tags=_csv(a.tags),
-                use_granite=not a.no_granite, with_mutations=a.mutations,
-                granite_cap=a.granite_cap)
+                with_mutations=a.mutations)
             return 0
         if a.cmd == "promote":
             return promote(a.run_id, force=a.force)

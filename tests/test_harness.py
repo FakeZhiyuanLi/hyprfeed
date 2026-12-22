@@ -1,5 +1,5 @@
 """The eval harness, offline: two synthetic packets through the REAL stages and
-checks with the model, FactCG and Granite stubbed. Proves the run files and
+checks with the model stubbed. Proves the run files and
 summary come out, mutation recall is computed, and diff/promote apply the
 promotion rule."""
 
@@ -62,10 +62,12 @@ def supported(premise: str, claim: str) -> bool:
 
 
 class Stubs:
-    """The model, FactCG and Granite. Every call is recorded through the
-    harness's recorder, the way the real gateway and verifiers do."""
+    """The model, the reader included. Every call is recorded through the
+    harness's recorder, the way the real gateway does. `unreadable`: lines the
+    reader's reply is cut off for."""
 
-    def __init__(self, fail_write: Exception | None = None):
+    def __init__(self, fail_write: Exception | None = None, unreadable=lambda line: False):
+        self.unreadable = unreadable
         self.names: list[str] = []
         self.fail_write = fail_write
 
@@ -101,19 +103,14 @@ class Stubs:
                                else "judgment"} for it in items]}
         if name == "repair":
             raise gateway.BadJSON("stub repair declines", "")
+        if name == "read":
+            article, line = user.rsplit("\nLine to check: ", 1)
+            if self.unreadable(line):
+                raise gateway.Truncated("finish_reason length")
+            ok = supported(article.split("\n\nLine spoken before: ")[0], line)
+            return {"assertions": [{"assertion": line, "evidence": [1] if ok else [],
+                                    "verdict": "stated" if ok else "not_stated"}]}
         raise AssertionError(f"unexpected call {name}")
-
-    def factcg(self, pairs, *, recorder=None):
-        self._record(recorder, "verify.factcg", "factcg")
-        return [0.9 if supported(p, c) else 0.1 for p, c in pairs]
-
-    def granite(self, document, claim, *, recorder=None):
-        self._record(recorder, "verify.granite", "granite")
-        return {"supported": supported(document, claim), "raw": "stub", "seconds": 0.01}
-
-    def health(self, *, recorder=None):
-        self._record(recorder, "verify.health", "health")
-        return {"ok": True, "models": {"factcg": {"repo": "stub"}, "granite": {"repo": "stub"}}}
 
 
 def _packet(pid: str, tags: list[str], texts: list[str], prior: list[Fact] = ()) -> Packet:
@@ -127,9 +124,6 @@ def _packet(pid: str, tags: list[str], texts: list[str], prior: list[Fact] = ())
 def evaldir(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "EVAL_DIR", tmp_path / "eval")
     monkeypatch.setattr(config, "CITATION_WINDOW", 1)
-    monkeypatch.setattr(config, "FACTCG_SUPPORTED", 0.5)
-    monkeypatch.setattr(config, "FACTCG_BORDERLINE", (0.35, 0.65))
-    monkeypatch.setattr(config, "GRANITE_NIGHTLY_CAP", 40)
     prior = [Fact("p1", "Harbor Robotics will ship its Tern 3 arm in March.", "claim", [])]
     packet_lib.save_packets([
         _packet("pkt-a", ["regular", "tech"], SPANS_A),
@@ -140,8 +134,7 @@ def evaldir(tmp_path, monkeypatch):
 
 def _run(stubs: Stubs, **kw):
     lines: list[str] = []
-    run_dir = harness.run(call=stubs.call, factcg=stubs.factcg, granite=stubs.granite,
-                          health=stubs.health, forward_calls=None, log=lines.append, **kw)
+    run_dir = harness.run(call=stubs.call, forward_calls=None, log=lines.append, **kw)
     return run_dir, lines
 
 
@@ -172,12 +165,18 @@ def test_run_writes_packet_files_and_summary(evaldir):
     assert m["variants"]["attempted"] == 3                  # full, full, update
     assert m["variants"]["by_kind"]["update"]["attempted"] == 1
     assert m["variants"]["drop_rate"] is not None
-    assert sum(m["factcg_histogram"].values()) > 0
+    assert "factcg_histogram" not in m and "verifier" not in m["usage"]
     assert m["usage"]["llm"]["attempts"] == sum(1 for n in stubs.names)
     assert m["usage"]["llm"]["prompt_tokens"] == 100 * len(stubs.names)
-    assert m["usage"]["verifier"]["attempts"] > 0
+    # Every line was read once, and what the reading cost is on record.
+    r = m["reader"]
+    assert r["asked"] == r["accepted"] + r["refused"] + r["failed"] > 0 and r["refused"] == 0
+    assert r["checks"] == stubs.names.count("read") and r["seconds_per_story"] >= 0
+    assert r["seconds_max"] >= r["seconds_per_story"]
     assert len(summary["config_hash"]) == 16
-    assert summary["config"]["verifier_models"] == {"factcg": {"repo": "stub"}, "granite": {"repo": "stub"}}
+    assert summary["config"]["purposes"]["read"]["max_tokens"] == 6000
+    assert "verify.READER_SYSTEM" in summary["config"]["prompts"]
+    assert "granite" not in m and any(line.startswith("run ") and "reader {" in line for line in lines)
     assert summary["config"]["purposes"]["extract"]["model"] == config.PURPOSES["extract"].model
     assert files.read_json(run_dir / "manifest.json")["config_hash"] == summary["config_hash"]
     # Slim call log: no prompts in the run directory.
@@ -339,30 +338,75 @@ def test_a_code_bug_stops_the_run(evaldir):
         _run(Stubs(fail_write=TypeError("wrong call")), packet_ids=["pkt-a"])
 
 
-def test_unhealthy_or_unreachable_verifier_refuses_to_start(evaldir):
-    stubs = Stubs()
-    stubs.health = lambda *, recorder=None: {"ok": False, "llama_server": "down"}
-    with pytest.raises(harness.HarnessError, match="not healthy"):
-        _run(stubs)
-
-    def down(*, recorder=None):
-        raise gateway.BudgetExhausted(3, gateway.TransportFault("refused", "connection"))
-    stubs.health = down
-    with pytest.raises(harness.HarnessError, match="docs/verifier.md"):
-        _run(stubs)
-    assert not files.list_files(evaldir / "runs", "*")
-
-
 def test_unknown_packet_id_is_refused(evaldir):
     with pytest.raises(harness.HarnessError, match="unknown packet"):
         _run(Stubs(), packet_ids=["nope"])
 
 
-def test_granite_off_spends_no_granite(evaldir):
+def test_a_mutation_run_asks_the_reader_about_a_line_once(evaldir):
     stubs = Stubs()
-    run_dir, _ = _run(stubs, use_granite=False, with_mutations=True)
-    summary = files.read_json(run_dir / "summary.json")
-    assert summary["granite_budget"]["used"] == 0 and summary["metrics"]["granite"]["checks"] == 0
+    asked = []
+    call = stubs.call
+
+    def spy(purpose, messages, schema, *, name, recorder=None, **kw):
+        if name == "read":
+            asked.append(messages[1]["content"])
+        return call(purpose, messages, schema, name=name, recorder=recorder, **kw)
+    stubs.call = spy
+    run_dir, _ = _run(stubs, with_mutations=True, samples=2)
+    assert asked and len(asked) == len(set(asked))     # across variants, samples and mutations
+    assert all(t.startswith("Article, published by example.test on 2026-12-01, titled "
+                            "'Harbor ships Tern 3':\n[1] ")
+               for t in asked)
+    r = files.read_json(run_dir / "summary.json")["per_sample"][0]["reader"]
+    assert r["asked"] > 0 and r["asked"] == r["accepted"] + r["refused"] + r["failed"]
+    assert sum(m["reader"]["checks"] for m in files.read_json(run_dir / "summary.json")["per_sample"]) \
+        == len(asked)
+    muts = files.read_json(run_dir / "packets" / "pkt-a.json")["mutations"]
+    assert muts and all("reader" in m and "granite" not in m for m in muts if not m.get("error"))
+
+
+def test_scoring_a_mutation_reads_only_the_mutated_line(evaldir):
+    """The unchanged line after it has a new line before it, and is not scored."""
+    stubs, asked, call = Stubs(), [], Stubs().call
+
+    def spy(purpose, messages, schema, *, name, **kw):
+        if name == "read":
+            asked.append(tuple(messages[1]["content"].rsplit("\n\nLine spoken before: ", 1)[1]
+                               .split("\nLine to check: ")))
+        return call(purpose, messages, schema, name=name, **kw)
+    stubs.call = spy
+    run_dir, _ = _run(stubs, with_mutations=True, packet_ids=["pkt-a"])
+    muts = files.read_json(run_dir / "packets" / "pkt-a.json")["mutations"]
+    mutated = {m["mutated"] for m in muts}
+    assert mutated & {line for _, line in asked}
+    assert not [q for q in asked if q[0] in mutated and q[1] not in mutated]
+
+
+def test_a_failed_reply_is_an_error_not_a_catch(evaldir):
+    """Review of fix8/reader: with every reply about a mutated line cut off,
+    recall read as if each had been caught."""
+    said = {f["text"].rstrip(".") for f in FACTS.values()}
+    run_dir, _ = _run(Stubs(unreadable=lambda line: line.rstrip(".") not in said), with_mutations=True)
+    muts = [m for p in files.list_files(run_dir / "packets", "*.json") for m in files.read_json(p)["mutations"]]
+    failed = [m for m in muts if (m.get("reader") or {}).get("failure")]
+    assert failed
+    for m in failed:
+        if m["caught"] is None:
+            assert m["error"]["kind"] == "model_reply_failed" and m["error"]["detail"].startswith("truncated")
+        else:                                  # a story-level check caught it as well
+            assert m["caught_by"] == ["deterministic"] and m["story_defects"]
+    errors = sum(m["caught"] is None for m in muts)
+    by_class = harness.mutation_metrics([{"mutations": muts}])["by_class"].values()
+    assert errors and sum(c["errors"] for c in by_class) == errors
+
+
+def test_failed_reply_leaves_only_what_someone_decided():
+    failed = {"reader": {"ok": False, "failure": "truncated: x"}}
+    assert harness.failed_reply(["name_from_elsewhere", "entailment"], failed) == ([], "truncated: x")
+    assert harness.failed_reply(["signoff", "entailment"], failed) == (["signoff"], "truncated: x")
+    assert harness.failed_reply(["decontext_failed"], {}) == ([], "no classification")
+    assert harness.failed_reply(["entailment"], {"reader": {"ok": False}}) == (["entailment"], "")
 
 
 # ------------------------------------------------------------- pure parts
@@ -392,20 +436,54 @@ def test_novelty_shares_over_the_smaller_fact_and_folds_plurals():
                                "claim", [1]), prior)
 
 
-def test_caches_do_not_resend_and_refund_granite_budget():
-    from hyperfeed.stages.verify import GraniteBudget
-    sent = []
-    fc = harness.CachedFactCG(lambda pairs, recorder=None: sent.append(list(pairs)) or [0.5] * len(pairs),
-                              recorder=None)
-    assert fc([("p", "a"), ("p", "b")]) == [0.5, 0.5]
-    assert fc([("p", "a"), ("p", "c")]) == [0.5, 0.5]
-    assert sent == [[("p", "a"), ("p", "b")], [("p", "c")]] and fc.hits == 1
+@pytest.mark.parametrize("verdicts,want", [
+    ({}, {}),                                                    # a judgment, or another check blocked it
+    ({"reader": {"ok": True}}, {"asked": 1, "accepted": 1}),
+    ({"reader": {"ok": True, "cached": True}}, {"asked": 1, "accepted": 1, "memo_reused": 1}),
+    ({"reader": {"ok": False}}, {"asked": 1, "refused": 1}),
+    ({"reader": {"ok": False, "failure": "truncated: x"}}, {"asked": 1, "failed": 1}),
+    ({"reader": {"ok": True},
+      "deterministic": [{"check": "name_from_elsewhere", "blocking": False, "cleared_by": "reader"}]},
+     {"asked": 1, "accepted": 1, "names_cleared": 1}),
+    ({"reader": {"ok": True}, "reader_reread": {"ok": False}},
+     {"asked": 1, "accepted": 1, "reread": 1, "reread_refused": 1}),
+    ({"reader": {"ok": True}, "reader_reread": {"ok": False, "failure": "truncated: x"}},
+     {"asked": 1, "accepted": 1, "reread": 1, "reread_failed": 1}),
+    ({"factcg": 0.2, "granite": {"supported": True}}, {}),       # a run made before the reader
+])
+def test_reader_outcomes(verdicts, want):
+    assert {k: n for k, n in harness.reader_outcomes(verdicts).items() if n} == want
 
-    budget = GraniteBudget(5)
-    g = harness.CachedGranite(lambda d, c, recorder=None: {"supported": True}, None, budget)
-    assert budget.take() and g("d", "c") == {"supported": True}
-    assert budget.take() and g("d", "c") == {"supported": True}
-    assert (budget.used, budget.remaining, g.hits) == (1, 4, 1)
+
+def test_an_alarm_the_reader_refused_is_the_models_catch():
+    both = ["name_from_elsewhere", "entailment"]
+    assert harness.caught_by(both, {"reader": {"ok": False}}) == ["model"]
+    assert harness.caught_by(["name_from_elsewhere"], {"reader": None}) == ["deterministic"]
+    assert harness.caught_by(both, {"granite": {"supported": False}}) == ["deterministic", "model"]
+    assert harness.caught_by(["name_unsourced"], {}) == ["deterministic"]
+
+
+def test_a_run_made_with_granite_still_reads_and_diffs():
+    """Baseline 7, the golden run, carries Granite verdicts and no reader."""
+    old = {"packet_id": "a", "sample": 1, "facts": [], "drafted": {"full": True},
+           "variants": [{"kind": "full", "dropped": "", "detail": "{}", "bullets": [], "sentences": [
+               {"verdicts": {"factcg": 0.2, "granite": {"supported": True, "cached": True}}},
+               {"verdicts": {"factcg": 0.3, "granite": "granite_skipped_budget"}}]}],
+           "usage": {"verify.granite": {"attempts": 2, "ok": 2, "seconds": 20.0}}}
+    assert harness.reader_outcomes(old["variants"][0]["sentences"][0]["verdicts"])["asked"] == 0
+    m = harness.summarise([old])
+    assert m["granite"] == {"checks": 2, "skipped_budget": 1, "memo_reused": 1}
+    assert m["reader"]["asked"] == 0
+    assert m["factcg_histogram"]["0.2-0.3"] == 1 and m["usage"]["verifier"]["attempts"] == 2
+    stored = {"run_id": "old", "samples": 1, "granite_budget": {"cap": 40},
+              "metrics": {k: v for k, v in m.items() if k != "reader"}}
+    text = harness.format_report(stored)
+    assert "granite {'checks': 2" in text and "budget {'cap': 40}" in text and "reader" not in text
+    assert "factcg histogram" in text and "verifier {'attempts': 2" in text
+    new = harness.summarise([dict(old, usage={"read": {"attempts": 1, "ok": 1}})])
+    d = harness.diff_summaries({"run_id": "new", "metrics": new}, stored)
+    assert d["regressions"] == []
+    assert "granite.checks: 2 -> None" in d["changes"] and "reader.checks: None -> 1" in d["changes"]
 
 
 def test_median_tree_counts_missing_ints_as_zero():
@@ -416,7 +494,7 @@ def test_median_tree_counts_missing_ints_as_zero():
 
 def test_config_hash_tracks_prompts_and_thresholds(monkeypatch):
     base = harness.config_hash(harness.config_snapshot())
-    monkeypatch.setattr(config, "FACTCG_SUPPORTED", 0.55)
+    monkeypatch.setattr(config, "CITATION_WINDOW", 5)
     assert harness.config_hash(harness.config_snapshot()) != base
     monkeypatch.undo()
     from hyperfeed.stages import write
@@ -439,10 +517,10 @@ def test_a_deleted_headline_is_restored_for_mutation_scoring():
 def test_a_failed_control_skips_mutations_without_killing_the_run(evaldir, monkeypatch):
     real = harness._verify
 
-    def verify(variant, facts, spans, ctx, *, scoring=False):
-        if scoring:   # the control is the first detection-only verification
+    def verify(variant, facts, spans, ctx, *, call=None, **kw):
+        if call is not None:   # the control is the first detection-only verification
             raise gateway.BudgetExhausted(3, gateway.TransportFault("gone", "connection"))
-        return real(variant, facts, spans, ctx, scoring=scoring)
+        return real(variant, facts, spans, ctx, call=call, **kw)
     monkeypatch.setattr(harness, "_verify", verify)
     run_dir, _ = _run(Stubs(), with_mutations=True, packet_ids=["pkt-a"])
     a = files.read_json(run_dir / "packets" / "pkt-a.json")
@@ -450,20 +528,6 @@ def test_a_failed_control_skips_mutations_without_killing_the_run(evaldir, monke
     assert a["mutation_control"]["error"]["kind"] == "budget_exhausted"
     assert a["mutations"] == [] and files.read_json(run_dir / "summary.json")
 
-
-
-def test_granite_cap_sets_the_run_budget(evaldir):
-    run_dir, _ = _run(Stubs(), granite_cap=1)
-    summary = files.read_json(run_dir / "summary.json")
-    assert summary["granite_budget"]["cap"] == 1 and summary["args"]["granite_cap"] == 1
-    assert summary["granite_budget"]["used"] <= 1
-    with pytest.raises(harness.HarnessError):
-        _run(Stubs(), granite_cap=-1)
-
-
-def test_default_granite_cap_is_the_nightly_cap(evaldir):
-    run_dir, _ = _run(Stubs())
-    assert files.read_json(run_dir / "summary.json")["granite_budget"]["cap"] == 40
 
 
 def test_mutation_floor_reports_and_fails_a_class_that_went_silent():

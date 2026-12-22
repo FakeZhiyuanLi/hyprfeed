@@ -1,16 +1,75 @@
+# Verification
+
+Every written line is checked against its article by `hyperfeed/stages/verify.py`:
+deterministic checks first, then one model, the reader.
+
+## The reader
+
+The writer's model with reasoning on (purpose `read` in `config.PURPOSES`), on
+ms1 through `hyperfeed/providers/gateway.py`. It gets the whole article as
+numbered sentences, the publisher, the publication date, the title, the line
+spoken just before ("(none)" for the opening, the headline and bullets) and the
+line. It lists everything the line asserts and says `stated`, `contradicted` or
+`not_stated` for each, with the sentences it read. The line is accepted only
+when every assertion is `stated`, at least one points at a sentence, and every
+number it gives is an article sentence.
+
+It reads every fact sentence, every bullet, the headline, and every context or
+transition sentence that a first call (`verify.CLASSIFY_SYSTEM`) calls a claim.
+A judgment is not read, and neither is a line that another check already blocks.
+Its answer is final:
+
+- Accepted: the line stays. `name_from_elsewhere`, the one blocking check it may
+  answer, becomes advisory (`cleared_by: "reader"`).
+- Refused: the line blocks as `entailment` (a claim filed as framing as
+  `context_claim` or `transition_claim`). The repair gets each failed assertion,
+  its verdict and up to two of the article sentences it was read against.
+- Malformed or cut-off reply: the line blocks. Transport errors propagate.
+
+After the one repair, what still fails is deleted, and a kept line whose line
+before was deleted is settled again, in order. One with a pronoun subject goes
+unread as `antecedent_deleted`: the reader takes the missing name from the
+article and accepts it. One that now opens the story on "The company" goes as
+`opening_lost`. Any other the reader accepted is read behind the line now before
+it, and deleted when refused (`antecedent_deleted`) or when the reply is
+unusable (`reread_failed`).
+
+Up to `config.READER_CONCURRENCY` calls run at once for one story. Answers are
+remembered per article by (line before, line): across the repair round, and in
+the eval harness across a run.
+
+On the record: `verdicts["reader"]` (`ok`, `assertions`, `seconds`; `failure`
+for an unusable reply, `cached` for a remembered one), `reader_reread`, and
+`detail["reading"]` (calls and wall seconds for the story). The harness counts
+them under `reader`. In a mutation run only the mutated line is read, and a line
+that only a failed reply blocked is an error, not a catch.
+
+The prompt and the schema are pinned by a test. Changing either means measuring
+again. Measured 2026-12-22 on 1,475 lines (`second-reader/c1.jsonl` in the eval
+data on ms1), each one read alone:
+
+| Lines | Accepted |
+| --- | --- |
+| true lines the old judges had deleted | 88 of 88 |
+| true lines only Granite had saved | 109 of 111 |
+| lines baseline 8 shipped | 685 of 695 (six of the 10 refused are clear errors) |
+| true headlines | 51 of 53 |
+| true linking lines | 46 of 50 |
+| real errors from earlier runs | 29 of 82 |
+| planted errors | 15 of 267 |
+| false linking lines written for the test | 0 of 100 |
+
+A call takes about 7 seconds. Near its limit the reader can answer the same line
+differently on another call, although the temperature is 0.
+
 # Verifier host
 
-The pipeline checks every written sentence against its cited SOURCE spans
-with two models that run on rack1, not on ms1:
-
-| Model | Role | Where it runs |
-| --- | --- | --- |
-| FactCG-DeBERTa-v3-Large (`yaxili96/...@0430e35`) | cheap first pass on every (premise, claim) pair, P(supported) | PyTorch, float32, CPU, batches of up to 8 inside an attention-memory budget |
-| Granite Guardian 4.1 8B, Q4_K_M GGUF (`ibm-granite/...-GGUF@bc78f09`) | second opinion on FactCG's borderline band (`config.FACTCG_BORDERLINE`), capped per night (`config.GRANITE_NIGHTLY_CAP`) | `llama-server` child process, 127.0.0.1 only |
-
-Both live in one service, `hf-verifier.service`, inside the Incus container
-`hyperfeed` on rack1 (10.80.72.166). The code is `services/verifier/server.py`;
-the pipeline reaches it only through `hyperfeed/providers/verifiers.py`.
+**The pipeline no longer calls this service.** FactCG and Granite Guardian 4.1
+8B judged lines before the reader did. The service still runs on rack1:
+`hf-verifier.service` in the Incus container `hyperfeed` (10.80.72.166), code in
+`services/verifier/server.py`. The client that called it is gone from the repo,
+and nothing in the pipeline or the harness needs the service, the tunnel or the
+token.
 
 ## API
 
@@ -27,7 +86,7 @@ Rules the host keeps:
 
 - FactCG REFUSES (400) a pair longer than 2,048 tokens instead of truncating
   it: the template puts the premise first, so truncation would cut the claim.
-  Send the cited spans +/- `config.CITATION_WINDOW`, never a whole article.
+  Send the cited sentences, never a whole article.
 - Guardian scores RISK. `<score> yes </score>` means the claim is UNGROUNDED,
   so `supported = (score == "no")`. Any other output is a 502 that carries
   `raw`; an unparsed verdict is never read as a pass.
@@ -43,30 +102,8 @@ Rules the host keeps:
   real turn markers, so a scraped page could otherwise forge a judge turn.
 - A `<score>` inside an unclosed `<think>` is not a verdict (502).
 - Over-long Guardian prompts (more than ctx 4,096 minus 48) are refused (413).
-  The pipeline sends Guardian the same cited-span premise FactCG gets, which
-  is capped at 2,048 tokens.
 
-Client (`hyperfeed/providers/verifiers.py`):
-
-```python
-factcg(pairs: list[tuple[str, str]], *, name="factcg", recorder=None) -> list[float]
-granite(document: str, claim: str, *, name="granite", recorder=None) -> dict  # supported, raw, seconds, ...
-health(*, recorder=None) -> dict
-```
-
-The client sends at most `FACTCG_PAIRS_PER_REQUEST` = 8 pairs per HTTP request
-so one attempt stays inside the 120 s timeout (8 max-length pairs measured
-76 s); a failing request fails the whole call.
-
-Errors are all `gateway.GatewayError`: `Unavailable` (connection, timeout,
-503; retried within `ATTEMPT_BUDGET` = 3 attempts, then
-`gateway.BudgetExhausted`), `Rejected` (4xx, never retried), `HostFault`
-(other 5xx, never retried), `BadReply` (wrong count, a score outside [0, 1],
-a non-boolean verdict). These are correctness checks: a caller that gets any
-of them treats the claim as UNVERIFIED (fail closed). Every attempt is one
-line in `var/calls.jsonl` (purpose `verify.factcg` / `verify.granite` /
-`verify.health`, the served `repo@revision`, latency, server seconds, the
-request and reply). The token never enters a record.
+A caller that gets any error must treat the claim as unverified.
 
 ## Measured (rack1, 2026-12-16)
 
@@ -89,19 +126,16 @@ The cgroup's `memory.current` sits near 10 GB because it counts page cache
 
 `--cache-ram 256` is required. llama-server keeps finished prompts' KV state
 in a host-RAM cache that defaults to 8 GiB. In the first full M1 baseline
-(2026-12-17) it grew until systemd OOM-killed the unit after 7.5 hours. The
-client's three attempts all fell inside the ~21 s restart, and one story was
-dropped. With the cap, 40 replayed Guardian checks held llama-server flat at
-~6.05 GB after the first 90 s. The client now waits 15 s, then 30 s, between
-attempts (`verifiers.BACKOFF_SECONDS`), which outlasts a restart.
+(2026-12-17) it grew until systemd OOM-killed the unit after 7.5 hours. With
+the cap, 40 replayed Guardian checks held llama-server flat at ~6.05 GB after
+the first 90 s.
 
 *One live run measured Guardian at 32-48 s per check: prompt evaluation was
 normal (17-21 tok/s) but generation fell from 5.4 to 0.3 tok/s. The
 container's 6 CPUs (cpuset 4-5,11,14,17,19 on a 12-core/24-thread Ryzen 9
 3900X) are shared with the `proj-*` containers, and token generation with 6
 threads on 6 CPUs waits for the slowest thread. Minutes later the same calls
-were back at 8.5-12 s. Budget the nightly cap for the slow case, or pin the
-container to dedicated cores (owner's call).
+were back at 8.5-12 s.
 
 ## Operate it (inside the container)
 
@@ -137,7 +171,7 @@ binding rules without loading a model.
 `/etc/hyperfeed/verifier.env` (root, 0600) holds
 `HYPERFEED_VERIFIER_TOKEN=<64 hex>`; systemd reads it before dropping to
 `ubuntu`, and the unit fails to start without it. ms1 holds the same line in
-`~/.config/hyperfeed/env` (0600), which `config.load_env` reads. To rotate it
+`~/.config/hyperfeed/env` (0600). To rotate it
 without printing it:
 
 ```sh
@@ -159,26 +193,14 @@ address with `incus config device override hyperfeed eth0
 ipv4.address=10.80.72.166`, the owner's call). Nothing on the tailnet can
 reach 10.80.72.0/24 except through rack1.
 
-## Reach it from ms1 (development tunnel)
-
-`config.ENDPOINTS["verifier"]` defaults to `http://127.0.0.1:18090`
-(`HYPERFEED_VERIFIER_URL` overrides it). On ms1:
+## Reach it from ms1 (tunnel)
 
 ```sh
-# start (idempotent)
 pgrep -f '18090:10.80.72.166:8090' >/dev/null || \
   ssh -f -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 \
       -L 127.0.0.1:18090:10.80.72.166:8090 rack1
-# check
 curl -s http://127.0.0.1:18090/health | head -c 200; echo
-# stop
-pkill -f '18090:10.80.72.166:8090'
+pkill -f '18090:10.80.72.166:8090'      # stop
 ```
 
-Tests:
-
-```sh
-uv run pytest -q tests/test_verifiers.py               # offline (MockTransport)
-uv run pytest -q -m live -s tests/test_verifiers.py    # through the tunnel; prints latencies
-uv run python -m hyperfeed.providers.verifiers --live  # one call of each
-```
+Tests, without the models: `uv run pytest -q tests/test_verifier_host.py`.

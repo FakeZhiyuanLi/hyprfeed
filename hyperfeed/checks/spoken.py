@@ -220,9 +220,8 @@ _PRONOUN_SUBJECT_RE = re.compile(rf"^\W*{_FRONTED}{OPENERS}{PRONOUNS}\b", re.IGN
 def has_pronoun_subject(text: str) -> bool:
     """Does the sentence's subject (after a discourse marker or a fronted
     phrase) open on a pronoun or demonstrative? Deliberately broad: a false
-    positive costs one rewrite in a batched call (stages.verify) or puts an
-    added response one line later (stages.write), a false negative lets an
-    unresolved claim through."""
+    positive puts an added response one line later (stages.write).
+    stages.verify narrows it before it deletes anything."""
     return bool(_PRONOUN_SUBJECT_RE.match(text.replace("\u2019", "'")))
 
 

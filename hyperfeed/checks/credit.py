@@ -1,52 +1,13 @@
-"""credit_swap: a sentence credits a claim to a party its cited source
-sentences do not credit with it. Pure. ADVISORY.
+"""Who a sentence credits, and whether the article has them saying it. Pure.
 
-Granite reads a credit frame as decoration: "Oakland Roots argues that the
-uprooting says a lot..." (a columnist's argument; the club argues nothing)
-failed FactCG at 0.25 and Granite rescued it, and so did "Mark Rubinstein
-reckons the market ... could grow to $1 trillion", which the source gives as
-Blackstone's estimate that Rubinstein only reports ("Blackstone ... reckons
-...," writes Rubinstein). Eight of baseline 6's 146 rescues were wrong, and
-every one put the claim on the wrong party or changed its scope.
+credit_bound reads the credits a text gives ("P says", "P reckons", ", said
+P", "according to P"). _same_party decides when two names are one speaker: a
+surname or first name of one full name the source writes, an organisation and
+the person the source titles with it ("Jefferies analyst Edison Lee"), and a
+few government bodies under their other names (_ALIASES).
 
-Two rules, both read from the CITED spans (never the window, never the fact
-sheet alone: the extractor credited Ars Technica's own voice to Google, and
-the cited span says nothing about Google):
-
-  party: the sentence binds a name to a speech or belief verb ("P says",
-  "P reckons", ", said P", "according to P"), and nothing credits P with it:
-  P is not shown speaking in a cited span, not mentioned in one that a cited
-  fact credits to P, not the publisher or an author the source names, and
-  not tied by the source to someone who speaks in a cited span ("LinkedIn
-  says" over its chief product officer's words). A cited span that reports
-  speech by pronoun or title ("..., the company said") lends its credit to
-  whoever the cited facts credit. A quote cited one span away from its
-  speaker counts too.
-  stance: the sentence gives P a belief or forecast verb (reckons, believes,
-  expects, estimates, predicts...), the cited spans use that same verb, and
-  never with P as its subject: P reports a view someone else holds.
-
-Read as the same party, so the check stays quiet: a surname or first name
-of one full name the source writes ("Will" and "Daney" for Will Daney), an
-organisation and the person the source titles with it ("Jefferies analyst
-Edison Lee", "EU competition chief Teresa Ribera"), a nominal subject ("the
-company expects" under a CEO's "said") for the stance rule, and a few
-government bodies under their other names (_ALIASES). A cited span whose
-nominal or first-person speaker the cited fact's own text resolves ("the company believes",
-fact: "Asana believes") credits that party.
-
-  dropped holder: the sentence has P SAY a claim (no stance verb), P is
-  shown reporting it in a cited span, and that span gives the claim to a
-  named holder Q ("Blackstone ... reckons ...," writes Rubinstein) whom the
-  sentence leaves out: "Mark Rubinstein says the market could grow".
-
-ADVISORY because it is not right every time (a party credited through a
-paragraph-level frame the cited span does not repeat is a true credit it
-cannot see). Its one effect, in stages/verify.py: Granite may not overrule a
-FactCG fail on a sentence it fires on. A FactCG pass is untouched.
-
-fix7/sourcing adds two checks here, each replayed over every kept headline,
-bullet and spoken line of every stored run (see their sections below):
+Two checks on a line, each replayed over every kept headline, bullet and
+spoken line of every stored run (see their sections below):
 attribution_unbound (a party credited with words the article says in its
 own voice or credits to someone else) and column_outlet_credit (a signed
 column's argument credited to its outlet). Each blocks only on its proof
@@ -62,8 +23,7 @@ import re
 from collections.abc import Sequence
 
 from hyperfeed.checks import names as names_mod
-from hyperfeed.checks.sentences import (_PRONOUN_SPEECH_RE, _affiliated, _authored,
-                                        _same_person, _speech_bound, _unquoted)
+from hyperfeed.checks.sentences import _same_person, _speech_bound, _unquoted
 from hyperfeed.records import BYLINE_SPAN_ID, Fact, Span, byline_genre
 
 # Belief and forecast verbs: the subject HOLDS the view. Report verbs (says,
@@ -106,26 +66,6 @@ _MORE_BEFORE_RE = re.compile(rf"(?:[,\"”]\s*{_MORE_SPEECH}|\baccording\s+to\s+
 _MORE_AFTER_RE = re.compile(
     rf"^(?:\s*,[^,.;:]{{1,90}},)?(?:\s+(?:has|have|had|also|once|later|then|again|long"
     rf"|[a-z]+ly))*\s+{_MORE_SPEECH}\b")
-# Speech whose speaker is a title or a pronoun: "the company said", "said a
-# spokesperson", "according to the firm".
-_NOMINAL_SPEECH_RE = re.compile(
-    r"\b(?:the|a|an|its|their|his|her)\s+(?:[\w-]+\s+){0,3}?(?:company|firm|startup|lab"
-    r"|group|team|maker|spokes(?:person|man|woman)|representative|official|executive|ceo"
-    r"|founder|researchers?|authors?|study|report|paper|organi[sz]ation|agency|union"
-    r"|league|club|government|department|ministry|office|campaign|airline|bank|developer"
-    r"|carrier|regulator|court|police|board)\s+(?:has\s+|also\s+)?(?:said|says|told|added"
-    r"|adds|noted|notes|wrote|writes|explained|claimed|claims|stated|states|argued|argues"
-    r"|believes|estimates|expects|reported|reports|warned|warns|announced)\b"
-    r"|\b(?:said|says|told|added|noted|wrote)\s+(?:the|a|an)\s+(?:[\w-]+\s+){0,3}?"
-    r"(?:company|firm|spokes(?:person|man|woman)|representative|official|executive)\b"
-    r"|\baccording\s+to\s+(?:the|a|an|its)\s+(?:[\w-]+\s+){0,3}?(?:company|firm|startup"
-    r"|lab|group|team|study|report|paper|researchers?|agency|organi[sz]ation|union)\b",
-    re.I)
-# "P is the author of ...", "P is a columnist for ...": the source names P
-# as the writer of its own text, so its unattributed voice is P's.
-_AUTHOR_BIO_AFTER_RE = re.compile(
-    r"^\s+(?:is|was)\s+(?:the|a|an)\s+(?:[\w’'-]+\s+){0,3}?(?:author|columnist|writer"
-    r"|journalist|reporter|contributor|correspondent|editor|critic|essayist)\b", re.I)
 # First person in a cited span: the span reports its speaker's own words.
 # "US" (the country) and a roman numeral "I" are not first person: lowercase
 # "us" only, and "I" only before a lowercase word ("World War I and" aside).
@@ -155,15 +95,6 @@ _CLAIMED_THING_RE = re.compile(
 _ALIASES = (frozenset({"pentagon", "defense department", "department of defense", "dod",
                        "defence department", "department of war", "war department"}),
             frozenset({"european commission", "eu", "european union"}))
-# Double quotes only: a curly single quote is far more often an apostrophe.
-_QUOTE_MARK_RE = re.compile(r"[\"“”]")
-# "P has found", "Anthropic and P have also disclosed": the cited span has P
-# itself make the finding or the report public.
-_DISCLOSE_AFTER_RE = re.compile(
-    r"^(?:\s*,[^,.;:]{1,90},)?(?:\s+(?:has|have|had|also|now|recently|previously|first))*\s+"
-    r"(?:found|finds|discovered|discovers|disclosed|discloses|revealed|reveals|confirmed"
-    r"|confirms|reported|reports|published|publishes|announced|announces|shared|shares"
-    r"|detailed|details|unveiled|unveils|released|releases)\b", re.I)
 
 
 def credit_bound(text: str) -> list[tuple[str, str | None]]:
@@ -249,11 +180,6 @@ def _bound(text: str) -> list[str]:
     return out
 
 
-def _speaker_of_own(text: str) -> bool:
-    """Does this span name or point at its own speaker?"""
-    return bool(_bound(text) or _PRONOUN_SPEECH_RE.search(text) or _NOMINAL_SPEECH_RE.search(text))
-
-
 _BETWEEN_STOP_RE = re.compile(rf"^(?:{_MORE_SPEECH}|and|or|but|that|to|than|according|per|while"
                               r"|whereas|not|versus|vs|nor|who|which)$", re.I)
 
@@ -264,9 +190,7 @@ def _titled(p: str, n: str, ctx: _Ctx) -> bool:
     "Economists at Goldman Sachs led by Jan Hatzius") with at most three
     words between, or after ("Sam Altman, OpenAI's chief executive,", "Will
     Daney at NVIDIA") within six words; never across a speech verb, a
-    conjunction or a sentence break. The party rule also takes
-    checks.sentences._affiliated (any span holding both), which is looser;
-    the stance rules take only this."""
+    conjunction or a sentence break."""
     for s in ctx.spans:
         for m in names_mod.name_spans(s.text):
             if not _same_party(m.text, n, ctx):
@@ -290,171 +214,12 @@ def _titled(p: str, n: str, ctx: _Ctx) -> bool:
     return False
 
 
-# A nominal subject right before a stance verb: "the company expects".
-_NOMINAL_SUBJECT_RE = re.compile(
-    r"\b(?:the|a|an|its|their|his|her|our)\s+(?:[\w-]+\s+){0,3}?(?:company|firm|startup|lab"
-    r"|group|team|maker|bank|business|economists?|analysts?|researchers?|executives?|board"
-    r"|management|government|agency|department|ministry|airline|carrier|developer|club"
-    r"|league|union|organi[sz]ation|study|report|paper)\s+(?:\w+ly\s+|also\s+|still\s+|now\s+"
-    r"|has\s+|have\s+|had\s+|long\s+)*$", re.I)
-
-
-def _holder(text: str, at: int) -> str | None:
-    """Who holds the view of the stance verb at `at`: the last name before it
-    in its span, or "" when that is undecidable here (a pronoun, a relative,
-    a nominal subject, no name at all)."""
-    before = text[:at]
-    if re.search(r"\b(?:he|she|they|it|we|i|who)\s+(?:\w+ly\s+|also\s+|still\s+|now\s+"
-                 r"|has\s+|have\s+|had\s+|long\s+)*$", before, re.I) \
-            or _NOMINAL_SUBJECT_RE.search(before):
-        return ""
-    subject = None
-    for n in names_mod.name_spans(before):
-        subject = n.text
-    return subject or ""
-
-
-def _holds(p: str, lemma: str, texts: Sequence[str], ctx: _Ctx) -> bool | None:
-    """Does any of `texts` use the stance verb `lemma` with `p` as its
-    subject? None when no text uses the verb at all. An undecidable subject
-    (_holder ""), the same party, or a person the source titles with p
-    ("Microsoft CEO Satya Nadella estimates") is taken as p."""
-    used = False
-    for text in texts:
-        for h in re.finditer(rf"\b(?:{_STANCE[lemma]})\b", text, re.I):
-            used = True
-            q = _holder(text, h.start())
-            if not q or _same_party(p, q, ctx) or _titled(p, q, ctx) or _titled(q, p, ctx):
-                return True
-    return False if used else None
-
-
-# "Blackstone has built a platform, and reckons ...": a stance verb in a
-# second clause of the same subject.
-_STANCE_COORD_RE = re.compile(
-    rf"^\s+(?:has|have|had|is|are|was|were)?[^.;:“”\"]{{0,80}}?,?\s+and\s+(?:\w+ly\s+|also\s+)?"
-    rf"(?:{'|'.join(f for f in _STANCE_FORMS if f.endswith(('s', 'ed')))})\b")
-
-
-def _dropped_holder(p: str, texts: Sequence[str], sentence: str, ctx: _Ctx) -> str | None:
-    """`p` is shown reporting in a cited span that binds a stance verb to
-    another named holder (its subject: "Blackstone ... reckons"), not tied to
-    p, whom `sentence` does not mention. Returns that holder."""
-    for text in texts:
-        if not any(_same_party(p, n, ctx) for n in _bound(text)):
-            continue
-        for n in names_mod.name_spans(text):
-            after = text[n.end:]
-            if re.match(r"['’]s\b", after) or not (_STANCE_AFTER_RE.match(after)
-                                                   or _STANCE_COORD_RE.match(after)):
-                continue
-            q = n.text
-            if not _same_party(p, q, ctx) and not _titled(p, q, ctx) and not _titled(q, p, ctx) \
-                    and not any(_same_party(q, m.text, ctx) for m in names_mod.name_spans(sentence)):
-                return q
-    return None
-
-
-def _discloses(p: str, texts: Sequence[str], ctx: _Ctx) -> bool:
-    """A cited span has `p` itself find, report or reveal something, and
-    credits no one else in it."""
-    for t in texts:
-        if any(not _same_party(p, n, ctx) for n in _bound(t)):
-            continue
-        for n in names_mod.name_spans(t):
-            if _same_person(n.text, p) and _DISCLOSE_AFTER_RE.match(t[n.end:]):
-                return True
-    return False
-
-
-def _bio_author(p: str, spans: Sequence[Span]) -> bool:
-    """The source introduces `p` as a writer ("P is the author of...")."""
-    for s in spans:
-        for n in names_mod.name_spans(s.text):
-            if _same_person(n.text, p) and _AUTHOR_BIO_AFTER_RE.match(s.text[n.end:]):
-                return True
-    return False
-
-
 def _mentioned(p: str, texts: Sequence[str], ctx: _Ctx) -> bool:
     """`p` is written in one of `texts`, in full or as the same party
     ("quote from Maynard" for James Maynard)."""
     return any(names_mod.mentions(t, p) or any(_same_party(p, n.text, ctx)
                                                for n in names_mod.name_spans(t))
                for t in texts)
-
-
-def credit_swap(text: str, cited_facts: Sequence[Fact], spans: dict[int, Span]) -> list[str]:
-    """Why the credits in `text` are not the cited spans' credits; [] when
-    they are (or when the sentence credits nobody). Advisory."""
-    claims = credit_bound(text)
-    if not claims or not cited_facts:
-        return []
-    cited = sorted({i for f in cited_facts for i in f.span_ids if i in spans and i != BYLINE_SPAN_ID})
-    if not cited:
-        return []
-    cited_texts = [spans[i].text for i in cited]
-    cited_text = " ".join(cited_texts)
-    all_spans = [spans[k] for k in sorted(spans)]
-    ctx = _Ctx(all_spans)
-    byline = spans.get(BYLINE_SPAN_ID)
-    credited = [w for f in cited_facts for w in (f.speaker, f.attribution)
-                if w and w.strip() and w.strip().lower() not in names_mod._PRONOUNS]
-    speaking = [n for t in cited_texts for n in _bound(t)]
-    # A quote cited one span from its speaker: the speaker's span counts,
-    # but only for a quote that does not name its own speaker.
-    for i in cited:
-        if _QUOTE_MARK_RE.search(spans[i].text) and not _speaker_of_own(spans[i].text):
-            for j in (i - 1, i + 1):
-                if j in spans and j != BYLINE_SPAN_ID and j not in cited:
-                    speaking += _bound(spans[j].text)
-    nominal = bool(_PRONOUN_SPEECH_RE.search(cited_text) or _NOMINAL_SPEECH_RE.search(cited_text))
-    reported = nominal or _first_person(cited_text)
-    out = []
-    for p, lemma in claims:
-        by_fact = any(_same_party(p, w, ctx) for w in credited)
-        # A nominal or first-person speaker the cited fact's own text resolves,
-        # with the same verb: span "the company believes", fact "Asana
-        # believes"; span "When I took on the role...", fact "Gorman says".
-        resolved = reported and any(_same_party(p, q, ctx) and fl == lemma
-                                   for f in cited_facts for q, fl in credit_bound(f.text))
-        ok = (any(_same_party(p, n, ctx) for n in speaking)
-              or (by_fact and (_mentioned(p, cited_texts, ctx) or reported))
-              or resolved
-              or (byline is not None and names_mod.mentions(byline.text, p))
-              or _discloses(p, cited_texts, ctx)
-              or _authored(p, all_spans) or _bio_author(p, all_spans)
-              or any(_affiliated(p, n, all_spans) or _titled(p, n, ctx) for n in speaking))
-        if not ok:
-            out.append(f"credits {p!r}, whom the cited source sentences do not credit with it")
-            continue
-        if lemma is not None and _holds(p, lemma, cited_texts, ctx) is False:
-            out.append(f"has {p!r} hold a view the cited source sentences give to someone "
-                       f"else ({lemma})")
-            continue
-        if lemma is None:
-            q = _dropped_holder(p, cited_texts, text, ctx)
-            if q:
-                out.append(f"has {p!r} assert what the cited source sentences give as "
-                           f"{q!r}'s view")
-    return out
-
-
-if __name__ == "__main__":
-    spans = {0: Span(0, "This article was published by The Verge."),
-             1: Span(1, "\u201cBlackstone has built a platform, and reckons the market could grow "
-                        "to $1 trillion,\u201d writes Rubinstein."),
-             2: Span(2, "The arm costs $4,200, the company said.")}
-    f1 = Fact("f1", "Blackstone reckons the market could grow to $1 trillion.", "claim", [1],
-              attribution="Mark Rubinstein")
-    f2 = Fact("f2", "The arm costs $4,200.", "figure", [2], attribution="Harbor")
-    assert credit_swap("Mark Rubinstein reckons the market could grow to $1 trillion.", [f1], spans)
-    assert not credit_swap("Mark Rubinstein writes that Blackstone reckons the market could grow "
-                           "to $1 trillion.", [f1], spans)
-    assert not credit_swap("Harbor says the arm costs $4,200.", [f2], spans)
-    assert credit_swap("Ada Moss says the arm costs $4,200.", [f2], spans)
-    assert not credit_swap("The arm costs $4,200.", [f2], spans)
-    print("credit OK")
 
 
 # ======================================================== attribution_unbound
@@ -948,7 +713,7 @@ def attribution_unbound_defects(text: str, cited_facts: Sequence[Fact], spans: d
     nowhere near it, or its recognised frame governs another clause of the
     same sentence. A flag that could be a frame the regexes do not know
     ("X announced in a filing that", "That's according to X") is advisory:
-    recorded, and it stops Granite overruling a FactCG fail."""
+    recorded."""
     if not cited_facts or byline_genre(spans.get(BYLINE_SPAN_ID)) == "interview":
         return []
     parties = _credited_parties(text, spans)
@@ -1144,3 +909,12 @@ def column_outlet_credit(text: str, spans: dict[int, Span]) -> list[tuple[str, b
             out.append((f"has {p!r} report what its opinion column argues: say the column "
                         f"argues it", False))
     return out
+
+
+if __name__ == "__main__":
+    assert credit_bound("Mark Rubinstein reckons the market will grow.") == [("Mark Rubinstein", "reckon")]
+    assert credit_bound("LinkedIn announced a button.") == []
+    spans = {1: Span(1, "The arm costs $4,200, Harbor said.")}
+    f1 = Fact("f1", "The arm costs $4,200.", "figure", [1], attribution="Harbor")
+    assert not attribution_unbound("Harbor says the arm costs $4,200.", [f1], spans)
+    print("credit OK")
