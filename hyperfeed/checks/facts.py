@@ -33,6 +33,7 @@ import re
 from hyperfeed.checks import names as names_mod
 from hyperfeed.checks import numbers, quotes, status
 from hyperfeed.records import FACT_KINDS, STATUS_WORDS, VOICES, Fact, Span
+from hyperfeed.text import spans as spanizer
 
 BLOCKING_FACT_CHECKS = ("shape", "citations", "figures", "quote", "binding",
                         "near_miss", "status", "hedge", "marketing")
@@ -635,6 +636,21 @@ def _marketing_only(fact: Fact) -> str | None:
     return None
 
 
+def _quote_found(quote: str, cited: list[Span]) -> int | None:
+    """The first span holding the quote verbatim, or None. An article breaks a
+    long quotation to say who is speaking ("... finance laws," said X. "At no
+    point ..."), so a quote of several sentences is also verbatim when each
+    whole sentence is, in spans that follow one another. Nothing is cut out
+    of a sentence or between two, so no "not" can go missing."""
+    where = quotes.quote_in(quote, cited)
+    if where is not None:
+        return where
+    found = [quotes.quote_in(s, cited) for s in spanizer.split(quote)]
+    if len(found) > 1 and None not in found and all(0 <= b - a <= 1 for a, b in zip(found, found[1:])):
+        return found[0]
+    return None
+
+
 def check_fact(fact: Fact, spans: dict[int, Span], *, first_party: bool = False) -> Fact:
     """Run every deterministic check on `fact` against `spans` (the whole
     source's spans, by id). Mutates and returns the fact. `first_party`: the
@@ -673,7 +689,7 @@ def check_fact(fact: Fact, spans: dict[int, Span], *, first_party: bool = False)
             if not (fact.quote or "").strip():
                 _set(fact, "quote", False, "a quote fact with no quoted words")
             else:
-                where = quotes.quote_in(fact.quote, cited)
+                where = _quote_found(fact.quote, cited)
                 if where is None:
                     _set(fact, "quote", False, "not verbatim in the cited spans: "
                          + quotes.explain_miss(fact.quote, " ".join(cited_texts)))
