@@ -116,9 +116,9 @@ Rules for the telling:
   something.
 - A fact with the role point is what the article itself says makes this
   matter, or why it is news now. Say it within the first three sentences, as
-  the fact has it. Only point facts say why the story matters; never add a
-  stake, a lesson or a significance of your own, nor say that anyone called
-  it important when the fact does not.
+  the fact has it. Never add a stake, a lesson or a significance of your
+  own, and never say that something matters, or is what matters, unless the
+  fact says so.
 - Keep the sentences about one thread together, and do not return to a
   thread once you have left it.
 - Put a cause, consequence or caveat in the same sentence as the fact it
