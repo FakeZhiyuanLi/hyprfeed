@@ -1,65 +1,100 @@
 # Verification
 
 Every written line is checked against its article by `hyperfeed/stages/verify.py`:
-deterministic checks first, then one model, the reader.
+deterministic checks first, then one model asked two different questions, the
+listener and the reader.
+
+## The listener
+
+A model that has the article fills in "the incident" or "that figure" from it,
+also when told not to. So another call works out what such words mean first, and
+gets the story and nothing else (purpose `listen`, reasoning off, one call for
+the spoken lines and one for the headline with the bullets). It lists every
+expression that sends a listener back to something said before, and what they
+take it to mean, or `nothing`.
+
+Code puts each on the line that has its words (the model's line numbers slip by
+one now and then) and drops the ones no line has and the ones the listener does
+not need. It also drops names and plain nouns: only an expression with a word
+that points back near its start (`the`, `this`, `it`, `such`, ...) goes on. And
+it drops a meaning the line itself gives, because the name in the line may be the
+wrong one, and the reader then called the pronoun lost and excused the name. That
+leaves 0.8 references a line. When the reply is unusable the lines are read
+without it, and `detail["reading"]["listen_failed"]` says so.
 
 ## The reader
 
 The writer's model with reasoning on (purpose `read` in `config.PURPOSES`), on
 ms1 through `hyperfeed/providers/gateway.py`. It gets the whole article as
 numbered sentences, the publisher, the publication date, the title, the line
-spoken just before ("(none)" for the opening, the headline and bullets) and the
-line. It lists everything the line asserts and says `stated`, `contradicted` or
-`not_stated` for each, with the sentences it read. The line is accepted only
-when every assertion is `stated`, at least one points at a sentence, and every
-number it gives is an article sentence.
+spoken just before ("(none)" for the opening, the headline and bullets), the
+line, and what the listener takes each reference to mean. It answers two things:
 
-It reads every fact sentence, every bullet, the headline, and every context or
-transition sentence that a first call (`verify.CLASSIFY_SYSTEM`) calls a claim.
-A judgment is not read, and neither is a line that another check already blocks.
-Its answer is final:
+- **For each reference**, what the article means there: `same`, `different`,
+  `missing` (the listener has nothing for it and needs it) or `plain` (its own
+  words say it, or it means no particular thing). `missing` counts only when the
+  listener did answer `nothing`.
+- **Everything the line asserts, word for word**: `stated`, `contradicted` or
+  `not_stated`, with the sentences it read. A reference judged `different` or
+  `missing` is read as the article means it here, so that fault counts once. The
+  line is accepted only when every assertion is `stated`, at least one points at
+  a sentence, and every number it gives is an article sentence. Only a context or
+  transition line may assert nothing.
 
-- Accepted: the line stays. `name_from_elsewhere`, the one blocking check it may
-  answer, becomes advisory (`cleared_by: "reader"`).
-- Refused: the line blocks as `entailment` (a claim filed as framing as
+It reads every headline, bullet and spoken line, whatever type the writer gave
+it, unless another check already blocks the line. Its answer is final:
+
+- Accepted: the line stays. `name_from_elsewhere` and `speaker_swap`, the two
+  blocking checks it may answer (`verify.ALARM_CHECKS`), become advisory
+  (`cleared_by: "reader"`).
+- Refused: the line blocks as `entailment` (a line filed as framing as
   `context_claim` or `transition_claim`). The repair gets each failed assertion,
   its verdict and up to two of the article sentences it was read against.
+- A reference that is `different` or `missing`: the repair is told what the
+  listener hears and what the article means, and to say that in the line
+  (`verdicts["reference"]`). It never deletes a line: one that still has it is
+  kept with the record, and the harness counts it as `unfollowed`.
 - Malformed or cut-off reply: the line blocks. Transport errors propagate.
 
-After the one repair, what still fails is deleted, and a kept line whose line
-before was deleted is settled again, in order. One with a pronoun subject goes
-unread as `antecedent_deleted`: the reader takes the missing name from the
-article and accepts it. One that now opens the story on "The company" goes as
-`opening_lost`. Any other the reader accepted is read behind the line now before
-it, and deleted when refused (`antecedent_deleted`) or when the reply is
-unusable (`reread_failed`).
+After the one repair, a line that passed before it and fails now comes back as it
+was written (`repair.taken_back` in the detail). What still fails is deleted, and
+a kept line whose line before was deleted is settled again, in order. One with a
+pronoun subject goes unread as `antecedent_deleted`: the reader takes the missing
+name from the article and accepts it. One that now opens the story on "The
+company" goes as `opening_lost`. Any other the reader accepted is read behind the
+line now before it, and deleted when refused (`antecedent_deleted`) or when the
+reply is unusable (`reread_failed`).
 
 Up to `config.READER_CONCURRENCY` calls run at once for one story. Answers are
-remembered per article by (line before, line): across the repair round, and in
-the eval harness across a run.
+remembered per article by (line before, line, its references): across the repair
+round, and in the eval harness across a run. The listener's answers are
+remembered by the lines heard so far.
 
-On the record: `verdicts["reader"]` (`ok`, `assertions`, `seconds`; `failure`
-for an unusable reply, `cached` for a remembered one), `reader_reread`, and
-`detail["reading"]` (calls and wall seconds for the story). The harness counts
-them under `reader`. In a mutation run only the mutated line is read, and a line
+On the record: `verdicts["reader"]` (`ok`, `references`, `assertions`, `seconds`;
+`failure` for an unusable reply, `cached` for a remembered one),
+`verdicts["reference"]`, `reader_reread`, and `detail["reading"]` (listener calls,
+reader calls and wall seconds for the story). The harness counts them under
+`reader`. In a mutation run only the mutated line is heard and read, and a line
 that only a failed reply blocked is an error, not a catch.
 
-The prompt and the schema are pinned by a test. Changing either means measuring
-again. Measured 2026-12-22 on 1,475 lines (`second-reader/c1.jsonl` in the eval
-data on ms1), each one read alone:
+Both prompts and both schemas are pinned by a test. Changing any means measuring
+again. Measured 2026-12-23 on lines of baseline 9, each read once in its story
+(`docs/eval.md`, "The listener and the reader"):
 
-| Lines | Accepted |
+| Lines | Result |
 | --- | --- |
-| true lines the old judges had deleted | 88 of 88 |
-| true lines only Granite had saved | 109 of 111 |
-| lines baseline 8 shipped | 685 of 695 (six of the 10 refused are clear errors) |
-| true headlines | 51 of 53 |
-| true linking lines | 46 of 50 |
-| real errors from earlier runs | 29 of 82 |
-| planted errors | 15 of 267 |
-| false linking lines written for the test | 0 of 100 |
+| shipped lines nobody found wrong | 286 of 300 pass, 12 flagged for a reference, 2 refused |
+| true lines baseline 9 deleted | 12 of 14 no longer refused |
+| planted errors baseline 9 caught | 126 of 134 refused by the reader alone |
+| false linking lines written for the test | 38 of 40 refused |
+| references to the wrong thing that shipped | 21 of 46 flagged |
+| other errors that shipped | 13 of 83 lines flagged or refused |
 
-A call takes about 7 seconds. Near its limit the reader can answer the same line
+So it misses more than half of the wrong references, and most lost hedges and
+wrong credits.
+
+A read takes a median of 11 seconds with two calls at once, a listener call 10.
+The whole check of a story writes about 2.5 times the tokens it did in baseline 9. Near its limit the reader can answer the same line
 differently on another call, although the temperature is 0.
 
 # Verifier host
