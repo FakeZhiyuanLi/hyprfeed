@@ -476,18 +476,23 @@ def _bare(text: str) -> str:
     return _same_line(re.sub(r"['\u2019]s\b|\([^)]*\)", "", text))
 
 
-def references_by_line(found: Sequence[dict], lines: Sequence[str]) -> list[tuple]:
+def references_by_line(found: Sequence[dict], lines: Sequence[str], frame: str = "") -> list[tuple]:
     """Per line, its references as (words, what a listener takes them to
     mean). A reference goes to the line that has its words, the nearest one to
     the number given (the numbers slip by one now and then), and nowhere when
     no line has them. Left out are words that point at nothing, a "nothing" the
-    line does not need, and a meaning the line itself gives: with "it" given
+    line does not need, a word of the frame ("That" is the account it names),
+    and a meaning the line itself gives: with "it" given
     as "Verge", the name planted in that same line, the reader called the
     pronoun lost and read OpenAI for both."""
     out: list[list] = [[] for _ in lines]
     bare = [f" {_bare(text)} " for text in lines]
+    framed = frame_place(lines) if frame else -1
     for ref in found:
         words = _bare(ref["words"])
+        if ref["line"] - 1 == framed and f" {words} " in f" {_bare(frame)} " \
+                and f" {words} " not in bare[framed]:
+            continue
         at = [n for n, text in enumerate(bare) if words and f" {words} " in text]
         heard = ref["heard"].strip()
         if heard.lower().startswith(_NOTHING):
@@ -755,7 +760,7 @@ class _Reader:
             self.listens += 1
             reply = self.call(LISTEN_PURPOSE, listener_messages(lines, self.frame),
                               listener_schema(len(lines)), name="listen")
-            found = references_by_line(reply["references"], lines)
+            found = references_by_line(reply["references"], lines, self.frame)
             asked = list(dict.fromkeys(
                 (lines[n], *ref) for n, refs in enumerate(found) for ref in refs
                 if self._heard(lines, n) not in self.memo and (lines[n], *ref) not in self.memo))

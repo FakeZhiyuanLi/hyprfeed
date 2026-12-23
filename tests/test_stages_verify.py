@@ -449,7 +449,12 @@ def test_the_listener_hears_the_frame():
     # Behind the second line when that one opens on a pronoun, as it is spoken.
     said = vf.listener_messages([SHIP, "It costs $4,200.", MARKET], frame)[1]["content"]
     assert f"2. It costs $4,200. {frame}" in said and f"1. {SHIP}\n" in said
-    # A word of the frame is no reference of the line.
+    # A word of the frame is no reference of another line that has it too.
+    found = [{"line": 1, "words": "That", "heard": "nothing", "verdict": "missing"}]
+    lines = [SHIP, "It is an arm that lifts 10 kilograms."]
+    assert vf.references_by_line(found, lines, "That is Harbor's own account.") == [(), ()]
+    assert vf.references_by_line(found, lines) == [(), (("That", "nothing"),)]
+    # Nor of its own.
     assert vf.references_by_line([{"line": 1, "words": "This", "heard": "nothing", "verdict": "missing"}],
                                  [SHIP]) == [()]
 
