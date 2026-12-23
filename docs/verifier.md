@@ -124,7 +124,8 @@ although the temperature is 0.
 # Verifier host
 
 **The pipeline no longer calls this service.** FactCG and Granite Guardian 4.1
-8B judged lines before the reader did. The service still runs on rack1:
+8B judged lines before the reader did. The service was stopped and disabled on
+2026-12-23, after baseline 9. Its files stay, so it can be started again:
 `hf-verifier.service` in the Incus container `hyperfeed` (10.80.72.166), code in
 `services/verifier/server.py`. The client that called it is gone from the repo,
 and nothing in the pipeline or the harness needs the service, the tunnel or the
