@@ -451,11 +451,19 @@ _POINTS_BACK_RE = re.compile(
     r"|she|her|they|them|their|we|us|our|here|there|then|ones?|both|each)\b", re.IGNORECASE)
 
 
+def _bare(text: str) -> str:
+    """Without possessives, and without the listener's "(line 3)"."""
+    return _same_line(re.sub(r"['\u2019]s\b|\([^)]*\)", "", text))
+
+
 def references_by_line(found: Sequence[dict], lines: Sequence[str]) -> list[tuple]:
     """Per line, its references as (words, what a listener takes them to
-    mean). Only words that point back are one. A reference goes to the line that has its words, the nearest one to
+    mean). A reference goes to the line that has its words, the nearest one to
     the number given (the numbers slip by one now and then), and nowhere when
-    no line has them. "Nothing" counts only when the line needs it (missing)."""
+    no line has them. Left out are words that point at nothing, a "nothing" the
+    line does not need, and a meaning the line itself gives: with "it" given
+    as "Verge", the name planted in that same line, the reader called the
+    pronoun lost and read OpenAI for both."""
     out: list[list] = [[] for _ in lines]
     low = [_same_line(text) for text in lines]
     for ref in found:
@@ -464,8 +472,12 @@ def references_by_line(found: Sequence[dict], lines: Sequence[str]) -> list[tupl
         heard = ref["heard"].strip()
         if heard.lower().startswith(_NOTHING):
             heard = _NOTHING
-        if at and _POINTS_BACK_RE.match(ref["words"]) and not (heard == _NOTHING and ref["verdict"] == HEARD_CLEAR):
-            out[min(at, key=lambda n: abs(n + 1 - ref["line"]))].append((ref["words"], heard))
+        if not at or not _POINTS_BACK_RE.match(ref["words"]) \
+                or heard == _NOTHING and ref["verdict"] == HEARD_CLEAR:
+            continue
+        n = min(at, key=lambda n: abs(n + 1 - ref["line"]))
+        if f" {_bare(heard)} " not in f" {_bare(lines[n])} ":
+            out[n].append((ref["words"], heard))
     return [tuple(dict.fromkeys(refs)) for refs in out]
 
 

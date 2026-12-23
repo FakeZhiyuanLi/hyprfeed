@@ -413,6 +413,10 @@ def test_references_go_to_the_line_that_has_their_words():
     ], lines)
     assert got == [(), (("It", "the arm"),),
                    (("it", "Harbor"), ("The firm's", "Harbor"), ("The firm\u2019s rivals", "nothing"))]
+    # A meaning the line itself gives needs no story: the name may be the wrong one.
+    line = "Verge says it leads its rivals."
+    assert vf.references_by_line([ref(1, "it", "Verge (line 1)"), ref(1, "its", "Verge\u2019s"),
+                                  ref(1, "its rivals", "OpenAI")], [line]) == [(("its rivals", "OpenAI"),)]
 
 
 def test_a_failed_listener_leaves_every_line_read_without_references():
