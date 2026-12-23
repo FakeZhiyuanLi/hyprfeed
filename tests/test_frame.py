@@ -424,7 +424,7 @@ def test_an_authorless_frame_introduces_no_columnist():
     v = wr.write_variant("s1", "full", [f], title="t", call=stub, source=src)
     assert (v.frame, v.frame_party, v.sentences[0].text) == (GUARDIAN, "", line) and not v.detail
     prompt = stub.calls[0]["messages"][1]["content"]
-    assert GUARDIAN in prompt and "credits no one with the claims" in prompt
+    assert GUARDIAN in prompt and "It credits no one" in prompt
     assert "credited to Leander Schaerlaeckens" in prompt
 
 
@@ -618,7 +618,7 @@ def test_a_framed_story_needs_no_credit_per_line_and_keeps_the_ones_it_has():
     # The code writes the frame: the reply has no field for one.
     assert set(stub.calls[0]["schema"]["properties"]) == {"headline", "bullets", "sentences"}
     prompt = stub.calls[0]["messages"][1]["content"]
-    assert FRAME in prompt and "The source sentence credits OpenAI." in prompt
+    assert FRAME in prompt and "It credits OpenAI." in prompt
     # The facts of the frame party's account are not tagged as credited per line.
     assert "OpenAI's own account, which the source sentence credits" in prompt
     assert "credited to OpenAI" not in prompt

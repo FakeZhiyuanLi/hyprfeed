@@ -133,9 +133,8 @@ def source_line(source: Source | None) -> str:
     frame, party = story_frame(source)
     if not frame:
         return line + " No source sentence is spoken."
-    credits = party or "no one with the claims"
-    return line + (f" The source sentence credits {credits}. The program speaks it right after "
-                   f"your first sentence, so none of yours says it: {frame}")
+    line += f" This source sentence is spoken right after your first sentence: {frame} "
+    return line + (f"It credits {party}." if party else "It credits no one with the claims.")
 
 
 def _party_named(text: str, party: str) -> bool:
