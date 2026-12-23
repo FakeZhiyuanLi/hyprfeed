@@ -27,7 +27,7 @@ def source(spans=SPANS):
 def fact_item(text="Harbor Robotics will ship the Tern 3 arm in March.", span_ids=(1,), **kw):
     item = {"text": text, "kind": "event", "span_ids": list(span_ids), "status": "announced",
             "names": ["Harbor Robotics", "Tern 3"], "figures": [], "quote": None, "speaker": None,
-            "role": "event", "voice": "none", "attribution": ""}
+            "role": "event", "voice": "none", "attribution": "", "means": [], "limits": []}
     item.update(kw)
     return item
 
@@ -224,7 +224,7 @@ def test_attribution_rules_name_the_publisher_the_author_and_the_customer():
     assert "customers or its partners" in system and "credited to the publisher" in system
     assert "never names the article or the post as a speaker" in system
     assert "never fold the article's own judgment into a fact credited to someone else" in system
-    assert "author the article names" in system
+    assert "attributed to the author on the author line" in system
     assert "never add a" in system
 
 
@@ -363,6 +363,21 @@ def test_the_prompt_defines_the_voices_and_the_stakes():
     assert "stands on its own" in system
     assert "why it is news now" in system
 
+
+
+def test_what_a_fact_leans_on_is_worked_out_before_its_text_and_cited():
+    """Baseline 9 copied "the incident" and dropped "apparently": told the
+    rule alone, the extractor went on doing it. The reply now says what such
+    words mean, and what limits the claim, before it writes the text."""
+    item = ex.facts_schema([1, 2])["properties"]["facts"]["items"]
+    order = list(item["properties"])
+    assert order.index("means") < order.index("limits") < order.index("text")
+    assert {"means", "limits"} <= set(item["required"])
+    fact = fact_item("Harbor Robotics says the Tern 3 arm costs $4,200.", span_ids=[2],
+                     means=[{"word": "The arm", "is": "the Tern 3 arm", "span_id": 1},
+                            {"word": "the company", "is": "Harbor Robotics", "span_id": 1}])
+    got = ex.extract(source(), call=Stub({"facts": [fact]}))
+    assert got[0].span_ids == [2, 1]        # the sentence that names it is cited too
 
 
 def test_a_transport_fault_on_the_redraft_keeps_the_first_reply(real_checks):

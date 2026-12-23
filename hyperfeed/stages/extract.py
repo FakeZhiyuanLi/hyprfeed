@@ -83,6 +83,9 @@ EXTRACT_ATTEMPTS = 2
 # The people list: a nested array, kept well under the 32-item cap some free
 # models apply to one.
 MAX_PEOPLE = 16
+# What one fact's sentences leave to the rest of the article.
+MAX_MEANS = 3
+MAX_LIMITS = 4
 GENRE_NOTES = {
     "news": "news (a news outlet reporting on others)",
     "opinion": "opinion (a column, commentary or first-person analysis)",
@@ -126,13 +129,18 @@ Rules:
   article credits into speaker. Otherwise quote and speaker are null.
 - names lists the people, organisations, products and places the fact
   mentions, as written in the article.
-- text states the fact as one plain sentence and adds nothing the cited
+- text states the one fact as one plain sentence and adds nothing the cited
   sentences do not say.
-- Copy every hedge and limit the article puts on a claim into the fact:
-  may, could, might, reportedly, allegedly, expected, plans to, up to, some,
-  about, if. A fact is never more certain or more general than its sentence.
-- Name the subject in full in every fact: no pronoun, and no generic noun
-  standing in for a name the article gives.
+- limits lists, in the article's own few words, every hedge and limit on the
+  claim: may, could, might, apparently, reportedly, allegedly, expected, plans
+  to, up to, some, about, if; and the test, version, case, group, place or
+  period it holds for, which a heading or a sentence before it may give. All
+  of them go into the text. Another statement is no limit: it is a fact of
+  its own. A fact is never more certain or more general than the article, and
+  a count or a result belongs only to the one event, test or thing the
+  article gives it for.
+- Keep who did what to whom as the sentence has it. One thing that the
+  article describes in two ways is still one thing.
 - article says what the article is: news (a news outlet reporting on
   others), opinion (a column, analysis, review or commentary arguing a
   view), or first_party (an organisation writing about itself, its
@@ -173,9 +181,6 @@ Rules:
   organisation's release republished by the outlet: what the release says
   its findings show or mean is the issuer's claim, credited to the issuer
   on the Issued by line. vendor_post and customer_story are first_party.
-- In an opinion article every fact that states its argument has voice
-  publisher, attributed to the author the article names; to the outlet
-  alone only when it names no author.
 - A fact's text never names the article or the post as a speaker.
 - The briefing is heard on a later day than the article was published, so
   a time the article gives relative to its own date (today, tonight,
@@ -191,13 +196,17 @@ Rules:
   leave out anyone it does not describe.
 - Never fold the article's own judgment into a fact credited to someone
   else: make the judgment a fact of its own.
-- Every fact stands on its own, read without the article. Resolve every
-  pronoun, every that claim or this figure, every separate team, and every
-  reference to the article itself or its publication to what it means, and
-  cite the sentence that names it as well. When a referent cannot be
-  resolved from the article, leave the fact out.
+- Every fact stands on its own: read it alone, as someone who has seen
+  neither the article nor your other facts, and it must be clear and true.
+  means lists the words in the cited sentences that such a reader could not
+  place: a pronoun, a word that compares or sets apart, a general noun for
+  something the article names or describes elsewhere, or for one of several
+  it tells of. For each, is says what it stands for, as the article names or
+  describes it, and span_id the sentence that does. The text says that and
+  not the word. When the article does not say what is meant, leave the fact
+  out.
 - role says why a listener needs the fact: {", ".join(FACT_ROLES)}.
-  event: what happened, the news itself. point: what the article itself
+  event: what happened, the news itself and not that it was published. point: what the article itself
   says is at stake: why it matters, what it changes, what it concludes, or
   why it is news now; only when the article says so, never your own
   reading, and always extracted when it does. cause and consequence: only when
@@ -231,13 +240,28 @@ def facts_schema(span_ids: list[int]) -> dict:
         "required": ["value", "unit", "name"],
         "additionalProperties": False,
     }
+    meaning = {
+        "type": "object",
+        "properties": {
+            "word": {"type": "string", "minLength": 1},
+            "is": {"type": "string", "minLength": 1},
+            "span_id": {"type": "integer", "enum": list(span_ids)},
+        },
+        "required": ["word", "is", "span_id"],
+        "additionalProperties": False,
+    }
     fact = {
         "type": "object",
         "properties": {
-            "text": {"type": "string", "minLength": 1},
-            "kind": {"type": "string", "enum": list(FACT_KINDS)},
             "span_ids": {"type": "array", "minItems": 1,
                          "items": {"type": "integer", "enum": list(span_ids)}},
+            # Worked out before the text, so the text can carry them: told
+            # the same as a rule alone, the extractor went on copying "the
+            # incident" and dropping "apparently".
+            "means": {"type": "array", "maxItems": MAX_MEANS, "items": meaning},
+            "limits": {"type": "array", "maxItems": MAX_LIMITS, "items": {"type": "string"}},
+            "text": {"type": "string", "minLength": 1},
+            "kind": {"type": "string", "enum": list(FACT_KINDS)},
             "status": {"type": "string", "enum": list(STATUS_WORDS)},
             "names": {"type": "array", "items": {"type": "string"}},
             "figures": {"type": "array", "items": figure},
@@ -247,7 +271,7 @@ def facts_schema(span_ids: list[int]) -> dict:
             "voice": {"type": "string", "enum": list(VOICES)},
             "attribution": {"type": "string"},
         },
-        "required": ["text", "kind", "span_ids", "status", "names", "figures",
+        "required": ["span_ids", "means", "limits", "text", "kind", "status", "names", "figures",
                      "quote", "speaker", "role", "voice", "attribution"],
         "additionalProperties": False,
     }
@@ -360,7 +384,7 @@ def _opens_on(text: str, name: str) -> bool:
 def _fact_from_reply(item: dict, fact_id: str, *, outlet: str = "",
                      first_party: bool = False) -> Fact:
     span_ids: list[int] = []
-    for sid in item["span_ids"]:
+    for sid in item["span_ids"] + [m["span_id"] for m in item.get("means") or []]:
         if sid not in span_ids:
             span_ids.append(sid)
     quote = item.get("quote") or None
