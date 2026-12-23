@@ -135,6 +135,23 @@ def test_quote_speaker_may_be_named_in_the_neighbouring_span():
     assert "quote" in failed(f)
 
 
+def test_a_quotation_broken_to_name_its_speaker_is_verbatim():
+    """A senator's own denial was withheld in every baseline 9 sample."""
+    spans = {1: Span(1, "\u201cThe claims are false."),
+             2: Span(2, "Contoso follows every law,\u201d said Ada Moss, its spokesperson."),
+             3: Span(3, "\u201cAt no point did it pay anyone.\u201d"),
+             4: Span(4, "\u201cIt will say so in court.\u201d")}
+    def quoted(quote, cited):
+        return failed(check_fact(Fact("f1", "Ada Moss said the claims are false.", "quote", cited,
+                                      quote=quote, speaker="Ada Moss"), spans))
+    whole = "The claims are false. Contoso follows every law. At no point did it pay anyone."
+    assert "quote" not in quoted(whole, [1, 2, 3])
+    for wrong in ("The claims are false. At no point did it pay anyone.",         # a sentence left out
+                  "At no point did it pay anyone. The claims are false.",         # out of order
+                  "Contoso follows every law. At no point did it pay a bribe."):  # a changed word
+        assert "quote" in quoted(wrong, [1, 2, 3])
+
+
 def test_quote_without_speaker_or_words_fails():
     assert "quote" in failed(fact("Huang spoke.", [5], kind="quote",
                                   quote="We are shipping it now"))

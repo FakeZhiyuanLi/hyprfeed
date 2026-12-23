@@ -29,23 +29,23 @@ SPANS_B = SPANS_A + ["Harbor Robotics also opened a second factory in Bradford."
 
 FACTS = {
     "f_ship": {"text": "Harbor Robotics will ship the Tern 3 arm in March.", "kind": "event",
-               "span_ids": [1], "status": "announced", "names": ["Harbor Robotics"],
+               "span_id": 1, "status": "announced", "names": ["Harbor Robotics"],
                "figures": [], "quote": None, "speaker": None},
-    "f_price": {"text": "The Tern 3 arm costs $4,200.", "kind": "figure", "span_ids": [2],
+    "f_price": {"text": "The Tern 3 arm costs $4,200.", "kind": "figure", "span_id": 2,
                 "status": "n/a", "names": [],
                 "figures": [{"value": "$4,200", "unit": "USD", "name": "Tern 3"}],
                 "quote": None, "speaker": None},
     "f_staff": {"text": "Harbor Robotics employs 140 people in Leeds.", "kind": "figure",
-                "span_ids": [5], "status": "n/a", "names": ["Harbor Robotics"],
+                "span_id": 5, "status": "n/a", "names": ["Harbor Robotics"],
                 "figures": [{"value": "140", "unit": "people", "name": "Harbor Robotics"}],
                 "quote": None, "speaker": None},
     # Invented figure: fails checks.facts' figure check and is never offered.
-    "f_bad": {"text": "The Tern 3 arm costs $9,999.", "kind": "figure", "span_ids": [2],
+    "f_bad": {"text": "The Tern 3 arm costs $9,999.", "kind": "figure", "span_id": 2,
               "status": "n/a", "names": [],
               "figures": [{"value": "$9,999", "unit": "USD", "name": "Tern 3"}],
               "quote": None, "speaker": None},
     "f_factory": {"text": "Harbor Robotics opened a second factory in Bradford.", "kind": "event",
-                  "span_ids": [6], "status": "n/a", "names": ["Harbor Robotics"],
+                  "span_id": 6, "status": "n/a", "names": ["Harbor Robotics"],
                   "figures": [], "quote": None, "speaker": None},
 }
 
@@ -101,7 +101,7 @@ class Stubs:
                                "kind": "claim" if any(ch.isdigit() for ch in it["sentence"])
                                or it["sentence"].lower().startswith(("that", "it", "this"))
                                else "judgment"} for it in items]}
-        if name == "repair":
+        if name in ("repair", "extract_redraft"):
             raise gateway.BadJSON("stub repair declines", "")
         if name == "read":
             article, line = user.rsplit("\nLine to check: ", 1)
@@ -152,7 +152,7 @@ def test_run_writes_packet_files_and_summary(evaldir):
         assert key in a, key
     assert a["packet_id"] == "pkt-a" and len(a["spans"]) == 5
     assert {"extract", "write_full", "verify_full", "mutations"} <= set(a["timings"])
-    assert a["calls"] > 0 and a["usage"]["extract"]["attempts"] == 1
+    assert a["calls"] > 0 and a["usage"]["extract"]["attempts"] == 2    # f_bad is sent back
     bad = next(f for f in a["facts"] if "$9,999" in f["text"])
     assert bad["ok"] is False and bad["checks"]["figures"]["ok"] is False
     assert bad["id"] not in a["variant"]["fact_ids"]          # never offered to the writer

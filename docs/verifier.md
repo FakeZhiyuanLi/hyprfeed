@@ -34,6 +34,20 @@ article and accepts it. One that now opens the story on "The company" goes as
 it, and deleted when refused (`antecedent_deleted`) or when the reply is
 unusable (`reread_failed`).
 
+A framed story (`Variant.frame`) has one sentence written by code that says whose
+account it is. It is not read. The first line is checked without it, because it
+is heard before it. The writer is asked once to give that line the party's credit
+or the party as its subject. This is a request and not a guarantee: a line that
+still has neither ships, with the reason in the story's detail, and "OpenAI leads
+every benchmark" passes, because its subject is the party. The label comes next.
+Later lines are checked with the frame in force; the "line spoken just before"
+that the reader sees is the story line, not the frame. `_speak_frame` adds the
+frame last, after the first fact sentence that survived, so a deleted or repaired
+opening moves it and never doubles it. It waits one line when the next line opens on
+a pronoun, which would point at it. A line that opens the story only because the one
+before it was deleted is not checked again without the frame. That is rare (2 of 133
+stored framed stories lost their first line), and the frame follows at once.
+
 Up to `config.READER_CONCURRENCY` calls run at once for one story. Answers are
 remembered per article by (line before, line): across the repair round, and in
 the eval harness across a run.

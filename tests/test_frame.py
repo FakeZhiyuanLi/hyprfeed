@@ -3,7 +3,7 @@
 A story names its source when the source starts speaking and again only
 when the speaker changes; a story whose source is one party's own account
 (a vendor post, a customer story, a press release, a column) says so once,
-in one fixed sentence spoken before the first. Baseline 7 opened all ten lines
+in one fixed sentence spoken after the first. Baseline 7 opened all ten lines
 of asana-update with OpenAI says (listenability 2.67 -> 2.42). Also here:
 times relative to the article's day, surnames credited before the full
 name, and an allegation aired without the response the facts carry."""
@@ -29,7 +29,7 @@ NEWS = Source("https://www.propublica.org/article/x", "Schatz and Kao", "ProPubl
               genre="news")
 
 
-FRAME = "This is OpenAI's own account, from a post it published."
+FRAME = "That is OpenAI's own account, from a post it published."
 
 
 # ------------------------------------------------------------- the frame
@@ -77,7 +77,7 @@ def test_only_a_line_that_is_the_notice_makes_a_release(line, issuer):
     src, frame, party = described("https://www.reuters.com/business/x", "Reuters",
                                   "Contoso opens a battery plant", BATTERY + [line])
     assert (src.genre, src.origin, party) == ("press_release" if issuer else "news", issuer, issuer)
-    assert frame == (f"This is from a press release issued by {issuer}." if issuer else "")
+    assert frame == (f"That is from a press release issued by {issuer}." if issuer else "")
 
 
 # Issuers in ScienceDaily's style. Main read 60 of them, and a pattern of
@@ -119,7 +119,7 @@ def test_an_issuer_is_any_text_that_starts_with_a_letter(issuer):
         src, frame, party = described("https://www.sciencedaily.com/releases/2026/12/x.htm",
                                       "ScienceDaily", "Old tools found", BATTERY + [line])
         assert (src.genre, src.origin, party) == ("press_release", issuer, issuer)
-        assert frame == f"This is from a press release issued by {issuer}."
+        assert frame == f"That is from a press release issued by {issuer}."
 
 
 @pytest.mark.parametrize("line", [
@@ -146,7 +146,7 @@ COLUMN = ["The county should not sell the Riverside hospital this winter.",
           "It would leave 40,000 people without an emergency room.",
           "A buyer will not keep the ward open."]
 BIO = "Jane Smith is a professor of history at Yale."
-GUARDIAN = "This is an opinion column published by The Guardian."
+GUARDIAN = "That is from an opinion column published by The Guardian."
 
 
 def column(section, lines):
@@ -215,9 +215,13 @@ def test_what_takes_no_frame():
 
 def test_compose_and_decompose():
     said = spoken.compose(FRAME, "The team removed Enzyme in two weeks.")
-    assert said == FRAME + " The team removed Enzyme in two weeks."
+    assert said == "The team removed Enzyme in two weeks. " + FRAME
     assert spoken.decompose(FRAME, said) == "The team removed Enzyme in two weeks."
+    # Runs up to baseline 9 stored it in front of the line.
+    assert spoken.decompose(FRAME, FRAME + " The team removed Enzyme.") == "The team removed Enzyme."
     assert spoken.decompose(FRAME, "Asana removed Enzyme.") is None
+    # A model that writes it out may curl the apostrophe.
+    assert spoken.decompose(FRAME, FRAME.replace("'", "\u2019")) == ""
 
 
 def _pub(i, text, who="Northwind Cloud", voice="publisher", role="detail"):
@@ -592,6 +596,23 @@ def draft(sentences, headline="Asana removed Enzyme in two weeks, OpenAI says", 
             "sentences": [{"text": t, "type": "fact", "fact_ids": ids} for t, ids in sentences]}
 
 
+def test_a_frame_the_writer_wrote_out_is_not_a_line_of_the_story():
+    """Two of 17 framed stories came back with it, one with the prompt's own
+    note after it. The code speaks it, so it would have been heard twice."""
+    lines = [("OpenAI says Asana removed Enzyme in two weeks with Codex.", ["f1"]),
+             (FRAME + " It credits OpenAI.", ["f1"]), (FRAME, ["f1"]),
+             ("An engineer checked progress twice a day.", ["f3"])]
+    v = wr.write_variant("s1", "full", OPENAI, title=ASANA.title, call=Stub(draft(lines)),
+                         source=ASANA)
+    assert [(s.idx, s.text) for s in v.sentences] == [(0, lines[0][0]), (1, lines[3][0])]
+    # What shares its sentence stays, and a reply of nothing else is redrafted.
+    lines[1] = (FRAME + " The work cost about $12,000.", ["f2"])
+    stub = Stub(draft([(FRAME, ["f1"])]), draft(lines))
+    v = wr.write_variant("s1", "full", OPENAI, title=ASANA.title, call=stub, source=ASANA)
+    assert [s.text for s in v.sentences] == [lines[0][0], "The work cost about $12,000.", lines[3][0]]
+    assert len(stub.calls) == 2
+
+
 def test_a_framed_story_needs_no_credit_per_line_and_keeps_the_ones_it_has():
     lines = [("OpenAI says Asana removed Enzyme in two weeks with Codex.", ["f1"]),
              ("OpenAI says the work cost about $12,000.", ["f2"]),
@@ -614,7 +635,7 @@ def test_a_framed_story_needs_no_credit_per_line_and_keeps_the_ones_it_has():
 def test_a_sentence_that_names_the_framed_party_is_left_to_the_verifier():
     """Code once took these out as introductions of the source, a true line
     about the party with them, and the next line's It changed its meaning."""
-    r = draft([("Asana removed Enzyme in two weeks with Codex.", ["f1"]),
+    r = draft([("OpenAI says Asana removed Enzyme in two weeks with Codex.", ["f1"]),
                ("It cost about $12,000.", ["f2"])])
     r["sentences"].insert(1, {"text": "OpenAI built Codex to work through large code bases.",
                               "type": "context", "fact_ids": []})
@@ -629,7 +650,38 @@ def test_the_same_story_without_a_frame_still_needs_its_credits():
                                     {f.id: f for f in OPENAI})
     assert sorted(got) == [0, 1]
     assert wr.spoken_credit_problems([(t, "fact", ids) for t, ids in lines],
-                                     {f.id: f for f in OPENAI}, frame_party="OpenAI") == {}
+                                     {f.id: f for f in OPENAI}, frame_party="OpenAI").keys() == {0}
+
+
+@pytest.mark.parametrize("line,asked", [
+    ("OpenAI says Asana removed Enzyme in two weeks with Codex.", False),
+    ("Asana removed Enzyme in two weeks, according to OpenAI.", False),
+    ("OpenAI banned the accounts that removed Enzyme.", False),
+    ("OpenAI's Codex removed Enzyme in two weeks.", True),
+    ("OpenAI Codex removed Enzyme in two weeks.", True),
+    ("Asana removed Enzyme in two weeks with OpenAI's Codex.", True),
+    ("Asana removed Enzyme in two weeks.", True),
+])
+def test_the_line_before_the_frame_credits_the_party_or_says_what_it_did(line, asked):
+    """The first line is heard before the frame. The one after it is not."""
+    facts = {f.id: f for f in OPENAI}
+    got = wr.spoken_credit_problems([(line, "fact", ["f1"]), (line, "fact", ["f1"])], facts, "OpenAI")
+    assert sorted(got) == ([0] if asked else [])
+
+
+def test_the_line_after_the_frame_names_its_subject():
+    """"It cost about $12,000" right after "That is OpenAI's own account" is
+    the cost of the account."""
+    lines = [("OpenAI says Asana removed Enzyme in two weeks.", ["f1"]),
+             ("It cost about $12,000.", ["f2"]), ("It was checked twice a day.", ["f3"])]
+    fixed = {"sentences": [{"index": 1, "text": "The work cost about $12,000."}]}
+    stub = Stub(draft(lines), fixed)
+    v = wr.write_variant("s1", "full", OPENAI, title=ASANA.title, call=stub, source=ASANA)
+    assert [s.text for s in v.sentences] == [lines[0][0], "The work cost about $12,000.", lines[2][0]]
+    assert "names its subject" not in v.detail and "name its subject" in \
+        stub.calls[1]["messages"][1]["content"]
+    assert wr.line_problems([{"text": t, "type": "fact", "fact_ids": i} for t, i in lines],
+                            {f.id: f for f in OPENAI}, "OpenAI") == {}      # no frame, no reason
 
 
 def test_news_takes_no_frame():
@@ -818,12 +870,12 @@ def verify(v, facts, spans, *, repair=()):
     return vf.verify_variant(v, facts, spans, call=Model(repair))
 
 
-def test_the_frame_is_spoken_before_the_first_surviving_line(asana):
+def test_the_frame_is_spoken_after_the_first_surviving_line(asana):
     facts, spans = asana
     v = framed([("Asana removed Enzyme in two weeks with Codex.", ["f1"]),
                 ("Asana's migration cost about $12,000.", ["f2"])])
     out = verify(v, facts, spans)
-    assert out.sentences[0].text == FRAME + " Asana removed Enzyme in two weeks with Codex."
+    assert out.sentences[0].text == "Asana removed Enzyme in two weeks with Codex. " + FRAME
     assert out.sentences[0].verdicts["framed"]["text"].startswith("Asana removed")
     assert json.loads(out.detail)["frame"]["sentence"] == 0
     # Re-verified (the mutation harness does), it is not framed twice, even
@@ -841,7 +893,34 @@ def test_the_frame_is_spoken_before_the_first_surviving_line(asana):
         out = verify(v, facts, spans, repair=[gateway.BadJSON("x", "{")])
     finally:
         REFUTED.clear()
-    assert out.sentences[0].deleted and out.sentences[1].text == FRAME + " Asana's migration cost about $12,000."
+    assert out.sentences[0].deleted and out.sentences[1].text == "Asana's migration cost about $12,000. " + FRAME
+    # Nor is it said twice when a model wrote it too, in the draft or a repair.
+    for copy_ in ([(first + " " + FRAME, ["f1"])], [(first, ["f1"]), (FRAME, ["f1"])]):
+        out = verify(framed(copy_ + [("Asana's migration cost about $12,000.", ["f2"])]), facts, spans)
+        assert [s.text for s in out.sentences] == [first + " " + FRAME,
+                                                   "Asana's migration cost about $12,000."]
+
+
+def test_the_frame_waits_for_a_line_that_opens_on_a_pronoun(asana):
+    """The opening was deleted, so no writer's repair saw the pair."""
+    facts, spans = asana
+    cost, it = ("Asana's migration cost about $12,000.", ["f2"]), ("It took Asana two weeks.", ["f1"])
+    third = ("Asana removed Enzyme in two weeks with Codex.", ["f1"])
+    out = verify(framed([cost, it, third]), facts, spans)
+    assert [s.text.endswith(FRAME) for s in out.sentences if not s.deleted] == [False, True, False]
+    out = verify(framed([cost, it]), facts, spans)          # never the last line
+    assert [s.text.endswith(FRAME) for s in out.sentences] == [True, False]
+
+
+def test_the_line_before_the_frame_is_checked_without_it(asana):
+    """"Asana believes" opening OpenAI's story is heard as Asana speaking."""
+    facts, spans = asana
+    line = "After the experience, Asana believes other projects are practical to take on."
+    rest = [("Asana removed Enzyme in two weeks with Codex.", ["f1"]),
+            ("Asana's migration cost about $12,000.", ["f2"])]
+    out = verify(framed([(line, ["f3"])] + rest), facts, spans, repair=[gateway.BadJSON("x", "{")])
+    assert out.sentences[0].deleted and "speaker_swap" in out.sentences[0].delete_reason
+    assert [s.text.endswith(FRAME) for s in out.sentences] == [False, True, False]
 
 
 def test_under_the_frame_a_publisher_line_may_say_who_believes_it(asana):
@@ -964,7 +1043,7 @@ def test_a_time_asks_for_no_repair_and_never_costs_a_line(asana):
         return model(purpose, messages, schema, name=name, **kw)
     v = framed([("Asana removed Enzyme in nine weeks with Codex.", ["f1"]), (TIMED, ["f2"]), moss])
     out = vf.verify_variant(v, facts, spans, call=call)
-    assert [s.text for s in out.sentences] == [FRAME + " " + OPENED, TIMED, moss[0]]
+    assert [s.text for s in out.sentences] == [OPENED + " " + FRAME, TIMED, moss[0]]
     asked = [c for n, c in seen if n == "repair"]
     assert len(asked) == 1 and "deictic" not in asked[0] and "later day" not in asked[0]
 
@@ -988,7 +1067,7 @@ def test_the_noun_notes_credits_no_one():
 def test_the_reader_reads_the_line_without_the_frame():
     """The opening joins two facts with a cause no source sentence states and
     is refused; the line behind it is read again, first now, and the frame is
-    spoken before that line, which was read without it."""
+    spoken after that line, which was read without it."""
     spans = {0: Span(0, "This article was published by OpenAI."),
              1: Span(1, "Contoso opened its Ashford warehouse on June 3."),
              2: Span(2, "Nobody expected much of the pilot."),
@@ -1024,7 +1103,7 @@ def test_the_reader_reads_the_line_without_the_frame():
     out = vf.verify_variant(v, facts, spans, call=call)
     first, second, third = out.sentences
     assert first.deleted and first.verdicts["blocking"] == ["entailment"]
-    assert second.text == FRAME + " " + ours and not second.deleted
+    assert second.text == ours + " " + FRAME and not second.deleted
     assert second.verdicts["reader_reread"]["ok"] and second.verdicts["reader_reread"]["before"] == ""
     asked = [t.split("\n\nLine spoken before: ")[1] for t in read]
     assert {f"{caused}\nLine to check: {ours}", f"(none)\nLine to check: {ours}"} <= set(asked)

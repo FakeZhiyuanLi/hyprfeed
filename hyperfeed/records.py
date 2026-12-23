@@ -132,7 +132,7 @@ class Variant:
     sentences: list[Sentence] = field(default_factory=list)
     dropped: str = ""        # "" or a drop kind: thin, undraftable, unverifiable, ...
     detail: str = ""
-    # fix7/frame: the fixed sentence spoken once before the first sentence of a
+    # fix7/frame: the fixed sentence spoken once after the first sentence of a
     # story (checks.spoken.story_frame), and the party whose claims it credits
     # ("" for a column whose author the lines name).
     frame: str = ""
