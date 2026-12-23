@@ -29,23 +29,23 @@ SPANS_B = SPANS_A + ["Harbor Robotics also opened a second factory in Bradford."
 
 FACTS = {
     "f_ship": {"text": "Harbor Robotics will ship the Tern 3 arm in March.", "kind": "event",
-               "span_ids": [1], "status": "announced", "names": ["Harbor Robotics"],
+               "span_id": 1, "status": "announced", "names": ["Harbor Robotics"],
                "figures": [], "quote": None, "speaker": None},
-    "f_price": {"text": "The Tern 3 arm costs $4,200.", "kind": "figure", "span_ids": [2],
+    "f_price": {"text": "The Tern 3 arm costs $4,200.", "kind": "figure", "span_id": 2,
                 "status": "n/a", "names": [],
                 "figures": [{"value": "$4,200", "unit": "USD", "name": "Tern 3"}],
                 "quote": None, "speaker": None},
     "f_staff": {"text": "Harbor Robotics employs 140 people in Leeds.", "kind": "figure",
-                "span_ids": [5], "status": "n/a", "names": ["Harbor Robotics"],
+                "span_id": 5, "status": "n/a", "names": ["Harbor Robotics"],
                 "figures": [{"value": "140", "unit": "people", "name": "Harbor Robotics"}],
                 "quote": None, "speaker": None},
     # Invented figure: fails checks.facts' figure check and is never offered.
-    "f_bad": {"text": "The Tern 3 arm costs $9,999.", "kind": "figure", "span_ids": [2],
+    "f_bad": {"text": "The Tern 3 arm costs $9,999.", "kind": "figure", "span_id": 2,
               "status": "n/a", "names": [],
               "figures": [{"value": "$9,999", "unit": "USD", "name": "Tern 3"}],
               "quote": None, "speaker": None},
     "f_factory": {"text": "Harbor Robotics opened a second factory in Bradford.", "kind": "event",
-                  "span_ids": [6], "status": "n/a", "names": ["Harbor Robotics"],
+                  "span_id": 6, "status": "n/a", "names": ["Harbor Robotics"],
                   "figures": [], "quote": None, "speaker": None},
 }
 

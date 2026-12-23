@@ -83,13 +83,12 @@ EXTRACT_ATTEMPTS = 2
 # The people list: a nested array, kept well under the 32-item cap some free
 # models apply to one.
 MAX_PEOPLE = 16
-# What one fact's sentences leave to the rest of the article.
+# What one fact's sentence leaves to the rest of the article. A fact rests on
+# ONE sentence, plus those its meanings point at. Allowed three of its own, it
+# said all three: 42 of 202 facts held two or more statements (5 of 205 in
+# baseline 9), stories filled up on early detail, and one aired an allegation
+# against a senator while both denials were lost.
 MAX_MEANS = 3
-# Sentences one fact cites itself; the ones means points at come on top. With
-# no cap a list chosen before the text grew to nine sentences, the fact to a
-# paragraph in several voices, and quotations run together across sentences
-# failed the quote check. 629 of baseline 9's 646 facts cite three or fewer.
-MAX_CITED = 3
 MAX_LIMITS = 4
 GENRE_NOTES = {
     "news": "news (a news outlet reporting on others)",
@@ -110,16 +109,15 @@ sentence is checked against the article. The article is given as numbered
 sentences.
 
 Rules:
-- Each fact is atomic: one checkable statement of what the article reports.
-  Split a sentence that carries several statements into several facts.
+- Each fact is atomic: one checkable statement of what the article reports,
+  from one of its sentences. Split a sentence that carries several statements
+  into several facts.
 - One clause is one fact, with one voice. A verb of saying, believing or
   estimating credits only the clause it governs, never a clause before it
   and never one the article joins to it with and, but, while or though.
   Where a sentence joins the article's own statement to what someone says,
-  make each its own fact, each with its own voice, attribution and
-  span_ids.
-- span_ids lists the numbered sentences that state the fact. Cite only
-  sentences that actually state it.
+  make each its own fact, each with its own voice and attribution.
+- span_id is the numbered sentence that states the fact.
 - Take every name and every figure verbatim from the cited sentences,
   including units, currency signs and version numbers. Record each figure
   with the name of the thing it measures, exactly as the article names that
@@ -207,17 +205,19 @@ Rules:
   means lists the words in the cited sentences that such a reader could not
   place: a pronoun, a word that compares or sets apart, a general noun for
   something the article names or describes elsewhere, or for one of several
-  it tells of. For each, is says what it stands for, as the article names or
-  describes it, and span_id the sentence that does. The text says that and
-  not the word. When the article does not say what is meant, leave the fact
-  out.
+  it tells of. For each, is says what it stands for: the nearest thing before
+  it that the article calls so, as the article names or describes it there,
+  and as only reported or alleged where the article only reports or alleges
+  it. span_id is the sentence that does. The text says that in place of the
+  word, and takes no other statement from that sentence. When the article does
+  not say what is meant, leave the fact out.
 - role says why a listener needs the fact: {", ".join(FACT_ROLES)}.
-  event: what happened, the news itself and not that it was published. point: what the article itself
-  says is at stake: why it matters, what it changes, what it concludes, or
-  why it is news now; only when the article says so, never your own
-  reading, and always extracted when it does. cause and consequence: only when
-  the article itself links the two. next: what is scheduled or expected to
-  happen. reaction: someone's response, objection or opposing view. caveat:
+  event: what happened, the news itself and not that it was published.
+  point: what the article itself says is at stake: why it matters, what it
+  changes, what it concludes, or why it is news now; only when the article
+  says so, never your own reading, and always extracted when it does. cause
+  and consequence: only when the article itself links the two. next: what is
+  scheduled or expected to happen. reaction: someone's response, objection or opposing view. caveat:
   a limit the article puts on another claim. detail: supporting specifics.
   background: biography, history, method, setup, availability, or how to get
   a product. allegation: a charge of wrongdoing the article reports against
@@ -235,7 +235,7 @@ Rules:
 
 
 def facts_schema(span_ids: list[int]) -> dict:
-    """The reply shape. span_ids is an enum of the ids actually shown."""
+    """The reply shape. A span_id is one of the ids actually shown."""
     figure = {
         "type": "object",
         "properties": {
@@ -259,8 +259,7 @@ def facts_schema(span_ids: list[int]) -> dict:
     fact = {
         "type": "object",
         "properties": {
-            "span_ids": {"type": "array", "minItems": 1, "maxItems": MAX_CITED,
-                         "items": {"type": "integer", "enum": list(span_ids)}},
+            "span_id": {"type": "integer", "enum": list(span_ids)},
             # Worked out before the text, so the text can carry them: told
             # the same as a rule alone, the extractor went on copying "the
             # incident" and dropping "apparently".
@@ -277,7 +276,7 @@ def facts_schema(span_ids: list[int]) -> dict:
             "voice": {"type": "string", "enum": list(VOICES)},
             "attribution": {"type": "string"},
         },
-        "required": ["span_ids", "means", "limits", "text", "kind", "status", "names", "figures",
+        "required": ["span_id", "means", "limits", "text", "kind", "status", "names", "figures",
                      "quote", "speaker", "role", "voice", "attribution"],
         "additionalProperties": False,
     }
@@ -372,7 +371,7 @@ def _credit_dropped(old: Fact, new: Fact, spans: dict[int, Span]) -> str | None:
 
 
 # Defects a redraft of the one fact can fix, and that send it back once.
-REDRAFT_CHECKS = ("voice", "references", "attribution_unbound", "relative_time")
+REDRAFT_CHECKS = ("voice", "references", "attribution_unbound", "relative_time", "quote")
 
 
 def _redraft_reasons(fact: Fact) -> list[str]:
@@ -389,10 +388,8 @@ def _opens_on(text: str, name: str) -> bool:
 
 def _fact_from_reply(item: dict, fact_id: str, *, outlet: str = "",
                      first_party: bool = False) -> Fact:
-    span_ids: list[int] = []
-    for sid in item["span_ids"] + [m["span_id"] for m in item.get("means") or []]:
-        if sid not in span_ids:
-            span_ids.append(sid)
+    means = item.get("means") or []
+    span_ids = list(dict.fromkeys([item["span_id"]] + [m["span_id"] for m in means]))
     quote = item.get("quote") or None
     speaker = item.get("speaker") or None
     figures = [Figure(f["value"], f["unit"], f["name"]) for f in item["figures"]]
@@ -426,6 +423,8 @@ def _fact_from_reply(item: dict, fact_id: str, *, outlet: str = "",
         role=item.get("role") if item.get("role") in FACT_ROLES else "detail",
         attribution=attribution,
         voice=voice,
+        # What the text was written from, so a wrong meaning can be traced.
+        checks={"read": {"ok": True, "means": means, "limits": item.get("limits") or []}},
     )
 
 
@@ -571,6 +570,12 @@ def extract(source: Source, *, call: Callable = gateway.json_call,
             messages = messages + [{"role": "user", "content": (
                 f"Your previous reply was rejected ({exc.kind}). Reply again with "
                 "JSON that matches the schema.")}]
+    # The same fact word for word, listed twice (8 of baseline 9's 55 packets),
+    # is one fact: offered twice, the writer says it twice.
+    unique: dict[str, dict] = {}
+    for item in reply["facts"]:
+        unique.setdefault(item["text"].strip(), item)
+    reply = dict(reply, facts=list(unique.values()))
     spans_by_id = check_spans(source)
     budget_note = None
     if len(shown) < len(source.spans):
@@ -672,10 +677,10 @@ if __name__ == "__main__":
         sys.exit(0)
 
     def stub(purpose, messages, schema, *, name, **_):
-        ids = schema["properties"]["facts"]["items"]["properties"]["span_ids"]["items"]["enum"]
+        ids = schema["properties"]["facts"]["items"]["properties"]["span_id"]["enum"]
         assert ids == [1, 2, 3], ids
         return {"facts": [{"text": "Harbor Robotics will ship the Tern 3 arm in March.",
-                           "kind": "event", "span_ids": [1, 1], "status": "announced",
+                           "kind": "event", "span_id": 1, "status": "announced",
                            "names": ["Harbor Robotics", "Tern 3"], "figures": [],
                            "quote": None, "speaker": None}]}
 

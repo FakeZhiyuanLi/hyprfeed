@@ -25,9 +25,11 @@ def source(spans=SPANS):
 
 
 def fact_item(text="Harbor Robotics will ship the Tern 3 arm in March.", span_ids=(1,), **kw):
-    item = {"text": text, "kind": "event", "span_ids": list(span_ids), "status": "announced",
+    """The first of span_ids states the fact, the others give its meanings."""
+    item = {"text": text, "kind": "event", "span_id": span_ids[0], "status": "announced",
             "names": ["Harbor Robotics", "Tern 3"], "figures": [], "quote": None, "speaker": None,
-            "role": "event", "voice": "none", "attribution": "", "means": [], "limits": []}
+            "role": "event", "voice": "none", "attribution": "", "limits": [],
+            "means": [{"word": "it", "is": "x", "span_id": s} for s in span_ids[1:]]}
     item.update(kw)
     return item
 
@@ -67,7 +69,7 @@ def passthrough_checks(monkeypatch):
 
 
 def span_enum(schema):
-    return schema["properties"]["facts"]["items"]["properties"]["span_ids"]["items"]["enum"]
+    return schema["properties"]["facts"]["items"]["properties"]["span_id"]["enum"]
 
 
 def test_schema_enums_are_the_real_span_ids_and_caps_the_fact_count():
@@ -86,7 +88,7 @@ def test_schema_enums_are_the_real_span_ids_and_caps_the_fact_count():
 def test_a_span_id_outside_the_enum_is_a_schema_violation():
     schema = ex.facts_schema([1, 2, 3])
     assert gateway.validate({"article": "news", "facts": [fact_item(span_ids=[4])]}, schema)
-    assert gateway.validate({"article": "news", "facts": [fact_item(span_ids=[])]}, schema)
+    assert gateway.validate({"article": "news", "facts": [dict(fact_item(), span_id=[1, 2])]}, schema)
     assert gateway.validate({"article": "news", "facts": [fact_item(span_ids=[3])],
                              "people": []}, schema) == []
 
@@ -371,7 +373,7 @@ def test_what_a_fact_leans_on_is_worked_out_before_its_text_and_cited():
     words mean, and what limits the claim, before it writes the text."""
     item = ex.facts_schema([1, 2])["properties"]["facts"]["items"]
     order = list(item["properties"])
-    assert item["properties"]["span_ids"]["maxItems"] == ex.MAX_CITED
+    assert item["properties"]["span_id"]["type"] == "integer"     # one sentence, one fact
     assert order.index("means") < order.index("limits") < order.index("text")
     assert {"means", "limits"} <= set(item["required"])
     fact = fact_item("Harbor Robotics says the Tern 3 arm costs $4,200.", span_ids=[2],
@@ -379,6 +381,13 @@ def test_what_a_fact_leans_on_is_worked_out_before_its_text_and_cited():
                             {"word": "the company", "is": "Harbor Robotics", "span_id": 1}])
     got = ex.extract(source(), call=Stub({"facts": [fact]}))
     assert got[0].span_ids == [2, 1]        # the sentence that names it is cited too
+    assert got[0].checks["read"]["means"][0]["is"] == "the Tern 3 arm"
+
+
+def test_a_fact_listed_twice_is_one_fact():
+    price = fact_item("The Tern 3 arm costs $4,200.", [2])
+    got = ex.extract(source(), call=Stub({"facts": [fact_item(), price, fact_item()]}))
+    assert [(f.id, f.span_ids) for f in got] == [("f1", [1]), ("f2", [2])]
 
 
 def test_a_transport_fault_on_the_redraft_keeps_the_first_reply(real_checks):
