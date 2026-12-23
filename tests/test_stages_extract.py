@@ -371,6 +371,7 @@ def test_what_a_fact_leans_on_is_worked_out_before_its_text_and_cited():
     words mean, and what limits the claim, before it writes the text."""
     item = ex.facts_schema([1, 2])["properties"]["facts"]["items"]
     order = list(item["properties"])
+    assert item["properties"]["span_ids"]["maxItems"] == ex.MAX_CITED
     assert order.index("means") < order.index("limits") < order.index("text")
     assert {"means", "limits"} <= set(item["required"])
     fact = fact_item("Harbor Robotics says the Tern 3 arm costs $4,200.", span_ids=[2],

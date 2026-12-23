@@ -85,6 +85,11 @@ EXTRACT_ATTEMPTS = 2
 MAX_PEOPLE = 16
 # What one fact's sentences leave to the rest of the article.
 MAX_MEANS = 3
+# Sentences one fact cites itself; the ones means points at come on top. With
+# no cap a list chosen before the text grew to nine sentences, the fact to a
+# paragraph in several voices, and quotations run together across sentences
+# failed the quote check. 629 of baseline 9's 646 facts cite three or fewer.
+MAX_CITED = 3
 MAX_LIMITS = 4
 GENRE_NOTES = {
     "news": "news (a news outlet reporting on others)",
@@ -125,8 +130,9 @@ Rules:
   {", ".join(STATUS_WORDS)}. Use n/a when none applies. Never upgrade a plan
   or a report into a release or a confirmation.
 - kind is one of {", ".join(FACT_KINDS)}.
-- For a quote, copy the quoted words exactly into quote, and the person the
-  article credits into speaker. Otherwise quote and speaker are null.
+- For a quote, copy into quote the quoted words of one sentence, exactly,
+  and the person the article credits into speaker. Otherwise quote and
+  speaker are null, and kind is not quote.
 - names lists the people, organisations, products and places the fact
   mentions, as written in the article.
 - text states the one fact as one plain sentence and adds nothing the cited
@@ -253,7 +259,7 @@ def facts_schema(span_ids: list[int]) -> dict:
     fact = {
         "type": "object",
         "properties": {
-            "span_ids": {"type": "array", "minItems": 1,
+            "span_ids": {"type": "array", "minItems": 1, "maxItems": MAX_CITED,
                          "items": {"type": "integer", "enum": list(span_ids)}},
             # Worked out before the text, so the text can carry them: told
             # the same as a rule alone, the extractor went on copying "the
