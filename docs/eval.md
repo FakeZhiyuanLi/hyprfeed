@@ -1505,6 +1505,76 @@ row per wrong line, both builds, with the stage that made it) and
 Read the lines filed as judgment too (one invented a statement by OpenAI). Then
 baseline 10.
 
+## The baseline 9 fixes: the frame, the extractor, the writer (2026-12-22)
+
+Branch fix9/writer. Not a baseline: one sample each, read by one agent.
+
+**What changed.**
+
+- The frame is spoken right after the first surviving fact line ("That is
+  OpenAI's own account, from a post it published."). It is never first,
+  never spoken twice and never the last line of a story that airs. The first line
+  must credit the party or be something the party did (released, banned,
+  announced). A copy of the frame that the writer wrote out is dropped.
+- Before the text of a fact, the extractor now fills two fields: what each word
+  means that points outside the sentence (with the sentence that says so), and
+  the limits on the claim. A fact cites at most three sentences of its own plus
+  those of its meanings. A quotation comes from one sentence.
+- The writer prompt says that the listener has heard only the lines before this
+  one. That replaced the ban on two sentences that open alike, the advice on
+  short names, "every later sentence explains the first" and "only point facts
+  say why the story matters".
+
+**Measured** on 36 packets: 26 with a traced baseline 9 error and 10 others.
+The baseline column counts blind audit labels on sample 1 after verification.
+The new columns are drafts before verification, counted by the author of the
+change, so the comparison is a guide and not a result. Both new samples use the
+same facts. The second used a Source line that was then put back.
+
+| 36 packets | baseline 9 | new, draft 1 | new, draft 2 |
+| --- | --- | --- | --- |
+| wrong lines and lines pointing at nothing | 36 | 28 | 17 |
+| of these, pointing at nothing | about 11 | 12 | 8 |
+| framed stories that open on the disclaimer | 13 of 13 | 0 of 13 | 0 of 13 |
+| facts blocked by the checks | 27 of 429 | 22 of 421 | same facts |
+| words per fact; sentences it cites | 28; 1.4 | 33; 2.0 | same facts |
+| stories at the 14-line limit | 10 | 19 | 21 |
+| usable facts left unused | 40 of 402 | 64 of 399 | 63 of 399 |
+
+In 10 of the 13 framed stories the new first line works. "Harvey has shared an
+update" and two others are true but dull. Later lines that credit the framed
+party again: 25 of 142 before, 76 of 450 over three samples of the new version.
+So the frame keeps its effect on credits and does not add to it.
+
+Thirteen framed stories were also verified: 1 line deleted, 2 repaired, and the
+frame was spoken once, after the first line, in all of them. The deletion was a
+true line (`figure_binding` on the FinanceBench result), and one repair removed a
+wrong credit.
+
+**What it costs.** Extraction writes 39% more tokens (100,065 against 71,798 on
+these packets). It took a median 57 s a packet against 25 s, but another job was
+using the model. Facts are longer, so a story reaches its line limit sooner. It
+loses late facts: the Pangram figure (LinkedIn), the recording light (Meta
+glasses), Supermicro's answer (Nvidia). It gained the FinanceBench figures and
+the first mention of the Hugging Face break-in.
+
+**Tried and dropped.**
+
+- Asking for facts that stand alone in words only: the faults hardly moved.
+- The two fields without a limit on citations: 36 to 41 words a fact, 30 to 34
+  facts joined with a semicolon on 12 packets, and twice the blocked quotations.
+- The limit without the quotation rule: no fewer blocked facts (13 of 140 against
+  13 of 143), and with the rule but no limit more (15 of 117 against 10 of 118).
+  With both: 7 of 117.
+- A Source line that told the writer not to write the frame: 39 credits in 151
+  later lines. The copy is dropped in code instead.
+
+**Still wrong.** The extractor can fill in the wrong meaning: "our model" became
+Harvey Tenet where the article means the Qwen model, and the figure moved with
+it. "The country launched a separate probe" still follows a line about the US.
+Masad is still named by surname alone. The writer still says "that matters
+because" or "the point is" now and then.
+
 ## Tests
 
 ```sh
