@@ -1507,98 +1507,119 @@ baseline 10.
 
 ## The listener and the reader (branch fix9/reader, 2026-12-23)
 
-Baseline 9's reader mended a line from the article before it judged it. It now
-gets the listener's side as data. `docs/verifier.md` has the design; in short, a
-first call hears only the story and says what "the incident" or "that figure"
-means there, and the reader compares that with the article.
+Baseline 9's reader mended a line from the article before it judged it. Two
+questions are now asked apart, each by a call that cannot see the other's side.
+`docs/verifier.md` has the design.
 
-- An assertion the article does not carry blocks the line, as before.
-- A reference that means something else to a listener, or nothing, asks for the
-  one repair with both meanings as the reason. It never deletes the line.
+- **Is it true?** The reader gets the article, the line before and the line, and
+  judges every assertion. One the article does not carry blocks the line.
+- **Can it be followed?** A listener hears only the story and says what "the
+  incident" or "that figure" means there; a call with the article says whether
+  that is what is meant. A reference that is lost asks for the one repair. It
+  never deletes a line.
 - Every spoken line is read. The first call that sorted claims from judgments is
   gone.
 
-All numbers are the final prompts on stored lines, each read once in its story.
-The reader alone answers; the other checks are left out unless named.
+**Why apart.** The first version of this branch gave the reader the references
+too. Review showed that it then filed a false detail as an unclear reference
+("the American science agency" for the Portuguese one) and passed the line: 7 of
+24 such lines, all 24 of which main refuses.
 
-| Lines | n | Result |
+All numbers are the final prompts on stored lines, each read once. Only the
+model answers; the other checks are left out unless named.
+
+| The reader | n | Refused |
 | --- | --- | --- |
-| lines behind the rows of `baseline9-errors.jsonl` for this run (all were shipped) | 129 | 34 flagged: 31 as a reference, 3 refused |
-| ... reference to the wrong thing | 46 | 21 flagged |
-| ... wrong detail | 26 | 6 |
-| ... dropped hedge | 22 | 2 |
-| ... wrong credit, missing credit | 12, 10 | 1, 1 |
-| ... wrong status, reversed or causal, added detail | 6, 5, 4 | 2, 2, 0 |
-| shipped lines no error row names, over all 165 stories | 300 | 286 pass, 12 flagged, 2 refused |
-| planted errors baseline 9 caught (76 by rules alone, 58 by the reader) | 134 | 126 refused |
-| planted errors baseline 9 missed | 13 | 4 flagged, 0 refused |
-| lines baseline 9 deleted wrongly | 14 | 12 no longer refused (1 of them flagged) |
-| lines baseline 9 deleted rightly | 5 | 3 refused |
-| false linking lines written for the test | 40 | 38 refused |
-| stored context and transition lines | 12 | 10 pass (1 flagged), 2 refused |
+| lines with a false detail in a reference (review) | 24 | 24 |
+| other false lines (review, two sets) | 33, 9 | 30, 9 (main: 29 of the 33) |
+| true lines (review) | 49 | 1 |
+| planted errors baseline 9 caught | 134 | 126 |
+| planted errors baseline 9 missed | 13 | 1 |
+| false linking lines written for the test | 20 | 19 |
+| shipped lines no error row names | 319 | 3 |
+| stored context and transition lines | 12 | 1 |
+| lines baseline 9 deleted wrongly | 14 | 2 |
+| lines baseline 9 deleted rightly | 5 | 3 |
+| lines behind the rows of `baseline9-errors.jsonl` for this run | 129 | 6 |
 
-(A line can have rows of two kinds. Some flags are for another reason than the
-row gives, mostly outside the first kind.)
+The last row can only show gains: baseline 9 shipped all 129.
 
-**The 14 on good lines, read by hand.** Of the 2 refused, one is fair (a headline
-where Agentic Search replaces one-shot retrieval; the article says one-shot is
-often enough) and one is too literal about a credit. Of the 12 flagged, 4 are
-fair ("the SMART technology", never introduced) and 8 are the listener being
-slow ("the false memories" after a memory-poisoning attack). A wrong flag costs
-a repair, not a line.
+| The listener and the follow calls | n | Flagged |
+| --- | --- | --- |
+| shipped references to the wrong thing | 46 | 23 |
+| shipped lines with another error | 35 | 4 |
+| shipped lines no error row names, in the same stories | 1,184 | 105 |
+| lines written with a lost reference (review) | 20 | 16 |
+| lines written without one (review) | 58 | 10 |
 
-**The 8 caught before and not refused now.** 5 are still stopped by the rule that
-caught them: 4 status flips by `status_conflict` ("released" to "previewed") and a
-leaked name by `name_unsourced`. 2 are not false ("Nvidia Jensen Huang"). 1 is a
-real loss ("the discoveries at Eurasia" for Lingjing).
+**The flags on good lines.** On the 171 of those lines the first version had also
+read, 19 are flagged now and 12 were then. Some are fair ("the crystal
+analysis", never introduced); others are the listener being slow. A flag costs a
+repair, never a line, and the repair must now leave the story better.
 
-**Lines filed as judgment.** They are so few (11 in two runs, plus one in a
-draft) that the sorting call was not worth keeping. The two refused are "The
-listener heard the earlier report of that attack", which should go, and "What is
-new is how the trick works", which is cheap to lose. The invented "it says the
-speed is what makes the case notable" is now read, and still accepted.
+**The 8 caught before and not refused now.** 4 are status flips that
+`status_conflict` still stops. 3 are not false ("Nvidia Jensen Huang"). 1 is a
+real loss: "According to NVIDIA" for a statement by OpenAI.
 
-**The three rules.**
+**The rules.**
 
 - `speaker_swap` becomes an alarm the reader answers, like `name_from_elsewhere`.
-  The reader refused all 33 planted errors that only these two had caught.
+  The reader refused 32 of the 33 planted errors that only these two had caught;
+  the other is the NVIDIA line above.
 - `name_unsourced` keeps its veto, except for a name whose every word is in the
   article ("ICAEW Suren Thiru", "Israeli", "OpenAI" for "Open AI"): that is an
   alarm. 200 of the 203 stored plants with this defect are vetoed as before; the
   other 3 are "Nvidia Jensen Huang".
-- `status_conflict` keeps its veto, because the reader missed 4 of the 14 plants
-  only it had caught. "Due to" is a plan only before a verb ("due to ship").
+- `status_conflict` keeps its veto, because the reader misses status flips.
+- "Due to" accuses a line only before a verb the rule knows ("due to ship"), and
+  clears one whatever follows. So "due to hit shops" about a product already on
+  sale is left to the reader.
 
 **The generators.** Four kinds of true line are no longer planted: a shorter name
 for the same files, a plan about a product already on sale, a victory that ended
 in a defeat, and a person who only loses a title.
 
-**The repair, on whole stories.** The final code ran on 13 stored
-stories, as if just written: 8 were repaired (3 of the same 13 in baseline 9), no
-line was deleted, 4 lines kept their flag. Of 12 lines flagged at first, most were
-mended plainly: "the arrests" became the arrests of the people indicted, "the AI
-lab leak" became the incident itself. Two earlier trials (4 and 5 stories) showed
-why a broken repair is undone: the repair put the article's meaning in, another
-check refused the new wording, and a true line was lost.
+**The repair.** In the first version a repair could make a story worse: it
+reworded lines nobody had complained about and dropped credits, and those shipped.
+Now a line without a problem stays as written, a line that passed and is blocked
+after the repair comes back, and a repair that only a reference asked for is kept
+only when fewer things are left to mend and no line is gone.
 
-**Time per story.** The reading took a median of 191 seconds, 77 to 341, with two
-calls at once. Baseline 9 took a median of 43 with three calls at once, at the
-same speed per call. With three, about two minutes is likely (an estimate). There
-were 18.9 reads and 2.9 listener calls a story (13.1 reads for these 13 in
-baseline 9), and the whole check wrote 18,700 tokens against 7,300 (mean of all
-stories of baseline 9): about 2.5 times the work. A repaired story costs most: its
-changed lines, and lines whose references changed with them, are read again.
+**Whole stories.** 13 stored stories, as if just written, the final code against
+the first version of this branch:
 
-**Tried and dropped.** The article and the story in one call: 2 of 11 wrong
-references flagged, because a model that has the article fills the words in.
-Reasoning for the listener: four to five times the tokens, no better. A forced
-entry for every line: noise. Assertions judged with the listener's meaning put
-in: two true lines deleted in four stories. More questions about scope and
-hedges in the reader's prompt: none of 14 hard errors gained.
+| | First version | Now |
+| --- | --- | --- |
+| reading, median (range), two calls at once | 191 s (77 to 341) | 105 s (46 to 155) |
+| tokens written per story | 18,700 | 13,000 |
+| repaired | 8 | 7, of which 5 kept |
+| lines deleted | 0 | 0 |
+| lines that ship with a flag | 4 | 7 |
 
-**What it does not do.** More than half of the wrong references pass, and so do
-nearly all dropped hedges and wrong credits. "In the Sen budget" is still
-accepted.
+Baseline 9 took a median of 38 seconds for these 13 with three calls at once, and
+wrote 7,300 tokens a story over all its stories. The model server was shared, so
+seconds are rough. More flags ship because two repairs that did not help were
+refused. In four short stories with false lines written in, every false line was
+repaired, or deleted when the repair reply was made unusable.
+
+**Tried and dropped.**
+
+- The article and the story in one call: 2 of 11 wrong references flagged,
+  because a model that has the article fills the words in.
+- The follow call without reasoning: the same 23 of 46, but 92 of 556 good lines
+  flagged. With reasoning over every reference: 23 of 46 and 57 of 547 good
+  spoken lines, but one call of up to 5,000 tokens that held up the story. So it
+  runs without reasoning first and asks again, with it, only about what is lost.
+- Reader prompts that say less about what a line calls people and things: more
+  true lines refused, or no gain.
+- Reasoning for the listener: four to five times the tokens, no better.
+- More questions about scope and hedges in the reader's prompt: none of 14 hard
+  errors gained.
+
+**What it does not do.** Half of the wrong references pass, and so do nearly all
+dropped hedges and wrong credits. The reader is still too literal about some
+credits: a union's court argument told in the article's own voice may not be
+credited to the union.
 
 ## Tests
 

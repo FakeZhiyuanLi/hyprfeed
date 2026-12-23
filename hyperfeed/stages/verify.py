@@ -622,8 +622,8 @@ READER_SCHEMA = {
 # The blocking checks the reader may clear. Each is an alarm, not a veto: it
 # asks whether a name or a speaker is the article's, and the reader has the
 # article. Baseline 8 lost 16 true lines to the first ("Governor Newsom"),
-# baseline 9 one to the second ("Top", from a book title); of the planted errors
-# only these two had caught, the reader refuses all it was asked about.
+# baseline 9 one to the second ("Top", from a book title); of the 33 planted
+# errors only these two had caught, the reader refuses 32.
 ALARM_CHECKS = frozenset({"name_from_elsewhere", "speaker_swap"})
 _PUBLISHED_BY_RE = re.compile(r"\bpublished by (.+)\.$")
 # What a refusal shows the repair: per failed assertion, this many of the
@@ -671,7 +671,7 @@ Question = tuple[str, str, bool]
 
 @dataclass
 class _Reader:
-    """The three calls for one story, with a memo of their answers: a line is
+    """The model calls for one story, with a memo of their answers: a line is
     read once behind the same line, whatever else a repair changed, and a
     reference is compared once. What a listener makes of a line is kept by the
     lines up to and including it."""
@@ -730,9 +730,10 @@ class _Reader:
 
     def _follow(self, lines: Sequence[str]) -> None:
         """What a listener takes each reference to mean, and whether the
-        article means that. Asked without reasoning, that call finds the same
-        lost references as with it and half as many again; those are asked once
-        more with reasoning, at a third of the tokens of reasoning about all.
+        article means that. Asked without reasoning, that call finds the
+        references that really are lost, and as many that are not; so what it
+        finds is asked once more with reasoning, which together writes fewer
+        tokens than reasoning about all.
         An unusable reply leaves the lines without references, or with the first
         answer, and is recorded: every line is still read."""
         found: list = [()] * len(lines)
