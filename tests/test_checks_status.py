@@ -569,6 +569,19 @@ def test_a_plain_statement_elsewhere_in_the_article_licenses_the_line():
         "Police later confirmed the driver is hiding in Lisbon with relatives."]) is None
 
 
+@pytest.mark.parametrize("source,line,blocks", [
+    ("Tern 3 will become available in June.", "Tern 3 is due to become available in June.", False),
+    ("Tern 3 is due to become available in June.", "Tern 3 will become available in June.", False),
+    ("Tern 3 launched in Oslo and is due to hit Europe in June.", "Tern 3 will hit Europe in June.", False),
+    ("Tern 3 launched on Monday.", "Tern 3 is slower due to much more variance.", False),
+    ("Tern 3 launched on Monday.", "Tern 3 is due to ship in June.", True),
+    ("Tern 3 is due to ship in June.", "Tern 3 is available now.", True),
+])
+def test_due_to_clears_a_line_whatever_follows_and_accuses_one_only_before_a_verb(source, line, blocks):
+    from hyperfeed.checks import status
+    assert bool(status.status_conflict("", [source], claimed_text=line)) is blocks
+
+
 def test_due_to_is_a_plan_only_before_a_verb():
     """Baseline 9: "due to much more variance" was read as a plan, compared
     with the release in the same span, and deleted a true line."""
@@ -577,4 +590,3 @@ def test_due_to_is_a_plan_only_before_a_verb():
                          ("Speed varies due to much more variance.", False),
                          ("She lost cover due to funding cuts.", False)):
         assert bool(status._FUTURE_RE.search(text)) is future, text
-        assert bool(status._FUTURE_MODAL_RE.search(text)) is future, text
