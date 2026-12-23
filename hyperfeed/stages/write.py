@@ -166,7 +166,8 @@ Rules for the telling:
   noun, is heard as the last thing said that fits it; when that is not what
   you mean, or nothing fits, name the thing or say what it is. At first
   mention give a person's full name and the role the facts give, and an
-  organisation's full name; never name someone by surname alone before that.
+  organisation's full name; after that a short name is enough. Never name
+  someone by surname alone before that.
 - For the ear: each sentence short enough to say in one breath, so a fact
   that carries several figures or clauses becomes two sentences citing it,
   each with the credit and the limits its part needs; a quotation or a
@@ -822,6 +823,11 @@ def write_variant(story_id: str, kind: str, facts: list[Fact], *, title: str,
     for attempt in range(1, WRITE_ATTEMPTS + 1):
         try:
             reply = call(PURPOSE, messages, schema, name=f"write_{kind}")
+            if frame and isinstance(reply.get("sentences"), list):
+                # The code speaks the frame. Writers shown it wrote it out too,
+                # one with the note beside it ("It credits ...").
+                reply = dict(reply, sentences=[
+                    x for x in reply["sentences"] if not x["text"].strip().startswith(frame)])
             shape = _shape_problem(reply)
             problem = None if shape else _recap_problem(reply, recap)
             if shape is None and problem is None:

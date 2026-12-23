@@ -424,7 +424,7 @@ def test_an_authorless_frame_introduces_no_columnist():
     v = wr.write_variant("s1", "full", [f], title="t", call=stub, source=src)
     assert (v.frame, v.frame_party, v.sentences[0].text) == (GUARDIAN, "", line) and not v.detail
     prompt = stub.calls[0]["messages"][1]["content"]
-    assert GUARDIAN in prompt and "It credits no one" in prompt
+    assert GUARDIAN in prompt and "credits no one with the claims" in prompt
     assert "credited to Leander Schaerlaeckens" in prompt
 
 
@@ -594,6 +594,17 @@ def draft(sentences, headline="Asana removed Enzyme in two weeks, OpenAI says", 
             "sentences": [{"text": t, "type": "fact", "fact_ids": ids} for t, ids in sentences]}
 
 
+def test_a_frame_the_writer_wrote_out_is_not_a_line_of_the_story():
+    """Two of 17 framed stories came back with it, one with the prompt's own
+    note after it. The code speaks it, so it would have been heard twice."""
+    lines = [("OpenAI says Asana removed Enzyme in two weeks with Codex.", ["f1"]),
+             (FRAME + " It credits OpenAI.", ["f1"]), (FRAME, ["f1"]),
+             ("An engineer checked progress twice a day.", ["f3"])]
+    v = wr.write_variant("s1", "full", OPENAI, title=ASANA.title, call=Stub(draft(lines)),
+                         source=ASANA)
+    assert [(s.idx, s.text) for s in v.sentences] == [(0, lines[0][0]), (1, lines[3][0])]
+
+
 def test_a_framed_story_needs_no_credit_per_line_and_keeps_the_ones_it_has():
     lines = [("OpenAI says Asana removed Enzyme in two weeks with Codex.", ["f1"]),
              ("OpenAI says the work cost about $12,000.", ["f2"]),
@@ -607,7 +618,7 @@ def test_a_framed_story_needs_no_credit_per_line_and_keeps_the_ones_it_has():
     # The code writes the frame: the reply has no field for one.
     assert set(stub.calls[0]["schema"]["properties"]) == {"headline", "bullets", "sentences"}
     prompt = stub.calls[0]["messages"][1]["content"]
-    assert FRAME in prompt and "It credits OpenAI." in prompt
+    assert FRAME in prompt and "The source sentence credits OpenAI." in prompt
     # The facts of the frame party's account are not tagged as credited per line.
     assert "OpenAI's own account, which the source sentence credits" in prompt
     assert "credited to OpenAI" not in prompt

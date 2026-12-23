@@ -198,7 +198,7 @@ _REPAIR_CHECKS = ("name_dropped",)
 # (checks.spoken): a sentence naming that party and the kind of piece, said
 # once after the first line, so the lines after it carry no credit of their
 # own. The first line is heard before it and is checked bare, as in a story
-# without a frame. Each later line is checked with the frame in force, read as the frame's
+# without a frame. Each later line is checked with the frame in force, as its
 # credit followed by the line (checks.spoken.framed_claim), which is what a
 # line carrying that credit itself was always checked as. speaker_swap reads
 # it that way instead of bare; attribution_unbound and column_outlet_credit add
