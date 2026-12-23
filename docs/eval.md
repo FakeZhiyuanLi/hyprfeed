@@ -1505,75 +1505,98 @@ row per wrong line, both builds, with the stage that made it) and
 Read the lines filed as judgment too (one invented a statement by OpenAI). Then
 baseline 10.
 
-## The baseline 9 fixes: the frame, the extractor, the writer (2026-12-22)
+## The baseline 9 fixes: the frame, the extractor, the writer (2026-12-23)
 
-Branch fix9/writer. Not a baseline: one sample each, read by one agent.
+Branch fix9/writer. Not a baseline: one sample each, read by the author of the
+change. Two reviewers read the first version. They blocked it because of its
+extractor, which was then rebuilt.
 
 **What changed.**
 
 - The frame is spoken right after the first surviving fact line ("That is
-  OpenAI's own account, from a post it published."). It is never first,
-  never spoken twice and never the last line of a story that airs. The first line
-  must credit the party or be something the party did (released, banned,
-  announced). A copy of the frame that the writer wrote out is dropped.
-- Before the text of a fact, the extractor now fills two fields: what each word
-  means that points outside the sentence (with the sentence that says so), and
-  the limits on the claim. A fact cites at most three sentences of its own plus
-  those of its meanings. A quotation comes from one sentence.
+  OpenAI's own account, from a post it published."). It is never first, never
+  spoken twice and never the last line of a story that airs. The writer is
+  asked to credit the party in the first line or make it the subject. When the line after the frame
+  would open on a pronoun, the frame waits one line. A copy of the frame that the
+  writer wrote out is taken away, and anything else in that line stays.
+- A fact rests on ONE sentence of the article, plus the sentences that its
+  meanings point at. Before the text, the extractor fills in what each word means
+  that points outside the sentence, and the limits on the claim. Both are kept in
+  the fact's checks (`read`), so a wrong meaning can be traced.
+- A quotation that the article breaks to name its speaker ("... finance laws,"
+  said X. "At no point ...") is verbatim when each whole sentence is, in sentences
+  that follow one another. Over 187 stored quotations this passes 9 more, and all 9
+  are the speaker's own words. A senator's denial was blocked by this in all three
+  baseline 9 samples.
+- A blocked quotation, or a figure from a sentence the fact does not cite, goes
+  back to the extractor once. A fact listed twice word for word is offered once.
 - The writer prompt says that the listener has heard only the lines before this
   one. That replaced the ban on two sentences that open alike, the advice on
   short names, "every later sentence explains the first" and "only point facts
   say why the story matters".
 
-**Measured** on 36 packets: 26 with a traced baseline 9 error and 10 others.
-The baseline column counts blind audit labels on sample 1 after verification.
-The new columns are drafts before verification, counted by the author of the
-change, so the comparison is a guide and not a result. Both new samples use the
-same facts. The second used a Source line that was then put back.
+**Why the first version was wrong.** It let a fact cite three sentences of its own,
+chosen before the text. The text then said all three. In the reviewer's 18 packets
+42 of 202 facts held two or more statements (5 of 205 in baseline 9). Stories filled
+up on early detail. The ProPublica story aired an allegation and lost both denials
+in three extractions of three. On the ten packets tried first, one sentence a fact
+brought facts with several statements to 4 of 116. A denial was usable in every new
+extraction of the ProPublica story, and it was spoken in all three stories verified.
 
-| 36 packets | baseline 9 | new, draft 1 | new, draft 2 |
-| --- | --- | --- | --- |
-| wrong lines and lines pointing at nothing | 36 | 28 | 17 |
-| of these, pointing at nothing | about 11 | 12 | 8 |
-| framed stories that open on the disclaimer | 13 of 13 | 0 of 13 | 0 of 13 |
-| facts blocked by the checks | 27 of 429 | 22 of 421 | same facts |
-| words per fact; sentences it cites | 28; 1.4 | 33; 2.0 | same facts |
-| stories at the 14-line limit | 10 | 19 | 21 |
-| usable facts left unused | 40 of 402 | 64 of 399 | 63 of 399 |
+**Measured** on 48 packets: the author's 36 and the reviewer's 18, which overlap.
+Before the figure redraft was added.
 
-In 10 of the 13 framed stories the new first line works. "Harvey has shared an
-update" and two others are true but dull. Later lines that credit the framed
-party again: 25 of 142 before, 76 of 450 over three samples of the new version.
-So the frame keeps its effect on credits and does not add to it.
+| 48 packets | baseline 9 | new |
+| --- | --- | --- |
+| facts; words per fact | 562; 27.5 | 557; 24.4 |
+| facts over 45 words | 46 | 21 |
+| facts with several statements | 11 | 5 |
+| facts blocked by the checks | 32 | 30 |
+| usable facts left unused | 52 of 530 | 53 of 527 |
+| stories at the 14-line limit | 13 | 7 |
+| later lines that credit the framed party again (18 stories) | 47 of 199 | 51 of 178 |
+| tokens the extractor wrote | 93,315 | 105,095 |
 
-Thirteen framed stories were also verified: 1 line deleted, 2 repaired, and the
-frame was spoken once, after the first line, in all of them. The deletion was a
-true line (`figure_binding` on the FinanceBench result), and one repair removed a
-wrong credit.
+The baseline column is after verification and the new one is drafts, so the counts of
+lines are a guide. Repeated credits did not get better: one draft (asana-update)
+credits OpenAI in nearly every line, and baseline 9 has a sample like that too.
 
-**What it costs.** Extraction writes 39% more tokens (100,065 against 71,798 on
-these packets). It took a median 57 s a packet against 25 s, but another job was
-using the model. Facts are longer, so a story reaches its line limit sooner. It
-loses late facts: the Pangram figure (LinkedIn), the recording light (Meta
-glasses), Supermicro's answer (Nvidia). It gained the FinanceBench figures and
-the first mention of the Hugging Face break-in.
+Verification was run on 16 of the 48 and then stopped: 176 lines, 1 deleted, 7
+repaired. In the 10 framed ones the frame is spoken once, after the first line.
+
+The figure redraft was tried on four of the packets that had such facts: blocked facts
+went from 9 of 48 to 2 of 45. It is in neither the table nor
+the 16.
 
 **Tried and dropped.**
 
 - Asking for facts that stand alone in words only: the faults hardly moved.
-- The two fields without a limit on citations: 36 to 41 words a fact, 30 to 34
-  facts joined with a semicolon on 12 packets, and twice the blocked quotations.
-- The limit without the quotation rule: no fewer blocked facts (13 of 140 against
-  13 of 143), and with the rule but no limit more (15 of 117 against 10 of 118).
-  With both: 7 of 117.
+- Two or three sentences of its own for each fact: see above. With no limit it
+  was worse, at 36 to 41 words a fact.
 - A Source line that told the writer not to write the frame: 39 credits in 151
-  later lines. The copy is dropped in code instead.
+  later lines. The copy is taken away in code instead.
 
-**Still wrong.** The extractor can fill in the wrong meaning: "our model" became
-Harvey Tenet where the article means the Qwen model, and the figure moved with
-it. "The country launched a separate probe" still follows a line about the US.
-Masad is still named by surname alone. The writer still says "that matters
-because" or "the point is" now and then.
+**Still wrong.**
+
+- The extractor can still fill in the wrong meaning. "Our model" became Harvey
+  Tenet, where the article means a Qwen model, in every extraction of the first
+  version and in 2 of 5 of this one. The others say "Harvey's model", which a
+  listener can still hear as Tenet.
+- "The country launched a separate probe" still follows a line about the US, and
+  one draft opens a line on "Most recently, it was the scrapping of a small space
+  station", which points at nothing.
+- The deleted line was the opening of a ProPublica story, over the word "Hawaii",
+  which its fact does not carry. The story then opens on "Kao asserted that the
+  support was a quarter million dollars", and nobody has said who Kao is.
+- A repair can drop credits it was not asked to touch. One repair of a headline and a
+  bullet took an opinion column's credit out of five lines, the first one included.
+  The same call replayed 14 times never did it again, so no prompt change could be
+  shown to help and none was made.
+- The label often follows a line that has just named the same party ("OpenAI says
+  ... That is OpenAI's own account"), in customer stories and in the unsigned
+  column. It is clumsy and not wrong.
+- `near_miss` blocks true facts ("East Asia" next to "East Asian"), and the figure
+  check does not read "37-year-old" as 37 years.
 
 ## Tests
 
