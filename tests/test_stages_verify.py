@@ -75,7 +75,7 @@ class Model:
                                 for n, line in enumerate(heard_lines(messages), 1)
                                 for w, h, v in self.hear.get(line, [])]}
         elif name == "follow":
-            assert purpose == "follow" and messages[0]["content"] == vf.FOLLOW_SYSTEM
+            assert purpose in vf.FOLLOW_PURPOSES and messages[0]["content"] == vf.FOLLOW_SYSTEM
             if isinstance(self.meant, Exception):
                 raise self.meant
             r = {"references": [dict(zip(("verdict", "meant"), self.meant.get(words, ("same", "it"))))
@@ -310,12 +310,13 @@ def test_the_prompts_and_schemas_are_the_measured_ones():
         return hashlib.sha256(text.encode()).hexdigest()[:16]
     assert [sha(x) for x in (vf.LISTENER_SYSTEM, vf.listener_schema(1), vf.FOLLOW_SYSTEM,
                              vf.follow_schema(1), vf.READER_SYSTEM, vf.READER_SCHEMA)] == PINNED
-    read, listen, follow = (config.PURPOSES[p] for p in (vf.READ_PURPOSE, vf.LISTEN_PURPOSE,
-                                                         vf.FOLLOW_PURPOSE))
-    assert read.model == listen.model == follow.model == config.PURPOSES["extract"].model
+    read, listen, follow, confirm = (
+        config.PURPOSES[p] for p in (vf.READ_PURPOSE, vf.LISTEN_PURPOSE, *vf.FOLLOW_PURPOSES))
+    assert {p.model for p in (read, listen, follow, confirm)} == {config.PURPOSES["extract"].model}
     assert (read.temperature, read.max_tokens, read.extra) == (0.0, 6000, {})
     assert (listen.temperature, listen.max_tokens, listen.extra) == (0.0, 4096, config.NO_THINKING)
-    assert (follow.temperature, follow.max_tokens, follow.extra) == (0.0, 12000, {})
+    assert (follow.temperature, follow.max_tokens, follow.extra) == (0.0, 4096, config.NO_THINKING)
+    assert (confirm.temperature, confirm.max_tokens, confirm.extra) == (0.0, 8192, {})
 
 
 PINNED = ["76bafb10282e8ec9", "9cb8eb264cedcc9c", "8311be5f2e1c7757",
@@ -500,7 +501,8 @@ def test_a_line_and_its_reading_survive_what_a_listener_makes_of_it_after_a_repa
     out, model = run(v, model=Model(refs, MEANT, repair=[reply]))
     assert [s.text for s in out.sentences] == [SHIP, FIXED, PRICE, FOUNDED]
     assert model.asked().count((PRICE, FOUNDED)) == 1
-    assert [references_of(c["messages"]) for c in model.named("follow")] == [["the incident", "It"]]
+    assert [(c["purpose"], references_of(c["messages"])) for c in model.named("follow")] == [
+        ("follow", ["the incident", "It"]), ("confirm", ["the incident"])]
 
 
 def test_a_line_is_read_again_only_when_the_line_before_it_changed(clean_checks):

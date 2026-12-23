@@ -66,9 +66,11 @@ PURPOSES: dict[str, Purpose] = {
     "read": Purpose("omlx", QWEN4, temperature=0.0, max_tokens=6000),
     # What a listener takes each reference to mean, once per story, without the
     # article. Reasoning OFF: with it on, four times the tokens found no more.
-    # Then, with the article and reasoning ON, whether it means that.
+    # Then, with the article, whether it means that: reasoning off for all of
+    # them, on for the third that comes back as lost ("confirm").
     "listen": Purpose("omlx", QWEN4, temperature=0.0, max_tokens=4096, extra=NO_THINKING),
-    "follow": Purpose("omlx", QWEN4, temperature=0.0, max_tokens=12000),
+    "follow": Purpose("omlx", QWEN4, temperature=0.0, max_tokens=4096, extra=NO_THINKING),
+    "confirm": Purpose("omlx", QWEN4, temperature=0.0, max_tokens=8192),
 }
 
 # Transport policy. The timeout is per HTTP attempt; the budget is absolute per

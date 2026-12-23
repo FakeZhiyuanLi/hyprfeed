@@ -68,7 +68,7 @@ from hyperfeed.records import (BYLINE_SPAN_ID, SENTENCE_TYPES, Fact, Sentence, S
 REPAIR_PURPOSE = "repair"
 READ_PURPOSE = "read"
 LISTEN_PURPOSE = "listen"
-FOLLOW_PURPOSE = "follow"
+FOLLOW_PURPOSES = ("follow", "confirm")
 HEADLINE_MAX_CHARS = 120
 MAX_BULLETS = 3
 # A defect detail this long or longer, found verbatim in repaired text, means
@@ -730,8 +730,11 @@ class _Reader:
 
     def _follow(self, lines: Sequence[str]) -> None:
         """What a listener takes each reference to mean, and whether the
-        article means that. An unusable reply leaves the lines without
-        references (every line is still read) and is recorded."""
+        article means that. Asked without reasoning, that call finds the same
+        lost references as with it and half as many again; those are asked once
+        more with reasoning, at a third of the tokens of reasoning about all.
+        An unusable reply leaves the lines without references, or with the first
+        answer, and is recorded: every line is still read."""
         found: list = [()] * len(lines)
         try:
             self.listens += 1
@@ -741,12 +744,14 @@ class _Reader:
             asked = list(dict.fromkeys(
                 (lines[n], *ref) for n, refs in enumerate(found) for ref in refs
                 if self._heard(lines, n) not in self.memo and (lines[n], *ref) not in self.memo))
-            if asked:
-                self.listens += 1
-                reply = self.call(FOLLOW_PURPOSE, follow_messages(asked, self._article()),
-                                  follow_schema(len(asked)), name="follow")
-                self.memo.update((ref, {"words": ref[1], "heard": ref[2], **answer})
-                                 for ref, answer in zip(asked, reply["references"]))
+            for purpose in FOLLOW_PURPOSES:
+                if asked:
+                    self.listens += 1
+                    reply = self.call(purpose, follow_messages(asked, self._article()),
+                                      follow_schema(len(asked)), name="follow")
+                    self.memo.update((ref, {"words": ref[1], "heard": ref[2], **answer})
+                                     for ref, answer in zip(asked, reply["references"]))
+                    asked = [ref for ref in asked if _is_lost(self.memo[ref])]
         except BAD_OUTPUT as exc:
             self.failures.append(f"{exc.kind}: {str(exc)[:200]}")
         for n, refs in enumerate(found):
@@ -788,16 +793,21 @@ def failed_assertions(answer: dict, spans: dict[int, Span]) -> list[dict]:
             if a["verdict"] != "stated" or not set(a["evidence"]) <= set(spans)]
 
 
+def _is_lost(reference: dict) -> bool:
+    """One called missing that the listener had is no fault."""
+    return reference["verdict"] == DIFFERENT \
+        or reference["verdict"] == MISSING and reference["heard"] == _NOTHING
+
+
 def _note_references(verdicts: dict, references: list[dict]) -> None:
     """The line's references, and those a listener cannot follow as data for
-    the repair. One called missing that the listener had is no fault."""
+    the repair."""
     for key in ("references", "reference"):
         verdicts.pop(key, None)
     if references:
         verdicts["references"] = references
     lost = [{"words": r["words"], "a listener hears": r["heard"], "the article means": r["meant"]}
-            for r in references
-            if r["verdict"] == DIFFERENT or r["verdict"] == MISSING and r["heard"] == _NOTHING]
+            for r in references if _is_lost(r)]
     if lost:
         verdicts["reference"] = {
             "check": "reference", "blocking": False, "references": lost,
