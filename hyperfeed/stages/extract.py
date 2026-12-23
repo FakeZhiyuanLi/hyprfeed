@@ -371,7 +371,8 @@ def _credit_dropped(old: Fact, new: Fact, spans: dict[int, Span]) -> str | None:
 
 
 # Defects a redraft of the one fact can fix, and that send it back once.
-REDRAFT_CHECKS = ("voice", "references", "attribution_unbound", "relative_time", "quote")
+REDRAFT_CHECKS = ("voice", "references", "attribution_unbound", "relative_time", "quote",
+                  "figures")
 
 
 def _redraft_reasons(fact: Fact) -> list[str]:
@@ -618,8 +619,9 @@ def _redraft(facts: list[Fact], reply: dict, messages: list[dict], shown: list[S
            "number in your list: [" + " | ".join(lines) + "]. Reply with a corrected "
            "version of each one you can correct, with replaces set to its number: "
            "credit it to whoever the cited sentences show speaking, or give it the "
-           "voice the article itself speaks in, and make it stand on its own. Leave "
-           "out any you cannot correct.")
+           "voice the article itself speaks in, and make it stand on its own. A figure "
+           "that another sentence gives needs that sentence in means. Leave out any you "
+           "cannot correct.")
     convo = messages + [{"role": "assistant", "content": json.dumps(reply)},
                         {"role": "user", "content": ask}]
     try:

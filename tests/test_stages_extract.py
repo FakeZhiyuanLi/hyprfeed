@@ -186,10 +186,20 @@ def test_real_fact_checks_fail_an_unsourced_figure(monkeypatch):
         fact_item("The arm costs $4,200.", [2], kind="figure", names=[],
                   figures=[{"value": "$4,200", "unit": "USD", "name": "arm"}]),
         fact_item("The arm costs $9,999.", [2], kind="figure", names=[],
-                  figures=[{"value": "$9,999", "unit": "USD", "name": "arm"}])]})
+                  figures=[{"value": "$9,999", "unit": "USD", "name": "arm"}])]},
+        {"facts": []})
     got = ex.extract(source(), call=stub)
     assert [f.ok for f in got] == [True, True, False], [f.checks for f in got]
     assert got[2].checks["figures"]["ok"] is False
+    assert "not in the cited spans" in stub.calls[1]["messages"][-1]["content"]
+
+
+def test_a_figure_from_another_sentence_is_kept_once_that_sentence_is_cited(real_checks):
+    both = "Harbor Robotics will ship the Tern 3 arm, which costs $4,200, in March."
+    stub = Stub({"facts": [fact_item(both, [1])]},
+                {"facts": [dict(fact_item(both, [1, 2]), replaces=1)]})
+    got = ex.extract(source(), call=stub)
+    assert got[0].ok and got[0].span_ids == [1, 2], got[0].checks
 
 
 QUOTED = re.compile(r'["“][^"”\n]*\s[^"”\n]*["”]')

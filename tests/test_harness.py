@@ -101,7 +101,7 @@ class Stubs:
                                "kind": "claim" if any(ch.isdigit() for ch in it["sentence"])
                                or it["sentence"].lower().startswith(("that", "it", "this"))
                                else "judgment"} for it in items]}
-        if name == "repair":
+        if name in ("repair", "extract_redraft"):
             raise gateway.BadJSON("stub repair declines", "")
         if name == "read":
             article, line = user.rsplit("\nLine to check: ", 1)
@@ -152,7 +152,7 @@ def test_run_writes_packet_files_and_summary(evaldir):
         assert key in a, key
     assert a["packet_id"] == "pkt-a" and len(a["spans"]) == 5
     assert {"extract", "write_full", "verify_full", "mutations"} <= set(a["timings"])
-    assert a["calls"] > 0 and a["usage"]["extract"]["attempts"] == 1
+    assert a["calls"] > 0 and a["usage"]["extract"]["attempts"] == 2    # f_bad is sent back
     bad = next(f for f in a["facts"] if "$9,999" in f["text"])
     assert bad["ok"] is False and bad["checks"]["figures"]["ok"] is False
     assert bad["id"] not in a["variant"]["fact_ids"]          # never offered to the writer
