@@ -101,8 +101,10 @@ def _words_in_source(name: str, spans) -> bool:
     "ER 3" beside "ER 2" is another model, whatever else says 3."""
     if re.search(r"\d", name):
         return False
-    has = {w for span in spans for w in names_mod.fold(span.text).lower().split()}
-    has = {w.strip(".,;:!?()[]\"'") for w in has}
+    has: set[str] = set()
+    for span in spans:
+        words = [w.strip(".,;:!?()[]\"'") for w in names_mod.fold(span.text).lower().split()]
+        has.update(words, map("".join, zip(words, words[1:])))    # "Open AI", "OpenAI"
     return all(any(w == h or min(len(w), len(h)) >= 5 and (w.startswith(h) or h.startswith(w))
                    for h in has)
                for w in names_mod.fold(name).lower().split())
