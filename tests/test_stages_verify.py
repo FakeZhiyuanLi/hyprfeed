@@ -319,7 +319,7 @@ def test_the_prompts_and_schemas_are_the_measured_ones():
 
 
 PINNED = ["76bafb10282e8ec9", "9cb8eb264cedcc9c", "8311be5f2e1c7757",
-          "92c0f17011658f39", "5783f103fe5402d0", "145f5fae025ff1ea"]
+          "92c0f17011658f39", "9829e9862c60a43a", "145f5fae025ff1ea"]
 
 
 @pytest.mark.parametrize("assertions,ok", [
@@ -330,6 +330,7 @@ PINNED = ["76bafb10282e8ec9", "9cb8eb264cedcc9c", "8311be5f2e1c7757",
     ([("stated", [1]), ("contradicted", [2])], False),
     ([("stated", [1, 99])], False),                        # no such sentence
     ([("stated", [0])], False),                            # the byline is not one
+    ([("stated", [0]), ("stated", [1])], True),            # but a credit may point at it
 ])
 def test_the_acceptance_rule(assertions, ok):
     spans = {0: Span(0, "This article was published by X."), **SPANS}

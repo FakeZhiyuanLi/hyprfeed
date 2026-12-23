@@ -580,13 +580,13 @@ not add a limit or a hedge that the line leaves out. For each one give:
 A line that asserts nothing an article could show to be wrong, and only moves
 the listener on or weighs what was said, gets an empty list.
 
-Credits. The publisher named above the article may be credited with anything
-the article itself says; that is stated. Anyone else may be credited only
-with what the article gives as that party's words, claims, findings or
-argument. A party's account goes on through the sentences that continue it,
-also where its name is not repeated. What the article says about a party in
-its own voice is not that party's statement. In a post, "we" is the party
-that published it.
+Credits. The publisher named above the article, or the article itself by any
+description of it, may be credited with anything the article says; that is
+stated. Anyone else may be credited only with what the article gives as that
+party's words, claims, findings or argument. A party's account goes on through
+the sentences that continue it, also where its name is not repeated. What the
+article says about a party in its own voice is not that party's statement. In
+a post, "we" is the party that published it.
 
 Whose word it is. When the article gives something only as what a party
 claims, alleges, reports or expects, or says it is likely, suggested or part
@@ -653,15 +653,16 @@ def reader_messages(before: str, line: str, article: str) -> list[dict]:
 
 
 def reader_accepts(assertions: Sequence[dict], spans: dict[int, Span], framing: bool = False) -> bool:
-    """Every assertion is stated, at least one points at the article, and
-    every number it points at is an article sentence. A context or transition
-    line (framing) may also assert nothing."""
+    """Every assertion is stated, at least one points at an article sentence,
+    and no number is made up. 0 is the byline, which it gives now and then for a
+    credit to the publisher. A context or transition line (framing) may also
+    assert nothing."""
     if framing and not assertions:
         return True
     ids = set(_article_ids(spans))
     return (all(a["verdict"] == "stated" for a in assertions)
-            and any(a["evidence"] for a in assertions)
-            and all(set(a["evidence"]) <= ids for a in assertions))
+            and any(ids & set(a["evidence"]) for a in assertions)
+            and all(set(a["evidence"]) <= set(spans) for a in assertions))
 
 
 # Line before, line, and may it assert nothing (not a fact line)?
@@ -784,7 +785,7 @@ def failed_assertions(answer: dict, spans: dict[int, Span]) -> list[dict]:
              "article": [_clipped(spans[i].text) for i in a["evidence"] if i in ids]
              [:_EVIDENCE_SENTENCES]}
             for a in answer["assertions"]
-            if a["verdict"] != "stated" or not set(a["evidence"]) <= ids]
+            if a["verdict"] != "stated" or not set(a["evidence"]) <= set(spans)]
 
 
 def _note_references(verdicts: dict, references: list[dict]) -> None:
