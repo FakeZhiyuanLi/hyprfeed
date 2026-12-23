@@ -1,5 +1,5 @@
-"""verify_variant: deterministic checks, claim or judgment, the reader, one
-repair, deletion and the drop. Every model is a stub."""
+"""verify_variant: deterministic checks, the listener, the reader, one repair,
+deletion and the drop. Every model is a stub."""
 
 from __future__ import annotations
 
@@ -52,13 +52,14 @@ class Model:
     """A stub json_call answering by call name; records every call. The reader
     calls it from several threads, so the reads are recorded in any order.
 
-    kinds: context or transition sentence -> "claim" | "judgment" (default),
-    None to leave it out of the reply, or an Exception for the whole call.
+    hear: line -> what the listener finds in it, as (words, heard, verdict).
+    meant: words -> the reader's (verdict, meant) for that reference; default
+    "same".
     read: line, or (line before, line) -> True (all stated), False (not
     stated), a list of assertions, or an Exception; default `accept`."""
 
-    def __init__(self, kinds=None, repair=None, read=None, accept=True):
-        self.kinds = kinds or {}
+    def __init__(self, hear=None, meant=None, repair=None, read=None, accept=True):
+        self.hear, self.meant = hear or {}, meant or {}
         self.repair = list(repair or [])
         self.read = read or {}
         self.accept = accept
@@ -66,13 +67,13 @@ class Model:
 
     def __call__(self, purpose, messages, schema, *, name, **kw):
         self.calls.append({"purpose": purpose, "messages": messages, "schema": schema, "name": name})
-        if name == "decontext":
-            if isinstance(self.kinds, Exception):
-                raise self.kinds
-            answers = [(it, self.kinds.get(it["sentence"], "judgment"))
-                       for it in items_of(self.calls[-1])]
-            r = {"items": [{"i": it["i"], "standalone": "unused", "kind": kind}
-                           for it, kind in answers if kind is not None]}
+        if name == "listen":
+            assert purpose == "listen"
+            if isinstance(self.hear, Exception):
+                raise self.hear
+            r = {"references": [{"line": n, "words": w, "heard": h, "verdict": v}
+                                for n, line in enumerate(heard_lines(messages), 1)
+                                for w, h, v in self.hear.get(line, [])]}
         elif name == "read":
             assert purpose == "read"
             before, line = read_question(messages)
@@ -82,7 +83,9 @@ class Model:
             if isinstance(r, bool):
                 r = [{"assertion": line, "evidence": [1] if r else [],
                       "verdict": "stated" if r else "not_stated"}]
-            r = {"assertions": r}
+            r = {"assertions": r, "references": [
+                dict(zip(("verdict", "meant"), self.meant.get(words, ("same", "it"))))
+                for words in references_of(messages)]}
         else:
             assert name == "repair"
             r = self.repair.pop(0)
@@ -101,13 +104,25 @@ class Model:
         return sorted(read_question(c["messages"]) for c in self.named("read"))
 
 
-def items_of(call):
-    return json.loads(call["messages"][-1]["content"].split("Items:\n", 1)[1])
+def heard_lines(messages):
+    """What the listener is given: the numbered lines, and nothing else."""
+    assert messages[0]["content"] == vf.LISTENER_SYSTEM
+    head, *lines = messages[-1]["content"].split("\n")
+    assert head == "Story:"
+    return [line.split(". ", 1)[1] for line in lines]
+
+
+READ = re.compile(r"\n\nLine spoken before: (.*)\nLine to check: (.*)\n"
+                  r"References, and what the listener takes them to mean:\n([\s\S]*)$")
 
 
 def read_question(messages):
-    m = re.search(r"\n\nLine spoken before: (.*)\nLine to check: (.*)$", messages[-1]["content"])
+    m = READ.search(messages[-1]["content"])
     return ("" if m.group(1) == "(none)" else m.group(1)), m.group(2)
+
+
+def references_of(messages):
+    return re.findall(r"^\d+\. '(.*?)': ", READ.search(messages[-1]["content"]).group(3), re.M)
 
 
 @dataclass
@@ -145,6 +160,7 @@ PRICE = "The arm costs $4,200."
 SHIP = "Harbor Robotics will ship its Tern 3 arm in March."
 HEAD = "Harbor ships the Tern 3 in March"
 BULLET = "The Tern 3 ships in March."
+MARKET = "Small shops are the market."
 NO_REPAIR = [gateway.BadJSON("x", "{")]
 
 
@@ -155,13 +171,10 @@ def test_clean_variant_passes_with_every_line_read_and_no_repair(clean_checks):
     v = variant()
     out, model = run(v)
     assert not out.dropped and model.named("repair") == []
-    # The headline, the bullet and the fact sentences. A judgment is not read.
-    assert model.asked() == sorted([("", HEAD), ("", BULLET), ("", SHIP), (SHIP, PRICE)])
-    [call] = model.named("decontext")
-    assert call["purpose"] == vf.CLASSIFY_PURPOSE and call["messages"][0]["content"] == vf.CLASSIFY_SYSTEM
-    assert items_of(call) == [{"i": 0, "previous": PRICE, "sentence": "Small shops are the market."}]
-    assert out.sentences[2].verdicts["decontext_kind"] == "judgment"
-    assert "reader" not in out.sentences[2].verdicts
+    # The headline, the bullet and every spoken line, framing too.
+    assert model.asked() == sorted([("", HEAD), ("", BULLET), ("", SHIP), (SHIP, PRICE), (PRICE, MARKET)])
+    assert sorted(heard_lines(c["messages"]) for c in model.named("listen")) == \
+        sorted([[HEAD, BULLET], [SHIP, PRICE, MARKET]])
     assert all(s.verdicts["final"] == "pass" and not s.deleted for s in out.sentences + out.bullets)
     v0 = out.sentences[0].verdicts
     assert v0["deterministic"] == [{"check": "padding", "blocking": False, "detail": "logged only"}]
@@ -170,7 +183,7 @@ def test_clean_variant_passes_with_every_line_read_and_no_repair(clean_checks):
     assert v.sentences[0].verdicts == {} and v.detail == ""
     detail = json.loads(out.detail)
     assert detail["repair"] == {"attempted": False} and detail["headline"]["final"] == "pass"
-    assert detail["reading"]["reads"] == 4 and detail["reading"]["seconds"] >= 0
+    assert detail["reading"]["listens"] == 2 and detail["reading"]["reads"] == 5 and detail["reading"]["seconds"] >= 0
 
 
 def test_headline_is_checked_as_a_fact_sentence_citing_every_bullets_facts(clean_checks):
@@ -191,7 +204,7 @@ def test_attribute_and_dict_defects_normalise():
         {"check": "y", "blocking": False, "detail": "", "idx": 2}
 
 
-# ------------------------------------------------------ claim or judgment
+# ---------------------------------------------------------------- framing
 
 
 @pytest.mark.parametrize("text,expected", [
@@ -215,14 +228,13 @@ def with_third(text, type="context", ids=()):
 
 
 @pytest.mark.parametrize("type", ["context", "transition"])
-def test_a_claim_filed_as_framing_is_read(type):
+def test_a_line_filed_as_framing_is_read_like_any_other(type):
     """The writer labels its own sentences: a label must not exempt a claim."""
-    out, model = run(with_third(CLAIM, type), model=Model(kinds={CLAIM: "claim"}))
+    out, model = run(with_third(CLAIM, type))
     s = out.sentences[2]
     assert (PRICE, CLAIM) in model.asked() and not s.deleted and s.verdicts["reader"]["ok"] is True
 
-    out, model = run(with_third(CLAIM, type),
-                     model=Model(kinds={CLAIM: "claim"}, read={CLAIM: False}, repair=NO_REPAIR))
+    out, model = run(with_third(CLAIM, type), model=Model(read={CLAIM: False}, repair=NO_REPAIR))
     s = out.sentences[2]
     assert s.deleted and s.delete_reason == f"{type}_claim" and not out.dropped
     [problem] = json.loads(out.detail)["repair"]["problems"]
@@ -230,17 +242,11 @@ def test_a_claim_filed_as_framing_is_read(type):
     assert problem["failed"][0]["verdict"] == "not_stated"
 
 
-def test_a_judgment_is_never_read():
+def test_only_a_framing_line_may_assert_nothing():
     judged = "This is the part that should worry rivals."
-    out, model = run(with_third(judged), model=Model(read={judged: False}))
-    assert not out.sentences[2].deleted and judged not in {line for _, line in model.asked()}
-
-
-def test_a_failed_classification_blocks_the_framing_lines_only():
-    for kinds in (gateway.BadJSON("x", "{"), {CLAIM: None}):
-        out, model = run(with_third(CLAIM), model=Model(kinds=kinds, repair=[gateway.Truncated("cut")]))
-        assert [s.delete_reason for s in out.sentences] == ["", "", "decontext_failed"]
-        assert CLAIM not in {line for _, line in model.asked()}
+    for type, reason in (("context", ""), ("transition", ""), ("fact", "entailment")):
+        out, _ = run(with_third(judged, type), model=Model(read={judged: []}, repair=NO_REPAIR))
+        assert out.sentences[2].delete_reason == reason
 
 
 @pytest.mark.parametrize("type", ["fact", "context"])
@@ -249,7 +255,7 @@ def test_an_opening_pronoun_has_no_antecedent_and_blocks_without_a_call(type):
                            ("The company was founded in 2019.", "fact", ["f3"])])
     out, model = run(v, model=Model(repair=NO_REPAIR))
     s = out.sentences[0]
-    assert model.named("decontext") == [] and ("", s.text) not in model.asked()
+    assert ("", s.text) not in model.asked()
     assert s.deleted and s.delete_reason == "opening_pronoun" and not out.dropped
 
 
@@ -275,34 +281,41 @@ def test_the_reader_sees_the_whole_article():
     assert v["final"] == "pass" and v["reader"]["ok"] is True
     assert v["reader"]["assertions"][0]["verdict"] == "stated" and v["reader"]["seconds"] >= 0
     [call] = [c for c in model.named("read") if read_question(c["messages"])[1] == PRICE]
-    assert call["messages"][0]["content"] == vf.READER_SYSTEM and call["schema"] == vf.READER_SCHEMA
+    assert call["messages"][0]["content"] == vf.READER_SYSTEM and call["schema"] == vf.reader_schema(0)
     article = "\n".join(f"[{i}] {SPANS[i].text}" for i in SPANS)   # the byline gets no number
     assert call["messages"][1]["content"] == (
         f"Article, published by Harbor Robotics on 2026-12-14, titled \"Harbor's new arm\":\n{article}\n\n"
-        f"Line spoken before: {SHIP}\nLine to check: {PRICE}")
+        f"Line spoken before: {SHIP}\nLine to check: {PRICE}\n"
+        f"References, and what the listener takes them to mean:\n(none)")
 
 
 def test_the_article_line_names_the_publisher_and_the_date():
     spans = {0: Span(0, "This press release was issued by Oslo Labs and published by PR Newswire."),
              1: SPANS[1]}
-    text = vf.reader_messages("", "x", spans, "T")[1]["content"]
+    text = vf.reader_messages("", "x", (("It", "the arm"), ("the plan", "nothing")), spans, "T")[1]["content"]
     assert text.startswith("Article, published by PR Newswire on an unknown date, titled 'T':\n[1] ")
-    assert "\n\nLine spoken before: (none)\nLine to check: x" in text
-    text = vf.reader_messages("", "x", {1: SPANS[1]}, published="2026-12-14")[1]["content"]
+    assert text.endswith("\n\nLine spoken before: (none)\nLine to check: x\nReferences, and what the "
+                         "listener takes them to mean:\n1. 'It': the arm\n2. 'the plan': nothing")
+    text = vf.reader_messages("", "x", (), {1: SPANS[1]}, published="2026-12-14")[1]["content"]
     assert text.startswith("Article, published on 2026-12-14:\n[1] ")
 
 
-def test_the_reader_prompt_and_schema_are_the_measured_ones():
-    """docs/verifier.md. Change either and its numbers no longer describe the
+def test_the_prompts_and_schemas_are_the_measured_ones():
+    """docs/verifier.md. Change any and its numbers no longer describe the
     pipeline: measure again, then re-pin."""
     import hashlib
-    def sha(text):
+    def sha(value):
+        text = value if isinstance(value, str) else json.dumps(value, sort_keys=True)
         return hashlib.sha256(text.encode()).hexdigest()[:16]
-    assert sha(vf.READER_SYSTEM) == "fcca1a3adb4892ef"
-    assert sha(json.dumps(vf.READER_SCHEMA, sort_keys=True)) == "630226cbfc8cc712"
-    purpose = config.PURPOSES[vf.READ_PURPOSE]
-    assert purpose.model == config.PURPOSES["extract"].model
-    assert (purpose.temperature, purpose.max_tokens, purpose.extra) == (0.0, 6000, {})
+    assert [sha(x) for x in (vf.LISTENER_SYSTEM, vf.listener_schema(1), vf.READER_SYSTEM,
+                             vf.reader_schema(1))] == PINNED
+    read, listen = config.PURPOSES[vf.READ_PURPOSE], config.PURPOSES[vf.LISTEN_PURPOSE]
+    assert read.model == listen.model == config.PURPOSES["extract"].model
+    assert (read.temperature, read.max_tokens, read.extra) == (0.0, 6000, {})
+    assert (listen.temperature, listen.max_tokens, listen.extra) == (0.0, 4096, config.NO_THINKING)
+
+
+PINNED = ["76bafb10282e8ec9", "9cb8eb264cedcc9c", "3f44e02baa9a5b85", "4cde3a216f1ca0a6"]
 
 
 @pytest.mark.parametrize("assertions,ok", [
@@ -347,6 +360,63 @@ def test_a_refusal_deletes_the_line_and_tells_the_repair_what_failed():
     assert "checker detail" in vf.echo_problem(copied, [problem], [])
 
 
+def test_a_lost_reference_asks_for_the_repair_and_deletes_nothing():
+    """Baseline 8 lost true lines to a checker's doubts. What the words mean is
+    data for the repair; the line stays, flagged, when that does not help."""
+    lost = "The arm answers the incident."
+    refs = {lost: [("the incident", "nothing", "missing")]}
+    meant = {"the incident": ("missing", "the Oslo fire")}
+    flag = [{"words": "the incident", "a listener hears": "nothing", "the article means": "the Oslo fire"}]
+    out, model = run(with_third(lost, "fact", ["f2"]), model=Model(refs, meant, repair=NO_REPAIR))
+    s = out.sentences[2]
+    assert not s.deleted and s.verdicts["final"] == "pass" and s.verdicts["blocking"] == []
+    assert s.verdicts["reference"]["references"] == flag
+    [problem] = json.loads(out.detail)["repair"]["problems"]
+    assert (problem["where"], problem["check"], problem["references"]) == ("sentence 2", "reference", flag)
+
+    fixed = repaired_reply([(SHIP, "fact", ["f1"]), (PRICE, "fact", ["f2"]),
+                            ("The arm answers the Oslo fire.", "fact", ["f2"])])
+    out, model = run(with_third(lost, "fact", ["f2"]), model=Model(refs, meant, repair=[fixed]))
+    assert out.sentences[2].text == "The arm answers the Oslo fire."
+    assert "reference" not in out.sentences[2].verdicts
+
+
+@pytest.mark.parametrize("verdict", ["same", "plain"])
+def test_a_reference_the_listener_follows_or_does_not_need_asks_for_nothing(verdict):
+    out, model = run(model=Model({PRICE: [("The arm", "the Tern 3 arm", "clear")]},
+                                 {"The arm": (verdict, "the Tern 3")}))
+    assert model.named("repair") == [] and "reference" not in out.sentences[1].verdicts
+    assert out.sentences[1].verdicts["reader"]["references"] == [
+        {"words": "The arm", "heard": "the Tern 3 arm", "meant": "the Tern 3", "verdict": verdict}]
+
+
+def test_references_go_to_the_line_that_has_their_words():
+    lines = ["Harbor ships the arm.", "It costs $4,200.", "The firm\u2019s rivals, it says, charge more."]
+    def ref(line, words, heard, verdict="clear"):
+        return {"line": line, "words": words, "heard": heard, "verdict": verdict}
+    got = vf.references_by_line([
+        ref(1, "It", "the arm"), ref(3, "it", "Harbor"),            # numbered one off; as numbered
+        ref(3, "The firm's", "Harbor"),                             # another apostrophe
+        ref(2, "the deal", "a deal"),                               # nowhere
+        ref(3, "The firm\u2019s rivals", "Nothing.", "missing"), ref(3, "it says", "nothing"),  # needed; not
+        ref(1, "Harbor", "a company"), ref(3, "rivals", "nothing", "missing"),     # nothing points back
+    ], lines)
+    assert got == [(), (("It", "the arm"),),
+                   (("it", "Harbor"), ("The firm's", "Harbor"), ("The firm\u2019s rivals", "nothing"))]
+
+
+def test_a_failed_listener_leaves_every_line_read_without_references():
+    out, model = run(model=Model(gateway.Truncated("cut")))
+    assert not out.dropped and all(not s.deleted for s in out.sentences) and len(model.asked()) == 5
+    assert len(json.loads(out.detail)["reading"]["listen_failed"]) == 2
+
+
+def test_only_one_spoken_line_is_heard_and_read_when_asked_for_one():
+    out, model = run(only=1)
+    assert model.asked() == [(SHIP, PRICE)]
+    assert [heard_lines(c["messages"]) for c in model.named("listen")] == [[SHIP, PRICE]]
+
+
 def test_a_line_is_read_again_only_when_the_line_before_it_changed(clean_checks):
     clean_checks["bad"][SHIP] = "figure_provenance"
     new = "Harbor Robotics will ship the Tern 3 in March."
@@ -364,9 +434,9 @@ def test_a_line_is_read_again_only_when_the_line_before_it_changed(clean_checks)
 def test_a_memo_handed_in_is_shared_between_variants():
     memo = {}
     _, model = run(reader_memo=memo)
-    assert set(memo) == set(model.asked())
+    assert {q[:2] for q in memo if q[0] != "heard"} == set(model.asked())
     out, model = run(reader_memo=memo)
-    assert model.asked() == [] and out.sentences[1].verdicts["reader"]["cached"] is True
+    assert model.calls == [] and out.sentences[1].verdicts["reader"]["cached"] is True
     assert json.loads(out.detail)["reading"]["reads"] == 0
 
 
@@ -416,18 +486,23 @@ def test_a_transport_fault_or_a_bug_in_the_reader_call_propagates(fault):
 # Several reads at once.
 
 
+def question(n):
+    return "", str(n), (), False
+
+
 def pooled(answer, monkeypatch=None):
     """A reader whose call runs `answer(line)` and records how many ran at once."""
     lock, seen = threading.Lock(), {"now": 0, "most": 0, "started": []}
 
     def call(purpose, messages, schema, *, name, **_):
-        line = read_question(messages)[1]
+        line = READ.search(messages[-1]["content"]).group(2)
         with lock:
             seen["now"] += 1
             seen["most"] = max(seen["most"], seen["now"])
             seen["started"].append(line)
         try:
-            return {"assertions": [{"assertion": answer(line), "evidence": [1], "verdict": "stated"}]}
+            return {"references": [],
+                    "assertions": [{"assertion": answer(line), "evidence": [1], "verdict": "stated"}]}
         finally:
             with lock:
                 seen["now"] -= 1
@@ -439,7 +514,7 @@ def test_reads_run_at_once_up_to_the_limit_and_answer_in_order():
         time.sleep(0.05 - 0.005 * int(line))
         return line
     reader, seen = pooled(slow)
-    questions = [("", str(n)) for n in range(8)] + [("", "0")]
+    questions = [question(n) for n in range(8)] + [question(0)]
     answers = reader(questions)
     assert [a["assertions"][0]["assertion"] for a in answers] == [q[1] for q in questions]
     assert 1 < seen["most"] <= config.READER_CONCURRENCY == 3
@@ -459,7 +534,7 @@ def test_the_earliest_fault_propagates_and_no_further_read_starts():
         return line
     reader, seen = pooled(answer)
     with pytest.raises(gateway.TransportFault, match="first"):
-        reader([("", str(n)) for n in range(40)])
+        reader([question(n) for n in range(40)])
     assert len(seen["started"]) < 40
 
 
@@ -603,11 +678,11 @@ def test_an_unusable_reply_to_the_second_reading_deletes_under_its_own_reason(cl
     assert why == ["", "figure_provenance", "reread_failed", ""]
 
 
-def test_a_judgment_that_points_at_a_deleted_line_goes_unread(clean_checks):
+def test_a_judgment_that_points_at_a_deleted_line_goes_with_it(clean_checks):
     for text, reason in (("That makes it a young company.", "antecedent_deleted"),
                          ("Small shops are the market.", "")):
         why, model, _ = cascade(clean_checks, SHIP, PRICE, (text, "context", []), FOUNDED)
-        assert why[2] == reason and text not in {line for _, line in model.asked()}
+        assert why[2] == reason and ((SHIP, text) in model.asked()) is (not reason)
 
 
 @pytest.mark.parametrize("second", ["But it was founded in 2019.", "That marks a decline, not a gain.",
@@ -723,7 +798,7 @@ def test_real_checks_pass_a_clean_draft(real_checks):
     facts, spans = real_checks
     model = Model()
     out = vf.verify_variant(real_variant(GOOD), facts, spans, call=model)
-    assert not out.dropped and {c["name"] for c in model.calls} == {"read"}, out.detail
+    assert not out.dropped and {c["name"] for c in model.calls} == {"listen", "read"}, out.detail
     assert all(s.verdicts["final"] == "pass" for s in out.sentences)
 
 
@@ -815,7 +890,7 @@ def test_a_story_defect_repeating_a_sentence_defect_counts_once(clean_checks):
 QUOTED = re.compile(r'["“][^"”\n]*\s[^"”\n]*["”]')
 
 
-@pytest.mark.parametrize("prompt", [vf.CLASSIFY_SYSTEM, vf.REPAIR_SYSTEM, vf.READER_SYSTEM])
+@pytest.mark.parametrize("prompt", [vf.LISTENER_SYSTEM, vf.REPAIR_SYSTEM, vf.READER_SYSTEM])
 def test_prompts_have_no_worked_examples(prompt):
     assert QUOTED.findall(prompt) == []
     for marker in ("for example", "e.g.", "such as", "for instance", "like this"):

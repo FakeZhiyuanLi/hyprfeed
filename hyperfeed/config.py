@@ -64,6 +64,9 @@ PURPOSES: dict[str, Purpose] = {
     # The judge of every written line, against the whole article (stages/verify.py).
     # Reasoning ON: measured that way, about 8 s a call.
     "read": Purpose("omlx", QWEN4, temperature=0.0, max_tokens=6000),
+    # What a listener takes each reference to mean, once per story, without the
+    # article. Reasoning OFF: with it on, four times the tokens found no more.
+    "listen": Purpose("omlx", QWEN4, temperature=0.0, max_tokens=4096, extra=NO_THINKING),
 }
 
 # Transport policy. The timeout is per HTTP attempt; the budget is absolute per

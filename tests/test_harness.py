@@ -95,20 +95,17 @@ class Stubs:
             return {"headline": text[ids[0]].rstrip(".")[:120],
                     "bullets": [{"text": text[ids[0]], "fact_ids": [ids[0]]}],
                     "sentences": [{"text": text[i], "type": "fact", "fact_ids": [i]} for i in ids]}
-        if name == "decontext":
-            items = json.loads(user.split("Items:\n", 1)[1])
-            return {"items": [{"i": it["i"], "standalone": it["sentence"],
-                               "kind": "claim" if any(ch.isdigit() for ch in it["sentence"])
-                               or it["sentence"].lower().startswith(("that", "it", "this"))
-                               else "judgment"} for it in items]}
+        if name == "listen":
+            return {"references": []}
         if name == "repair":
             raise gateway.BadJSON("stub repair declines", "")
         if name == "read":
             article, line = user.rsplit("\nLine to check: ", 1)
+            line = line.split("\n")[0]
             if self.unreadable(line):
                 raise gateway.Truncated("finish_reason length")
             ok = supported(article.split("\n\nLine spoken before: ")[0], line)
-            return {"assertions": [{"assertion": line, "evidence": [1] if ok else [],
+            return {"references": [], "assertions": [{"assertion": line, "evidence": [1] if ok else [],
                                     "verdict": "stated" if ok else "not_stated"}]}
         raise AssertionError(f"unexpected call {name}")
 
@@ -373,7 +370,7 @@ def test_scoring_a_mutation_reads_only_the_mutated_line(evaldir):
     def spy(purpose, messages, schema, *, name, **kw):
         if name == "read":
             asked.append(tuple(messages[1]["content"].rsplit("\n\nLine spoken before: ", 1)[1]
-                               .split("\nLine to check: ")))
+                               .split("\nReferences,")[0].split("\nLine to check: ")))
         return call(purpose, messages, schema, name=name, **kw)
     stubs.call = spy
     run_dir, _ = _run(stubs, with_mutations=True, packet_ids=["pkt-a"])
@@ -405,7 +402,6 @@ def test_failed_reply_leaves_only_what_someone_decided():
     failed = {"reader": {"ok": False, "failure": "truncated: x"}}
     assert harness.failed_reply(["name_from_elsewhere", "entailment"], failed) == ([], "truncated: x")
     assert harness.failed_reply(["signoff", "entailment"], failed) == (["signoff"], "truncated: x")
-    assert harness.failed_reply(["decontext_failed"], {}) == ([], "no classification")
     assert harness.failed_reply(["entailment"], {"reader": {"ok": False}}) == (["entailment"], "")
 
 

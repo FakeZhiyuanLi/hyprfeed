@@ -62,7 +62,7 @@ from hyperfeed.checks import numbers
 from hyperfeed.eval import mutations as mutation_lib
 from hyperfeed.eval import packets as packet_lib
 from hyperfeed.providers import gateway
-from hyperfeed.records import BYLINE_SPAN_ID, Fact, Packet, Span, Variant, check_spans, to_dict
+from hyperfeed.records import Fact, Packet, Span, Variant, check_spans, to_dict
 from hyperfeed.stages import extract as extract_stage
 from hyperfeed.stages import verify as verify_stage
 from hyperfeed.stages import write as write_stage
@@ -94,12 +94,12 @@ but its it's one two new now per via who whom which what when where while
 # Promotion rule: no safety metric worse, drop rate up by at most this much.
 DROP_RATE_SLACK = 0.05
 # Blocking checks that a MODEL made (everything else is deterministic).
-# causal_link: runs before the reader judged every line.
+# causal_link and decontext_failed: runs before the reader judged every line.
 MODEL_CHECKS = frozenset({"entailment", "context_claim", "transition_claim", "decontext_failed",
                           "causal_link"})
 # A deterministic check that blocks only when the reader refuses the line: the
 # reader's catch, whenever it was asked (verdicts["reader"]).
-ALARM_CHECKS = frozenset({verify_stage.ALARM_CHECK})
+ALARM_CHECKS = verify_stage.ALARM_CHECKS
 HIST_BINS = 10                # the FactCG scores of runs before the reader
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
@@ -236,10 +236,11 @@ def config_snapshot() -> dict:
             "extract.SYSTEM_PROMPT": _sha(extract_stage.SYSTEM_PROMPT),
             "write.SYSTEM_PROMPT": _sha(write_stage.SYSTEM_PROMPT),
             "write.UPDATE_RULES": _sha(write_stage.UPDATE_RULES),
-            "verify.CLASSIFY_SYSTEM": _sha(verify_stage.CLASSIFY_SYSTEM),
             "verify.REPAIR_SYSTEM": _sha(verify_stage.REPAIR_SYSTEM),
             "verify.READER_SYSTEM": _sha(verify_stage.READER_SYSTEM),
-            "verify.READER_SCHEMA": _sha(json.dumps(verify_stage.READER_SCHEMA, sort_keys=True)),
+            "verify.LISTENER_SYSTEM": _sha(verify_stage.LISTENER_SYSTEM),
+            "verify.schemas": _sha(json.dumps([verify_stage.listener_schema(1), verify_stage.reader_schema(1)],
+                                              sort_keys=True)),
         },
         "stages": {
             "extract.SPAN_TOKEN_BUDGET": extract_stage.SPAN_TOKEN_BUDGET,
@@ -346,11 +347,11 @@ class _Stage:
 
 
 def _verify(variant: Variant, facts: dict[str, Fact], spans: dict[int, Span], ctx: _Context,
-            *, call=None, memo: dict | None = None) -> Variant:
+            *, call=None, only: int | None = None) -> Variant:
     return verify_stage.verify_variant(
         variant, facts, spans, call=call or ctx.call,
         title=ctx.title, published=ctx.published, article_text=ctx.article_text,
-        reader_memo=ctx.reader_memo if memo is None else memo)
+        reader_memo=ctx.reader_memo, only=only)
 
 
 def _variant(kind: str, story_id: str, offered: list[Fact], title: str, facts: dict[str, Fact],
@@ -436,27 +437,6 @@ def _other_packet(packet: Packet, pool: list[Packet]) -> Packet | None:
     return None
 
 
-def _verify_mutated(mutated: Variant, line: str, facts: dict[str, Fact],
-                    spans: dict[int, Span], ctx: _Context) -> Variant:
-    """Verify a mutated story, asking the reader only about the mutated line,
-    the one that is scored. The line after it has a new line before it, so it
-    would be asked too, five times as often as the mutated ones. Its made-up
-    answer never reaches the memo real verifications read."""
-    def scored(asked: str) -> bool:
-        return line.endswith(asked)       # the reader is given it without the story's frame
-
-    def call(purpose, messages, schema, *, name, **kw):
-        if name == "read" and not scored(messages[-1]["content"].rsplit("\nLine to check: ", 1)[1]):
-            return {"assertions": [{"assertion": "not scored", "verdict": "stated",
-                                    "evidence": [i for i in spans if i != BYLINE_SPAN_ID][:1]}]}
-        return ctx.scoring_call(purpose, messages, schema, name=name, **kw)
-
-    memo = dict(ctx.reader_memo)
-    out = _verify(mutated, facts, spans, ctx, call=call, memo=memo)
-    ctx.reader_memo.update((q, a) for q, a in memo.items() if scored(q[1]))
-    return out
-
-
 def _story_checks(variant: Variant) -> set[str]:
     return {d.get("check") for d in _detail({"detail": variant.detail}).get("story_defects", [])}
 
@@ -472,8 +452,7 @@ def failed_reply(checks: list[str], verdicts: dict) -> tuple[list[str], str]:
     """(the blocks someone made, the failure) for a mutated line. A model
     reply that was cut off or malformed blocks the line, and caught nothing:
     its blocks, and the alarm it left standing, are taken out."""
-    failure = (verdicts.get("reader") or {}).get("failure") or (
-        "no classification" if "decontext_failed" in checks else "")
+    failure = (verdicts.get("reader") or {}).get("failure") or ""
     if failure:
         checks = [c for c in checks if c not in MODEL_CHECKS | ALARM_CHECKS]
     return checks, failure
@@ -508,7 +487,7 @@ def score_mutations(packet: Packet, verified: Variant, facts: dict[str, Fact],
                  "confounded": m.original.idx in flagged}
         try:
             mutated, pos = apply_mutation(clean, m)
-            got = _verify_mutated(mutated, m.mutated.text, facts, spans, ctx)
+            got = _verify(mutated, facts, spans, ctx, call=ctx.scoring_call, only=pos)
         except CODE_BUGS:
             raise
         except Exception as exc:
@@ -526,7 +505,6 @@ def score_mutations(packet: Packet, verified: Variant, facts: dict[str, Fact],
             story_defects=story,
             caught_by=caught_by(made + story, s.verdicts),
             reader=s.verdicts.get("reader"),
-            decontext_kind=s.verdicts.get("decontext_kind"),
         )
         if failure and not entry["caught"]:
             entry.update(caught=None, error={"stage": "mutation", "kind": "model_reply_failed",
@@ -725,13 +703,14 @@ def summarise(records: list[dict]) -> dict:
 # What became of the lines the reader read, as they stand after the last round:
 # asked = accepted + refused + failed. ("checks" counts its calls instead, and
 # a mutation run's are among them.)
-READER_COUNTS = ("asked", "accepted", "refused", "failed", "names_cleared",
+READER_COUNTS = ("asked", "accepted", "refused", "failed", "names_cleared", "unfollowed",
                  "memo_reused", "reread", "reread_refused", "reread_failed")
 
 
 def reader_outcomes(verdicts: dict) -> Counter:
     """One line's counts. failed: no usable reply, so the line blocked.
-    names_cleared: accepted over name_from_elsewhere. reread: asked again
+    names_cleared: accepted over an alarm (verify.ALARM_CHECKS). unfollowed:
+    accepted with a reference a listener cannot follow. reread: asked again
     after the line before was deleted (reread_failed: no usable reply)."""
     out: Counter = Counter()
     again = verdicts.get("reader_reread")
@@ -744,6 +723,7 @@ def reader_outcomes(verdicts: dict) -> Counter:
         return out
     out["asked"] += 1
     out["memo_reused"] += bool(r.get("cached"))
+    out["unfollowed"] += bool(r["ok"] and verdicts.get("reference"))
     out["names_cleared"] += any(d.get("cleared_by") == "reader"
                                 for d in verdicts.get("deterministic") or [])
     out["failed" if r.get("failure") else "accepted" if r["ok"] else "refused"] += 1
