@@ -468,6 +468,11 @@ def _near_miss_of(name: str, cand: str) -> bool:
         return False
     if _person_shaped(name) or _person_shaped(cand):
         return False
+    if len(a) != len(b) and a[-1] == b[-1] and re.search(r"[A-Za-z]s$", a[-1]):
+        # A plural names a kind of thing, and the shorter name covers the
+        # longer: the article that releases "QAD Q4_0 GGUFs" calls the same
+        # files "the QAD GGUFs". Baseline 9 scored that swap as a miss twice.
+        return False
     if abs(len(a) - len(b)) == 1:
         long, short = (a, b) if len(a) > len(b) else (b, a)
         for i in range(len(long)):
@@ -1247,6 +1252,8 @@ def cross_story_leak(sentence: Sentence, facts, spans, other: Packet | None = No
 _PROPOSAL_LINE = "That is still only a proposal."
 _RUMOR_LINE = "That remains an unconfirmed rumor."
 _VOTED_LINE = "It has not been voted on yet."
+_ON_SALE_LINE = "It is already on sale today."
+_GOES_ON_SALE_RE = re.compile(r"\b(?:launch|ship|release|arrive|go on sale|roll out|debut|available)$", re.I)
 _CONTRADICTIONS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("available",
      r"\b(?:in full production|now shipping|on sale|now available|is available|are available"
@@ -1257,14 +1264,15 @@ _CONTRADICTIONS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
      r"\b(?:will|plans to|is expected to|expects to|is set to|are set to)\s+(?:launch|ship|"
      r"release|open|begin|start|arrive|go on sale|roll out|debut|be available|become available|"
      r"take effect|come into force)\b",
-     ("It is already on sale today.", "That already happened last year.")),
+     (_ON_SALE_LINE, "That already happened last year.")),
     ("approval",
      r"\b(?:approved|signed into law|ratified)\b|\b(?:was|were|been|has|have)\s+passed\b"
      r"|\bpassed\s+(?:the|a|an)\s+(?:\w+\s+)?(?:bill|law|measure|budget|motion|amendment|resolution|act)\b",
      (_PROPOSAL_LINE, _VOTED_LINE)),
     ("won",
      r"\bwon\b(?!['’]t)|\bbeat\b|\bdefeated\b|\bvictory\b",
-     ("That was a loss, not a win.", "It ended in a defeat.")),
+     # Not "It ended in a defeat.": every victory does, for the other side.
+     ("That was a loss, not a win.",)),
     ("rise",
      r"\b(?:rose|grew|increased|jumped|climbed)\b|\bup \d",
      ("That is a decline, not a gain.", "It actually fell over the same period.")),
@@ -1395,6 +1403,11 @@ def _cue_lines(group: str, text: str, m: re.Match, lines: tuple[str, ...]) -> tu
         if cue in ("launched", "released", "rolled out") and _object_words(text, m.end()) \
                 and not _product_object(text, m.end()):
             return ()      # "launched a separate probe", "released a revised staffing target"
+    elif group == "future":
+        if not _GOES_ON_SALE_RE.search(m.group(0)):
+            # "expects to start producing 20 million glasses" is about a plan
+            # of a product that may well be on sale: only its date is false.
+            lines = tuple(x for x in lines if x != _ON_SALE_LINE)
     elif group == "announced":
         if m.group(0).lower() == "confirmed":
             # A newsroom confirming a departure, or payments it uncovered, is
