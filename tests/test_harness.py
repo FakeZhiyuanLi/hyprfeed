@@ -105,7 +105,7 @@ class Stubs:
             if self.unreadable(line):
                 raise gateway.Truncated("finish_reason length")
             ok = supported(article.split("\n\nLine spoken before: ")[0], line)
-            return {"references": [], "assertions": [{"assertion": line, "evidence": [1] if ok else [],
+            return {"assertions": [{"assertion": line, "evidence": [1] if ok else [],
                                     "verdict": "stated" if ok else "not_stated"}]}
         raise AssertionError(f"unexpected call {name}")
 
@@ -370,7 +370,7 @@ def test_scoring_a_mutation_reads_only_the_mutated_line(evaldir):
     def spy(purpose, messages, schema, *, name, **kw):
         if name == "read":
             asked.append(tuple(messages[1]["content"].rsplit("\n\nLine spoken before: ", 1)[1]
-                               .split("\nReferences,")[0].split("\nLine to check: ")))
+                               .split("\nLine to check: ")))
         return call(purpose, messages, schema, name=name, **kw)
     stubs.call = spy
     run_dir, _ = _run(stubs, with_mutations=True, packet_ids=["pkt-a"])

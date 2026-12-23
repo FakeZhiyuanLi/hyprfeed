@@ -7,26 +7,27 @@ One round (_check_round; verify_variant runs at most two):
      is wrong), every bullet and every spoken sentence: checks.sentences,
      checks.credit, checks.spoken, and checks.prose on the whole story. An
      opening sentence with a pronoun subject blocks here too.
-  2. The listener (_Reader.hear): one call for the spoken lines and one for
-     the page, given those lines and NOTHING else. It says what each reference
-     in a line ("the incident", "that figure") means to someone who has heard
-     only the story so far.
-  3. The reader (_Reader), the only model that judges a line: the writer's
+  2. The reader (_Reader), the only model that can block a line: the writer's
      model, reasoning on, with the WHOLE article as numbered sentences, the
-     line, the line spoken before and what the listener takes its references to
-     mean. It judges the line word for word: every assertion must be stated by
-     an article sentence. It reads every line another check does not block, also
+     line and the line spoken before. It judges the line word for word: every
+     assertion must be stated by an article sentence. It reads every line another check does not block, also
      context and transition lines: the type is the writer's own label, and "That
      is a research demo" reads as framing and asserts a fact. ALARM_CHECKS
      are alarms it answers: accepted, the alarm stays as an advisory record;
      refused, the line blocks ("entailment", or "context_claim" and
-     "transition_claim") and the repair is told which assertions failed. A
-     reference that means another thing in the article, or nothing to the
-     listener, asks for the repair too, and deletes nothing by itself.
+     "transition_claim") and the repair is told which assertions failed.
+  3. The listener (_Reader._follow), beside the reader: one call for the spoken
+     lines and one for the page, given those lines and NOTHING else, says what
+     each reference in a line ("the incident", "that figure") means to someone
+     who has heard only the story so far. A second call, with the article, says
+     whether the article means that. A reference to another thing, or to nothing
+     the listener has heard, asks for the repair and never deletes a line.
 
-Then ONE repair: every blocking defect goes to the writer as DATA next to the
-draft, the reply must not echo the checker's words, and the round runs again.
-Whatever still fails is deleted. A line whose line before was deleted goes with
+Then ONE repair: every defect goes to the writer as DATA next to the draft, the
+reply must not echo the checker's words, a line that had no problem stays as it
+was written (_put_back), and the round runs again. A repair that only a
+reference or a dropped name asked for must leave the story better (_better), or
+the draft stands. Whatever still fails is deleted. A line whose line before was deleted goes with
 it when its subject is a pronoun, and is read again behind the one a listener
 now hears otherwise (_after_deletions). Fewer than
 config.MIN_FACT_SENTENCES fact sentences left drops the story as
@@ -34,8 +35,8 @@ config.MIN_FACT_SENTENCES fact sentences left drops the story as
 
 A story told from one party's own account is spoken under a fixed frame
 sentence (Variant.frame): credit checks read each line with it in force, the
-reader reads the line as written, and it is put in front of the first fact
-sentence that survives deletion. Advisory defects are recorded and delete
+reader reads the line as written, the listener hears the frame first, and it is
+put in front of the first fact sentence that survives deletion. Advisory defects are recorded and delete
 nothing; name_dropped and a lost reference also ask for the repair.
 
 Correctness fails CLOSED: an unusable reply blocks the lines it was for, and a
@@ -53,6 +54,7 @@ import time
 from collections.abc import Sequence
 from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any, Callable
 
 from hyperfeed import config
@@ -66,6 +68,7 @@ from hyperfeed.records import (BYLINE_SPAN_ID, SENTENCE_TYPES, Fact, Sentence, S
 REPAIR_PURPOSE = "repair"
 READ_PURPOSE = "read"
 LISTEN_PURPOSE = "listen"
+FOLLOW_PURPOSE = "follow"
 HEADLINE_MAX_CHARS = 120
 MAX_BULLETS = 3
 # A defect detail this long or longer, found verbatim in repaired text, means
@@ -408,7 +411,9 @@ For each one give, in the order of the lines:
   cannot be understood without it.
 """
 
-HEARD_CLEAR, HEARD_MISSING = "clear", "missing"
+# Only "clear" is read here (references_by_line). The other two stay in the
+# schema because the prompt was measured with all three.
+HEARD_CLEAR = "clear"
 _NOTHING = "nothing"
 
 
@@ -424,7 +429,7 @@ def listener_schema(n: int) -> dict:
                         "line": {"type": "integer", "enum": list(range(1, n + 1))},
                         "words": {"type": "string"},
                         "heard": {"type": "string"},
-                        "verdict": {"type": "string", "enum": [HEARD_CLEAR, "wrong_fit", HEARD_MISSING]},
+                        "verdict": {"type": "string", "enum": [HEARD_CLEAR, "wrong_fit", "missing"]},
                     },
                     "required": ["line", "words", "heard", "verdict"],
                     "additionalProperties": False,
@@ -436,7 +441,9 @@ def listener_schema(n: int) -> dict:
     }
 
 
-def listener_messages(lines: Sequence[str]) -> list[dict]:
+def listener_messages(lines: Sequence[str], frame: str = "") -> list[dict]:
+    """The numbered lines, the story's spoken frame in front of the first."""
+    lines = [f"{frame} {lines[0]}".strip(), *lines[1:]]
     return [{"role": "system", "content": LISTENER_SYSTEM},
             {"role": "user", "content": "Story:\n" + "\n".join(
                 f"{n}. {text}" for n, text in enumerate(lines, 1))}]
@@ -465,10 +472,10 @@ def references_by_line(found: Sequence[dict], lines: Sequence[str]) -> list[tupl
     as "Verge", the name planted in that same line, the reader called the
     pronoun lost and read OpenAI for both."""
     out: list[list] = [[] for _ in lines]
-    low = [_same_line(text) for text in lines]
+    bare = [f" {_bare(text)} " for text in lines]
     for ref in found:
-        words = _same_line(ref["words"])
-        at = [n for n, text in enumerate(low) if words and words in text]
+        words = _bare(ref["words"])
+        at = [n for n, text in enumerate(bare) if words and f" {words} " in text]
         heard = ref["heard"].strip()
         if heard.lower().startswith(_NOTHING):
             heard = _NOTHING
@@ -476,9 +483,66 @@ def references_by_line(found: Sequence[dict], lines: Sequence[str]) -> list[tupl
                 or heard == _NOTHING and ref["verdict"] == HEARD_CLEAR:
             continue
         n = min(at, key=lambda n: abs(n + 1 - ref["line"]))
-        if f" {_bare(heard)} " not in f" {_bare(lines[n])} ":
+        if f" {_bare(heard)} " not in bare[n]:
             out[n].append((ref["words"], heard))
     return [tuple(dict.fromkeys(refs)) for refs in out]
+
+
+# Then a call that has the article says whether what the listener hears is what
+# the article means. It is not asked of the reader, which judges what the line
+# asserts: asked both, the reader put the article's word in place of a wrong one
+# ("the Mac version" for the Windows version), called that a lost reference, and
+# then found the line stated.
+
+FOLLOW_SYSTEM = """\
+You check whether a listener can follow a news script. You receive the article
+it was written from as numbered sentences, and a list of expressions from the
+script that point back to something said earlier. Each comes with the line it
+stands in and with what a listener takes it to mean. The listener has heard
+the script up to that line and has not read the article.
+
+Answer each expression, in the order given:
+- meant: what the article means there, in a few words.
+- verdict: same when that is what the listener takes it to mean, in any
+  wording. plain when its own words say what it means, so that nobody needs
+  to go back for it, whatever the listener makes of it, or when it means no
+  particular thing. different when it sends the listener to another thing than
+  the article means. missing when the listener has nothing for it, and the
+  article means one particular thing by it that the line does not say.
+"""
+
+DIFFERENT, MISSING = "different", "missing"
+
+
+def follow_schema(references: int) -> dict:
+    """One answer per reference, in the order given."""
+    return {
+        "type": "object",
+        "properties": {
+            "references": {
+                "type": "array", "minItems": references, "maxItems": references,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "meant": {"type": "string"},
+                        "verdict": {"type": "string", "enum": ["same", "plain", DIFFERENT, MISSING]},
+                    },
+                    "required": ["meant", "verdict"],
+                    "additionalProperties": False,
+                },
+            },
+        },
+        "required": ["references"],
+        "additionalProperties": False,
+    }
+
+
+def follow_messages(references: Sequence[tuple[str, str, str]], article: str) -> list[dict]:
+    """`references`: (line, words, what the listener takes them to mean)."""
+    return [{"role": "system", "content": FOLLOW_SYSTEM},
+            {"role": "user", "content": article + "\n\n" + "\n".join(
+                f"{n}. Line: {line}\n   Words: {words!r}\n   A listener takes them to mean: {heard}"
+                for n, (line, words, heard) in enumerate(references, 1))}]
 
 
 # ------------------------------------------------------------ the reader
@@ -489,29 +553,20 @@ def references_by_line(found: Sequence[dict], lines: Sequence[str]) -> list[tupl
 READER_SYSTEM = """\
 You check one line of a news script against the article it was written from.
 You receive the whole article as numbered sentences, the line spoken just
-before, the line to check, and its references: the expressions in the line
-that point back to something said earlier, each with what a listener takes it
-to mean. The listener has heard the story up to this line and has not read
-the article.
+before and the line to check.
 
-First answer each reference, in the order given:
-- meant: what the article means there, in a few words.
-- verdict: same when that is what the listener takes it to mean, in any
-  wording. plain when its own words say what it means, so that nobody needs
-  to go back for it, whatever the listener makes of it, or when it means no
-  particular thing. different when it sends the listener to another thing than
-  the article means. missing when the listener has nothing for it, and the
-  article means one particular thing by it that the line does not say.
+An expression in the line that points back, like a pronoun or a short name,
+is read as the article means it: whether a listener can follow it is checked
+elsewhere. What its own words say is not: a name, a place, a role, a number, a
+date or a kind of thing in it is asserted like everything else in the line.
 
-Then break the line into every separate thing it asserts: who or what did it,
+Break the line into every separate thing it asserts: who or what did it,
 what happened, to whom, each figure with its unit and what it measures, each
 time and place, each cause, how sure or how complete it is said to be, how
-many or which ones it covers, and who is credited with saying it. Judge the
-line as it is heard, word for word. Keep its names, figures, limits and
-hedges: do not correct a word, do not explain it, and do not add a limit or a
-hedge that the line leaves out. Only a reference that is different or missing
-is read here as the article means it: that fault is already noted, and counts
-once. For each one give:
+many or which ones it covers, what it calls each person and thing, and who is
+credited with saying it. Judge the line word for word. Keep its names,
+figures, limits and hedges: do not correct a word, do not explain it, and do
+not add a limit or a hedge that the line leaves out. For each one give:
 - assertion: the thing asserted, in the words of the line.
 - evidence: the numbers of the article sentences that say it. Empty when none
   do.
@@ -543,44 +598,26 @@ Do not refuse a line for being shorter than the article, for leaving out a
 detail that does not change what it says, or for using other words.
 """
 
-DIFFERENT, MISSING = "different", "missing"
-
-
-def reader_schema(references: int) -> dict:
-    """One answer per reference, in the order given, and the assertions."""
-    return {
-        "type": "object",
-        "properties": {
-            "references": {
-                "type": "array", "minItems": references, "maxItems": references,
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "meant": {"type": "string"},
-                        "verdict": {"type": "string", "enum": ["same", "plain", DIFFERENT, MISSING]},
-                    },
-                    "required": ["meant", "verdict"],
-                    "additionalProperties": False,
+READER_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "assertions": {
+            "type": "array", "maxItems": 14,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "assertion": {"type": "string"},
+                    "evidence": {"type": "array", "items": {"type": "integer"}, "maxItems": 8},
+                    "verdict": {"type": "string", "enum": ["stated", "contradicted", "not_stated"]},
                 },
-            },
-            "assertions": {
-                "type": "array", "maxItems": 14,
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "assertion": {"type": "string"},
-                        "evidence": {"type": "array", "items": {"type": "integer"}, "maxItems": 8},
-                        "verdict": {"type": "string",
-                                    "enum": ["stated", "contradicted", "not_stated"]},
-                    },
-                    "required": ["assertion", "evidence", "verdict"],
-                    "additionalProperties": False,
-                },
+                "required": ["assertion", "evidence", "verdict"],
+                "additionalProperties": False,
             },
         },
-        "required": ["references", "assertions"],
-        "additionalProperties": False,
-    }
+    },
+    "required": ["assertions"],
+    "additionalProperties": False,
+}
 
 # The blocking checks the reader may clear. Each is an alarm, not a veto: it
 # asks whether a name or a speaker is the article's, and the reader has the
@@ -599,21 +636,20 @@ def _article_ids(spans: dict[int, Span]) -> list[int]:
     return [i for i in sorted(spans) if i != BYLINE_SPAN_ID]
 
 
-def reader_messages(before: str, line: str, references: Sequence[tuple[str, str]],
-                    spans: dict[int, Span], title: str = "", published: str = "") -> list[dict]:
-    """The reader's two messages. The publisher is the one the byline (span 0)
-    names; the byline itself is no article sentence and gets no number."""
+def numbered_article(spans: dict[int, Span], title: str = "", published: str = "") -> str:
+    """The article as both prompts give it. The publisher is the one the byline
+    (span 0) names; the byline itself is no article sentence and gets no number."""
     byline = spans.get(BYLINE_SPAN_ID)
     m = _PUBLISHED_BY_RE.search(byline.text) if byline is not None else None
     head = (f"Article, published{f' by {m.group(1)}' if m else ''} on "
             f"{published or 'an unknown date'}" + (f", titled {title!r}" if title else ""))
-    article = "\n".join(f"[{i}] {spans[i].text}" for i in _article_ids(spans))
-    heard = "\n".join(f"{n}. {words!r}: {means}" for n, (words, means) in enumerate(references, 1))
+    return f"{head}:\n" + "\n".join(f"[{i}] {spans[i].text}" for i in _article_ids(spans))
+
+
+def reader_messages(before: str, line: str, article: str) -> list[dict]:
     return [{"role": "system", "content": READER_SYSTEM},
-            {"role": "user", "content": f"{head}:\n{article}\n\nLine spoken before: "
-                                        f"{before or '(none)'}\nLine to check: {line}\n"
-                                        f"References, and what the listener takes them to mean:\n"
-                                        f"{heard or '(none)'}"}]
+            {"role": "user", "content": f"{article}\n\nLine spoken before: {before or '(none)'}\n"
+                                        f"Line to check: {line}"}]
 
 
 def reader_accepts(assertions: Sequence[dict], spans: dict[int, Span], framing: bool = False) -> bool:
@@ -628,95 +664,108 @@ def reader_accepts(assertions: Sequence[dict], spans: dict[int, Span], framing: 
             and all(set(a["evidence"]) <= ids for a in assertions))
 
 
-# Line before, line, its references, and may it assert nothing (not a fact line)?
-Question = tuple[str, str, tuple, bool]
+# Line before, line, and may it assert nothing (not a fact line)?
+Question = tuple[str, str, bool]
 
 
 @dataclass
 class _Reader:
-    """The listener and the reader for one story, with a memo of their
-    answers, so an unchanged line is asked about once. The listener's are kept
-    by the lines up to and including the one they are about, the reader's by
-    question."""
+    """The three calls for one story, with a memo of their answers: a line is
+    read once behind the same line, whatever else a repair changed, and a
+    reference is compared once. What a listener makes of a line is kept by the
+    lines up to and including it."""
     call: Callable
     spans: dict[int, Span]
     title: str = ""
     published: str = ""
     memo: dict[tuple, Any] = field(default_factory=dict)
-    reads: int = 0         # calls made, and the wall seconds spent waiting for them
-    listens: int = 0
+    frame: str = ""        # spoken before the first line
+    reads: int = 0         # lines read, listener and comparison calls, and the
+    listens: int = 0       # wall seconds spent waiting for them all
     seconds: float = 0.0
-    failures: list[str] = field(default_factory=list)   # listener replies that were unusable
+    failures: list[str] = field(default_factory=list)   # unusable replies about references
 
-    def __call__(self, questions: Sequence[Question]) -> list[dict]:
-        """One answer per question, in order: {"ok", "assertions",
-        "references", "seconds"}, with "failure" when the reply was unusable
-        (never ok, and remembered like any answer, so a line is not asked
-        again until it passes) and "cached" when nothing was sent for it."""
-        todo = [q for q in dict.fromkeys(questions) if q not in self.memo]
-        self.reads += len(todo)
-        self.memo.update(zip(todo, self._at_once(self._ask, todo)))
-        out, fresh = [], set(todo)
+    def __call__(self, questions: Sequence[Question], parts: Sequence[Sequence[str]] = ()) -> list[dict]:
+        """One answer per question, in order: {"ok", "assertions", "seconds"},
+        with "failure" when the reply was unusable (never ok, and remembered
+        like any answer, so a line is not asked again until it passes) and
+        "cached" when nothing was sent for it. Each of `parts`, lines heard one
+        after another, is listened to at the same time (`followed`)."""
+        fresh = {q for q in questions if q not in self.memo}
+        self.reads += len(fresh)
+        self._at_once([partial(self._follow, lines) for lines in parts
+                       if any(self._heard(lines, n) not in self.memo for n in range(len(lines)))]
+                      + [partial(self._ask, q) for q in dict.fromkeys(questions) if q in fresh])
+        out = []
         for q in questions:
             out.append(dict(self.memo[q]) if q in fresh else dict(self.memo[q], cached=True))
             fresh.discard(q)
         return out
 
-    def hear(self, parts: Sequence[tuple[Sequence[str], Sequence[int]]]) -> list[dict[int, tuple]]:
-        """For each (lines, the places asked about): place -> its references.
-        One call per part that has a place not heard yet, up to the last."""
-        def key(lines, n):
-            return ("heard", *lines[:n + 1])
-        todo = [lines[:max(places) + 1] for lines, places in parts
-                if any(key(lines, n) not in self.memo for n in places)]
-        self.listens += len(todo)
-        for lines, found in zip(todo, self._at_once(self._listen, todo)):
-            for n, refs in enumerate(found):
-                self.memo.setdefault(key(lines, n), refs)
-        return [{n: self.memo[key(lines, n)] for n in places} for lines, places in parts]
+    def followed(self, lines: Sequence[str]) -> list[list[dict]]:
+        """Per line of a part already asked about, its references:
+        {"words", "heard", "meant", "verdict"}."""
+        return [self.memo[self._heard(lines, n)] for n in range(len(lines))]
 
-    def _at_once(self, ask: Callable, todo: Sequence) -> list:
-        """ask(x) for each, up to config.READER_CONCURRENCY at a time. After a
-        fault no further call starts, and the earliest one's propagates."""
-        if not todo:
-            return []
+    def _heard(self, lines: Sequence[str], n: int) -> tuple:
+        return ("heard", self.frame, *lines[:n + 1])
+
+    def _at_once(self, jobs: Sequence[Callable]) -> None:
+        """Run them, up to config.READER_CONCURRENCY at a time. After a fault
+        no further one starts, and the earliest one's propagates."""
+        if not jobs:
+            return
         started = time.monotonic()
         with ThreadPoolExecutor(config.READER_CONCURRENCY) as pool:
-            jobs = [pool.submit(ask, x) for x in todo]
+            running = [pool.submit(job) for job in jobs]
             try:
-                wait(jobs, return_when=FIRST_EXCEPTION)
+                wait(running, return_when=FIRST_EXCEPTION)
             finally:
-                for job in jobs:
+                for job in running:
                     job.cancel()
         self.seconds += time.monotonic() - started
-        return [job.result() for job in jobs]
+        for job in running:
+            job.result()
 
-    def _listen(self, lines: Sequence[str]) -> list[tuple]:
-        """An unusable reply gives no references: the reader still judges
-        every line, as it did before there was a listener. Recorded."""
+    def _follow(self, lines: Sequence[str]) -> None:
+        """What a listener takes each reference to mean, and whether the
+        article means that. An unusable reply leaves the lines without
+        references (every line is still read) and is recorded."""
+        found: list = [()] * len(lines)
         try:
-            reply = self.call(LISTEN_PURPOSE, listener_messages(lines), listener_schema(len(lines)),
-                              name="listen")
+            self.listens += 1
+            reply = self.call(LISTEN_PURPOSE, listener_messages(lines, self.frame),
+                              listener_schema(len(lines)), name="listen")
+            found = references_by_line(reply["references"], lines)
+            asked = list(dict.fromkeys(
+                (lines[n], *ref) for n, refs in enumerate(found) for ref in refs
+                if self._heard(lines, n) not in self.memo and (lines[n], *ref) not in self.memo))
+            if asked:
+                self.listens += 1
+                reply = self.call(FOLLOW_PURPOSE, follow_messages(asked, self._article()),
+                                  follow_schema(len(asked)), name="follow")
+                self.memo.update((ref, {"words": ref[1], "heard": ref[2], **answer})
+                                 for ref, answer in zip(asked, reply["references"]))
         except BAD_OUTPUT as exc:
             self.failures.append(f"{exc.kind}: {str(exc)[:200]}")
-            return [()] * len(lines)
-        return references_by_line(reply["references"], lines)
+        for n, refs in enumerate(found):
+            self.memo.setdefault(self._heard(lines, n), [
+                self.memo[ref] for ref in ((lines[n], *r) for r in refs) if ref in self.memo])
 
-    def _ask(self, question: Question) -> dict:
-        before, line, references, framing = question
+    def _article(self) -> str:
+        return numbered_article(self.spans, self.title, self.published)
+
+    def _ask(self, question: Question) -> None:
+        before, line, framing = question
         started = time.monotonic()
         try:
-            reply = self.call(READ_PURPOSE, reader_messages(before, line, references, self.spans,
-                                                            self.title, self.published),
-                              reader_schema(len(references)), name="read")
+            reply = self.call(READ_PURPOSE, reader_messages(before, line, self._article()),
+                              READER_SCHEMA, name="read")
             out = {"ok": reader_accepts(reply["assertions"], self.spans, framing),
-                   "assertions": reply["assertions"],
-                   "references": [{"words": words, "heard": heard, **answer} for (words, heard), answer
-                                  in zip(references, reply["references"])]}
+                   "assertions": reply["assertions"]}
         except BAD_OUTPUT as exc:
-            out = {"ok": False, "assertions": [], "references": [],
-                   "failure": f"{exc.kind}: {str(exc)[:200]}"}
-        return dict(out, seconds=round(time.monotonic() - started, 1))
+            out = {"ok": False, "assertions": [], "failure": f"{exc.kind}: {str(exc)[:200]}"}
+        self.memo[question] = dict(out, seconds=round(time.monotonic() - started, 1))
 
 
 def _clipped(text: str) -> str:
@@ -738,11 +787,15 @@ def failed_assertions(answer: dict, spans: dict[int, Span]) -> list[dict]:
             if a["verdict"] != "stated" or not set(a["evidence"]) <= ids]
 
 
-def _note_lost(verdicts: dict, answer: dict) -> None:
-    """The references a listener cannot follow, as data for the repair. The
-    reader now and then calls one missing that the listener had: no fault."""
+def _note_references(verdicts: dict, references: list[dict]) -> None:
+    """The line's references, and those a listener cannot follow as data for
+    the repair. One called missing that the listener had is no fault."""
+    for key in ("references", "reference"):
+        verdicts.pop(key, None)
+    if references:
+        verdicts["references"] = references
     lost = [{"words": r["words"], "a listener hears": r["heard"], "the article means": r["meant"]}
-            for r in answer["references"]
+            for r in references
             if r["verdict"] == DIFFERENT or r["verdict"] == MISSING and r["heard"] == _NOTHING]
     if lost:
         verdicts["reference"] = {
@@ -758,12 +811,9 @@ def _is_read(u: _Unit) -> bool:
 def _apply_reader(u: _Unit, answer: dict, spans: dict[int, Span]) -> None:
     """The reader's answer is final. Accepted: an alarm stays in the record as
     advisory (cleared_by). Refused: the line blocks, with what failed as data
-    for the repair, and the alarm keeps blocking. A reference the listener
-    cannot follow asks for the repair and never deletes a line that is
-    otherwise true (verdicts["reference"])."""
+    for the repair, and the alarm keeps blocking."""
     v, kind = u.sentence.verdicts, u.sentence.type
     v["reader"] = answer
-    _note_lost(v, answer)
     if answer["ok"]:
         for d in u.defects:
             d.update(blocking=False, cleared_by="reader")
@@ -869,14 +919,19 @@ def _check_round(units: list[_Unit], facts: dict[str, Fact], spans: dict[int, Sp
     # The headline and the bullets are read on the page: what they refer to is
     # sought there, and each still says whose claim it is.
     page = [u for u in units if u.part != "sentence"]
-    asked = [[(n, u) for n, u in enumerate(part) if _is_read(u)
-              and (only is None or part is spoken and n == only)] for part in (page, spoken)]
-    lines = [[u.sentence.text for u in part] for part in (page, spoken)]
-    heard = reader.hear([(texts, [n for n, _ in todo]) for texts, todo in zip(lines, asked)])
-    questions = [(lines[1][n - 1] if part and n else "", u.sentence.text, heard[part][n], u.sentence.type != "fact")
-                 for part, todo in enumerate(asked) for n, u in todo]
-    for (_, u), answer in zip(asked[0] + asked[1], reader(questions)):
+    questions = [("" if u.part != "sentence" or not n else part[n - 1].sentence.text,
+                  u.sentence.text, u.sentence.type != "fact")
+                 for part in (page, spoken) for n, u in enumerate(part)]
+    asked = [(u, q) for u, q in zip(page + spoken, questions) if _is_read(u)
+             and (only is None or u.part == "sentence" and spoken[only] is u)]
+    # One line alone is scored on what blocks it, and a reference does not.
+    parts = [part for part in (page, spoken) if part and only is None]
+    lines = [[u.sentence.text for u in part] for part in parts]
+    for (u, _), answer in zip(asked, reader([q for _, q in asked], lines)):
         _apply_reader(u, answer, spans)
+    for part, texts in zip(parts, lines):
+        for u, references in zip(part, reader.followed(texts)):
+            _note_references(u.sentence.verdicts, references)
 
     for u in units:
         v = u.sentence.verdicts
@@ -1097,26 +1152,37 @@ def _undo_holes(before: Variant, after: Variant) -> list[dict]:
     return out
 
 
-def _take_back(before: list[_Unit], after: list[_Unit], variant: Variant) -> list[dict]:
-    """A line that passed but for a reference, and fails as repaired, comes
-    back as the writer wrote it: it is true, and only harder to follow. (In a
-    trial "the Mistral harness" became another product, and the line went.)
-    Lines are paired by place, so only where the repair kept their number.
-    Changes `variant`; returns what it undid, for the next round to check."""
+def _put_back(drafted: list[_Unit], units: list[_Unit], variant: Variant,
+              wanted: Callable[[_Unit, _Unit], bool]) -> list[dict]:
+    """The draft's own line, with its citations, for each repaired one where
+    wanted(draft line, repaired line). Lines are paired by place, where the
+    repair kept their number and the two share a fact, so a line that moved is
+    not said twice. Changes `variant`; returns what it undid."""
     out: list[dict] = []
     for part in ("headline", "bullet", "sentence"):
-        old, new = ([u for u in units if u.part == part] for units in (before, after))
+        old, new = ([u for u in us if u.part == part] for us in (drafted, units))
+        texts = {u.sentence.text for u in new}
         for was, now in zip(old, new) if len(old) == len(new) else ():
-            if not now.defects or was.defects or was.sentence.text == now.sentence.text:
+            a, b = was.sentence, now.sentence
+            paired = part == "headline" or set(a.fact_ids) & set(b.fact_ids) \
+                or not (a.fact_ids or b.fact_ids)
+            if a.text in texts or not paired or not wanted(was, now):
                 continue
-            out.append({"where": now.label, "text": now.sentence.text,
-                        "blocking": now.sentence.verdicts["blocking"]})
+            out.append({"where": now.label, "text": b.text, "blocking": b.verdicts.get("blocking", [])})
             if part == "headline":
-                variant.headline = was.sentence.text
+                variant.headline = a.text
             else:
-                s = was.sentence
-                getattr(variant, part + "s")[s.idx] = Sentence(s.idx, s.text, s.type, list(s.fact_ids))
+                getattr(variant, part + "s")[b.idx] = Sentence(b.idx, a.text, a.type, list(a.fact_ids))
     return out
+
+
+def _better(drafted: list[_Unit], units: list[_Unit], story_level: list[dict]) -> bool:
+    """Is a repair worth having that no blocking defect asked for? Only when
+    nothing blocks now, no line is gone and fewer things are left to mend."""
+    def left(us: list[_Unit]) -> int:
+        return sum(len(p.get("references") or [p]) for p in _problems(us, []))
+    return not (story_level or any(u.defects for u in units)) and len(units) >= len(drafted) \
+        and left(units) < left(drafted)
 
 
 # ------------------------------------------------------------------ entry
@@ -1179,11 +1245,9 @@ def _after_deletions(sentences: list[Sentence], reader: _Reader) -> None:
             elif not kept and orphan_opening(subject):
                 why = "opening_lost"
             elif s.verdicts.get("reader"):
-                [heard] = reader.hear([(before + [s.text], [len(before)])])
-                [answer] = reader([(kept, s.text, heard[len(before)], s.type != "fact")])
+                [answer] = reader([(kept, s.text, s.type != "fact")], [before + [s.text]])
                 s.verdicts["reader_reread"] = dict(answer, before=kept)
-                s.verdicts.pop("reference", None)
-                _note_lost(s.verdicts, answer)
+                _note_references(s.verdicts, reader.followed(before + [s.text])[-1])
                 if not answer["ok"]:
                     why = "reread_failed" if answer.get("failure") else "antecedent_deleted"
         if why:
@@ -1292,7 +1356,7 @@ def verify_variant(variant: Variant, facts: dict[str, Fact], spans: dict[int, Sp
     current = copy.deepcopy(variant)
     frame = (current.frame or "").strip()
     _unframe(current)
-    reader = _Reader(call, spans, title, published, reader_memo if reader_memo is not None else {})
+    reader = _Reader(call, spans, title, published, reader_memo if reader_memo is not None else {}, frame)
     kw = dict(call=call, reader=reader, offered=list(variant.fact_ids), published=published,
               frame_party=(current.frame_party or "").strip() if frame else "",
               article_text=article_text, only=only)
@@ -1306,14 +1370,26 @@ def verify_variant(variant: Variant, facts: dict[str, Fact], spans: dict[int, Sp
         repaired, repair_record = _repair(current, facts, spans, problems, call)
         repair_record["draft_before"] = before
         if repaired is not None:
-            current, drafted = repaired, units
+            draft, drafted, must = current, units, bool(story_level or any(u.defects for u in units))
+            current, asked = repaired, {p["where"] for p in problems}
+            # A line without a problem stays as it was written: in baseline 9
+            # repairs took "The Oakland Roots said" off such lines.
+            kept = [] if "story" in asked else _put_back(
+                drafted, _units(current), current, lambda was, now: was.label not in asked)
             units = _units(current)
             story_level = _check_round(units, facts, spans, round_no=2, **kw)
-            undone = _take_back(drafted, units, current)
+            # And one that passed but for a reference, and fails as repaired,
+            # is true and only harder to follow.
+            undone = _put_back(drafted, units, current,
+                               lambda was, now: bool(now.defects) and not was.defects)
             if undone:
-                repair_record["taken_back"] = undone
                 units = _units(current)
                 story_level = _check_round(units, facts, spans, round_no=2, **kw)
+            if kept + undone:
+                repair_record["taken_back"] = kept + undone
+            if not must and not _better(drafted, units, story_level):
+                current, units, story_level = draft, drafted, []
+                repair_record.update(accepted=False, reason="no better than the draft")
 
     head = units[0]
     detail: dict[str, Any] = {"headline": head.sentence.verdicts, "repair": repair_record,
@@ -1409,9 +1485,10 @@ if __name__ == "__main__":
         if name == "listen":
             return {"references": [{"line": 2, "words": "It", "heard": "the Tern 3 arm",
                                     "verdict": "clear"}]}
+        if name == "follow":
+            return {"references": [{"meant": "the arm", "verdict": "same"}]}
         assert name == "read", name
-        return {"references": [{"meant": "the arm", "verdict": "same"}]
-                * schema["properties"]["references"]["minItems"], "assertions": [{"assertion": "a", "evidence": [1], "verdict": "stated"}]}
+        return {"assertions": [{"assertion": "a", "evidence": [1], "verdict": "stated"}]}
 
     out = verify_variant(v, facts, spans, **({} if "--live" in sys.argv else {"call": stub}))
     for s in out.sentences:

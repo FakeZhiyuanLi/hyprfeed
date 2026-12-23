@@ -53,8 +53,8 @@ class Model:
     calls it from several threads, so the reads are recorded in any order.
 
     hear: line -> what the listener finds in it, as (words, heard, verdict).
-    meant: words -> the reader's (verdict, meant) for that reference; default
-    "same".
+    meant: words -> (verdict, meant) for that reference; default "same". An
+    Exception for the whole call.
     read: line, or (line before, line) -> True (all stated), False (not
     stated), a list of assertions, or an Exception; default `accept`."""
 
@@ -74,6 +74,12 @@ class Model:
             r = {"references": [{"line": n, "words": w, "heard": h, "verdict": v}
                                 for n, line in enumerate(heard_lines(messages), 1)
                                 for w, h, v in self.hear.get(line, [])]}
+        elif name == "follow":
+            assert purpose == "follow" and messages[0]["content"] == vf.FOLLOW_SYSTEM
+            if isinstance(self.meant, Exception):
+                raise self.meant
+            r = {"references": [dict(zip(("verdict", "meant"), self.meant.get(words, ("same", "it"))))
+                                for words in references_of(messages)]}
         elif name == "read":
             assert purpose == "read"
             before, line = read_question(messages)
@@ -83,9 +89,7 @@ class Model:
             if isinstance(r, bool):
                 r = [{"assertion": line, "evidence": [1] if r else [],
                       "verdict": "stated" if r else "not_stated"}]
-            r = {"assertions": r, "references": [
-                dict(zip(("verdict", "meant"), self.meant.get(words, ("same", "it"))))
-                for words in references_of(messages)]}
+            r = {"assertions": r}
         else:
             assert name == "repair"
             r = self.repair.pop(0)
@@ -112,17 +116,13 @@ def heard_lines(messages):
     return [line.split(". ", 1)[1] for line in lines]
 
 
-READ = re.compile(r"\n\nLine spoken before: (.*)\nLine to check: (.*)\n"
-                  r"References, and what the listener takes them to mean:\n([\s\S]*)$")
-
-
 def read_question(messages):
-    m = READ.search(messages[-1]["content"])
+    m = re.search(r"\n\nLine spoken before: (.*)\nLine to check: (.*)$", messages[-1]["content"])
     return ("" if m.group(1) == "(none)" else m.group(1)), m.group(2)
 
 
 def references_of(messages):
-    return re.findall(r"^\d+\. '(.*?)': ", READ.search(messages[-1]["content"]).group(3), re.M)
+    return re.findall(r"^   Words: '(.*)'$", messages[-1]["content"], re.M)
 
 
 @dataclass
@@ -281,23 +281,24 @@ def test_the_reader_sees_the_whole_article():
     assert v["final"] == "pass" and v["reader"]["ok"] is True
     assert v["reader"]["assertions"][0]["verdict"] == "stated" and v["reader"]["seconds"] >= 0
     [call] = [c for c in model.named("read") if read_question(c["messages"])[1] == PRICE]
-    assert call["messages"][0]["content"] == vf.READER_SYSTEM and call["schema"] == vf.reader_schema(0)
+    assert call["messages"][0]["content"] == vf.READER_SYSTEM and call["schema"] == vf.READER_SCHEMA
     article = "\n".join(f"[{i}] {SPANS[i].text}" for i in SPANS)   # the byline gets no number
     assert call["messages"][1]["content"] == (
         f"Article, published by Harbor Robotics on 2026-12-14, titled \"Harbor's new arm\":\n{article}\n\n"
-        f"Line spoken before: {SHIP}\nLine to check: {PRICE}\n"
-        f"References, and what the listener takes them to mean:\n(none)")
+        f"Line spoken before: {SHIP}\nLine to check: {PRICE}")
 
 
 def test_the_article_line_names_the_publisher_and_the_date():
     spans = {0: Span(0, "This press release was issued by Oslo Labs and published by PR Newswire."),
              1: SPANS[1]}
-    text = vf.reader_messages("", "x", (("It", "the arm"), ("the plan", "nothing")), spans, "T")[1]["content"]
+    text = vf.reader_messages("", "x", vf.numbered_article(spans, "T"))[1]["content"]
     assert text.startswith("Article, published by PR Newswire on an unknown date, titled 'T':\n[1] ")
-    assert text.endswith("\n\nLine spoken before: (none)\nLine to check: x\nReferences, and what the "
-                         "listener takes them to mean:\n1. 'It': the arm\n2. 'the plan': nothing")
-    text = vf.reader_messages("", "x", (), {1: SPANS[1]}, published="2026-12-14")[1]["content"]
+    assert text.endswith("\n\nLine spoken before: (none)\nLine to check: x")
+    text = vf.numbered_article({1: SPANS[1]}, published="2026-12-14")
     assert text.startswith("Article, published on 2026-12-14:\n[1] ")
+    text = vf.follow_messages([("It moved.", "It", "the arm"), ("Go on.", "Go", "nothing")], "A")[1]["content"]
+    assert text == ("A\n\n1. Line: It moved.\n   Words: 'It'\n   A listener takes them to mean: the arm\n"
+                    "2. Line: Go on.\n   Words: 'Go'\n   A listener takes them to mean: nothing")
 
 
 def test_the_prompts_and_schemas_are_the_measured_ones():
@@ -307,15 +308,18 @@ def test_the_prompts_and_schemas_are_the_measured_ones():
     def sha(value):
         text = value if isinstance(value, str) else json.dumps(value, sort_keys=True)
         return hashlib.sha256(text.encode()).hexdigest()[:16]
-    assert [sha(x) for x in (vf.LISTENER_SYSTEM, vf.listener_schema(1), vf.READER_SYSTEM,
-                             vf.reader_schema(1))] == PINNED
-    read, listen = config.PURPOSES[vf.READ_PURPOSE], config.PURPOSES[vf.LISTEN_PURPOSE]
-    assert read.model == listen.model == config.PURPOSES["extract"].model
+    assert [sha(x) for x in (vf.LISTENER_SYSTEM, vf.listener_schema(1), vf.FOLLOW_SYSTEM,
+                             vf.follow_schema(1), vf.READER_SYSTEM, vf.READER_SCHEMA)] == PINNED
+    read, listen, follow = (config.PURPOSES[p] for p in (vf.READ_PURPOSE, vf.LISTEN_PURPOSE,
+                                                         vf.FOLLOW_PURPOSE))
+    assert read.model == listen.model == follow.model == config.PURPOSES["extract"].model
     assert (read.temperature, read.max_tokens, read.extra) == (0.0, 6000, {})
     assert (listen.temperature, listen.max_tokens, listen.extra) == (0.0, 4096, config.NO_THINKING)
+    assert (follow.temperature, follow.max_tokens, follow.extra) == (0.0, 12000, {})
 
 
-PINNED = ["76bafb10282e8ec9", "9cb8eb264cedcc9c", "b137efeee676c2c6", "4cde3a216f1ca0a6"]
+PINNED = ["76bafb10282e8ec9", "9cb8eb264cedcc9c", "8311be5f2e1c7757",
+          "92c0f17011658f39", "5783f103fe5402d0", "145f5fae025ff1ea"]
 
 
 @pytest.mark.parametrize("assertions,ok", [
@@ -396,7 +400,7 @@ def test_a_reference_the_listener_follows_or_does_not_need_asks_for_nothing(verd
     out, model = run(model=Model({PRICE: [("The arm", "the Tern 3 arm", "clear")]},
                                  {"The arm": (verdict, "the Tern 3")}))
     assert model.named("repair") == [] and "reference" not in out.sentences[1].verdicts
-    assert out.sentences[1].verdicts["reader"]["references"] == [
+    assert out.sentences[1].verdicts["references"] == [
         {"words": "The arm", "heard": "the Tern 3 arm", "meant": "the Tern 3", "verdict": verdict}]
 
 
@@ -419,16 +423,83 @@ def test_references_go_to_the_line_that_has_their_words():
                                   ref(1, "its rivals", "OpenAI")], [line]) == [(("its rivals", "OpenAI"),)]
 
 
-def test_a_failed_listener_leaves_every_line_read_without_references():
-    out, model = run(model=Model(gateway.Truncated("cut")))
+@pytest.mark.parametrize("model,failed", [
+    (Model(gateway.Truncated("cut")), 2),                                  # the page and the speech
+    (Model({PRICE: [("The arm", "the Tern 3 arm", "clear")]}, gateway.Truncated("cut")), 1)])
+def test_a_failed_listener_leaves_every_line_read_without_references(model, failed):
+    out, model = run(model=model)
     assert not out.dropped and all(not s.deleted for s in out.sentences) and len(model.asked()) == 5
-    assert len(json.loads(out.detail)["reading"]["listen_failed"]) == 2
+    assert all("references" not in s.verdicts for s in out.sentences)
+    assert len(json.loads(out.detail)["reading"]["listen_failed"]) == failed
 
 
-def test_only_one_spoken_line_is_heard_and_read_when_asked_for_one():
+def test_only_one_spoken_line_is_read_when_asked_for_one():
     out, model = run(only=1)
-    assert model.asked() == [(SHIP, PRICE)]
-    assert [heard_lines(c["messages"]) for c in model.named("listen")] == [[SHIP, PRICE]]
+    assert model.asked() == [(SHIP, PRICE)] and len(model.calls) == 1
+
+
+def test_the_listener_hears_the_frame():
+    frame = "This is Harbor's own account."
+    v = variant()
+    v.frame, v.frame_party = frame, "Harbor"
+    out, model = run(v)
+    assert [frame + " " + SHIP, PRICE, MARKET] in [heard_lines(c["messages"]) for c in model.named("listen")]
+    # A word of the frame is no reference of the line.
+    assert vf.references_by_line([{"line": 1, "words": "This", "heard": "nothing", "verdict": "missing"}],
+                                 [SHIP]) == [()]
+
+
+LOST = "The arm answers the incident."
+REFS = {LOST: [("the incident", "nothing", "missing")]}
+MEANT = {"the incident": ("missing", "the Oslo fire")}
+FIXED = "The arm answers the Oslo fire."
+
+
+def mended(*sentences, bullets=None):
+    """A draft whose last line has a lost reference, and nothing else wrong,
+    after a repair that returned `sentences`."""
+    reply = repaired_reply([(t, "fact", [f]) for t, f in sentences])
+    model = Model(REFS, MEANT, repair=[reply])
+    out, _ = run(with_third(LOST, "fact", ["f2"]), model=model)
+    return [s.text for s in out.sentences], json.loads(out.detail)["repair"]
+
+
+def test_a_line_without_a_problem_stays_as_it_was_written():
+    """Baseline 9: 7 of 55 repairs reworded one, and most lost its credit."""
+    said, repair = mended((SHIP, "f1"), ("It costs $4,200.", "f2"), (FIXED, "f2"))
+    assert said == [SHIP, PRICE, FIXED] and repair["accepted"]
+    assert [x["text"] for x in repair["taken_back"]] == ["It costs $4,200."]
+
+
+@pytest.mark.parametrize("reply", [
+    [(SHIP, "f1"), (PRICE, "f2")],                             # the line is gone
+    [(PRICE, "f2"), (FIXED, "f2")],                            # so is the opening
+    [(SHIP, "f1"), (PRICE, "f2"), (LOST, "f2")],               # nothing is mended
+])
+def test_a_repair_for_a_reference_must_leave_the_story_better(reply):
+    said, repair = mended(*reply)
+    assert said == [SHIP, PRICE, LOST]
+    assert (repair["accepted"], repair["reason"]) == (False, "no better than the draft")
+
+
+def test_a_line_that_moved_is_not_said_twice():
+    moved = "The arm, made in Oslo, answers the fire."
+    said, repair = mended((SHIP, "f1"), (FIXED, "f2"), (PRICE, "f2"))
+    assert said == [SHIP, FIXED, PRICE] and "taken_back" not in repair
+    said, _ = mended((SHIP, "f1"), (moved, "f3"), (PRICE, "f2"))     # not the price line's place
+    assert said == [SHIP, moved, PRICE]
+
+
+def test_a_line_and_its_reading_survive_what_a_listener_makes_of_it_after_a_repair():
+    """The words around it changed, so what "The arm" means is asked again; the
+    line and the one before it did not, so it is not judged again."""
+    refs = {**REFS, FOUNDED: [("It", "the arm", "clear")]}
+    reply = repaired_reply([(SHIP, "fact", ["f1"]), (FIXED, "fact", ["f2"]), (PRICE, "fact", ["f2"]), (FOUNDED, "fact", ["f3"])])
+    v = variant(sentences=[(SHIP, "fact", ["f1"]), (LOST, "fact", ["f2"]), (PRICE, "fact", ["f2"]), (FOUNDED, "fact", ["f3"])])
+    out, model = run(v, model=Model(refs, MEANT, repair=[reply]))
+    assert [s.text for s in out.sentences] == [SHIP, FIXED, PRICE, FOUNDED]
+    assert model.asked().count((PRICE, FOUNDED)) == 1
+    assert [references_of(c["messages"]) for c in model.named("follow")] == [["the incident", "It"]]
 
 
 def test_a_line_is_read_again_only_when_the_line_before_it_changed(clean_checks):
@@ -448,7 +519,7 @@ def test_a_line_is_read_again_only_when_the_line_before_it_changed(clean_checks)
 def test_a_memo_handed_in_is_shared_between_variants():
     memo = {}
     _, model = run(reader_memo=memo)
-    assert {q[:2] for q in memo if q[0] != "heard"} == set(model.asked())
+    assert {q[:2] for q in memo if type(q[-1]) is bool} == set(model.asked())
     out, model = run(reader_memo=memo)
     assert model.calls == [] and out.sentences[1].verdicts["reader"]["cached"] is True
     assert json.loads(out.detail)["reading"]["reads"] == 0
@@ -502,7 +573,7 @@ def test_a_transport_fault_or_a_bug_in_the_reader_call_propagates(fault):
 
 
 def question(n):
-    return "", str(n), (), False
+    return "", str(n), False
 
 
 def pooled(answer, monkeypatch=None):
@@ -510,14 +581,13 @@ def pooled(answer, monkeypatch=None):
     lock, seen = threading.Lock(), {"now": 0, "most": 0, "started": []}
 
     def call(purpose, messages, schema, *, name, **_):
-        line = READ.search(messages[-1]["content"]).group(2)
+        line = read_question(messages)[1]
         with lock:
             seen["now"] += 1
             seen["most"] = max(seen["most"], seen["now"])
             seen["started"].append(line)
         try:
-            return {"references": [],
-                    "assertions": [{"assertion": answer(line), "evidence": [1], "verdict": "stated"}]}
+            return {"assertions": [{"assertion": answer(line), "evidence": [1], "verdict": "stated"}]}
         finally:
             with lock:
                 seen["now"] -= 1
@@ -813,7 +883,7 @@ def test_real_checks_pass_a_clean_draft(real_checks):
     facts, spans = real_checks
     model = Model()
     out = vf.verify_variant(real_variant(GOOD), facts, spans, call=model)
-    assert not out.dropped and {c["name"] for c in model.calls} == {"listen", "read"}, out.detail
+    assert not out.dropped and {c["name"] for c in model.calls} <= {"listen", "follow", "read"}, out.detail
     assert all(s.verdicts["final"] == "pass" for s in out.sentences)
 
 
@@ -905,7 +975,7 @@ def test_a_story_defect_repeating_a_sentence_defect_counts_once(clean_checks):
 QUOTED = re.compile(r'["“][^"”\n]*\s[^"”\n]*["”]')
 
 
-@pytest.mark.parametrize("prompt", [vf.LISTENER_SYSTEM, vf.REPAIR_SYSTEM, vf.READER_SYSTEM])
+@pytest.mark.parametrize("prompt", [vf.LISTENER_SYSTEM, vf.FOLLOW_SYSTEM, vf.REPAIR_SYSTEM, vf.READER_SYSTEM])
 def test_prompts_have_no_worked_examples(prompt):
     assert QUOTED.findall(prompt) == []
     for marker in ("for example", "e.g.", "such as", "for instance", "like this"):

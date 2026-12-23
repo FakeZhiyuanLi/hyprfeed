@@ -239,8 +239,10 @@ def config_snapshot() -> dict:
             "verify.REPAIR_SYSTEM": _sha(verify_stage.REPAIR_SYSTEM),
             "verify.READER_SYSTEM": _sha(verify_stage.READER_SYSTEM),
             "verify.LISTENER_SYSTEM": _sha(verify_stage.LISTENER_SYSTEM),
-            "verify.schemas": _sha(json.dumps([verify_stage.listener_schema(1), verify_stage.reader_schema(1)],
-                                              sort_keys=True)),
+            "verify.FOLLOW_SYSTEM": _sha(verify_stage.FOLLOW_SYSTEM),
+            "verify.schemas": _sha(json.dumps([
+                verify_stage.listener_schema(1), verify_stage.follow_schema(1),
+                verify_stage.READER_SCHEMA], sort_keys=True)),
         },
         "stages": {
             "extract.SPAN_TOKEN_BUDGET": extract_stage.SPAN_TOKEN_BUDGET,
@@ -643,6 +645,7 @@ def summarise(records: list[dict]) -> dict:
             repair_accepted += bool(rep.get("accepted"))
             if d.get("reading"):
                 reading.append(d["reading"]["seconds"])
+                reader["listen_failed"] += len(d["reading"].get("listen_failed") or [])
             for vs in verdict_sets:
                 if isinstance(vs.get("factcg"), (int, float)):
                     hist[_bin(float(vs["factcg"]))] += 1
@@ -702,9 +705,11 @@ def summarise(records: list[dict]) -> dict:
 
 # What became of the lines the reader read, as they stand after the last round:
 # asked = accepted + refused + failed. ("checks" counts its calls instead, and
-# a mutation run's are among them.)
+# a mutation run's are among them.) listen_failed counts calls: unusable
+# replies about references, whose lines were read without that check.
 READER_COUNTS = ("asked", "accepted", "refused", "failed", "names_cleared", "unfollowed",
-                 "memo_reused", "reread", "reread_refused", "reread_failed")
+                 "memo_reused", "reread", "reread_refused", "reread_failed",
+                 "listen_failed")
 
 
 def reader_outcomes(verdicts: dict) -> Counter:
