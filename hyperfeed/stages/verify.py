@@ -1085,6 +1085,28 @@ def _undo_holes(before: Variant, after: Variant) -> list[dict]:
     return out
 
 
+def _take_back(before: list[_Unit], after: list[_Unit], variant: Variant) -> list[dict]:
+    """A line that passed but for a reference, and fails as repaired, comes
+    back as the writer wrote it: it is true, and only harder to follow. (In a
+    trial "the Mistral harness" became another product, and the line went.)
+    Lines are paired by place, so only where the repair kept their number.
+    Changes `variant`; returns what it undid, for the next round to check."""
+    out: list[dict] = []
+    for part in ("headline", "bullet", "sentence"):
+        old, new = ([u for u in units if u.part == part] for units in (before, after))
+        for was, now in zip(old, new) if len(old) == len(new) else ():
+            if not now.defects or was.defects or was.sentence.text == now.sentence.text:
+                continue
+            out.append({"where": now.label, "text": now.sentence.text,
+                        "blocking": now.sentence.verdicts["blocking"]})
+            if part == "headline":
+                variant.headline = was.sentence.text
+            else:
+                s = was.sentence
+                getattr(variant, part + "s")[s.idx] = Sentence(s.idx, s.text, s.type, list(s.fact_ids))
+    return out
+
+
 # ------------------------------------------------------------------ entry
 
 
@@ -1272,9 +1294,14 @@ def verify_variant(variant: Variant, facts: dict[str, Fact], spans: dict[int, Sp
         repaired, repair_record = _repair(current, facts, spans, problems, call)
         repair_record["draft_before"] = before
         if repaired is not None:
-            current = repaired
+            current, drafted = repaired, units
             units = _units(current)
             story_level = _check_round(units, facts, spans, round_no=2, **kw)
+            undone = _take_back(drafted, units, current)
+            if undone:
+                repair_record["taken_back"] = undone
+                units = _units(current)
+                story_level = _check_round(units, facts, spans, round_no=2, **kw)
 
     head = units[0]
     detail: dict[str, Any] = {"headline": head.sentence.verdicts, "repair": repair_record,

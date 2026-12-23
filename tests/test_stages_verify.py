@@ -380,6 +380,16 @@ def test_a_lost_reference_asks_for_the_repair_and_deletes_nothing():
     assert out.sentences[2].text == "The arm answers the Oslo fire."
     assert "reference" not in out.sentences[2].verdicts
 
+    # The repaired line fails: the line that passed comes back, still flagged.
+    out, model = run(with_third(lost, "fact", ["f2"]),
+                     model=Model(refs, meant, repair=[fixed],
+                                 read={"The arm answers the Oslo fire.": False}))
+    s = out.sentences[2]
+    assert s.text == lost and not s.deleted and s.verdicts["reference"]["references"] == flag
+    [undone] = json.loads(out.detail)["repair"]["taken_back"]
+    assert undone == {"where": "sentence 2", "text": "The arm answers the Oslo fire.",
+                      "blocking": ["entailment"]}
+
 
 @pytest.mark.parametrize("verdict", ["same", "plain", "missing"])
 def test_a_reference_the_listener_follows_or_does_not_need_asks_for_nothing(verdict):
