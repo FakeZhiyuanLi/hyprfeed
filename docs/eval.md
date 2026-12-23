@@ -1438,6 +1438,73 @@ for "was becoming", and three lines crediting Asana with OpenAI's words. The row
 keep `label_was`. The old files are in `labels/before-20261222/`. Rescue figures
 in the sections above were counted before this.
 
+## Baseline 9: the first run with one judge (2026-12-23)
+
+Run 20261223T000015Z at f39fb45: 55 packets × 3 samples, mutations on, 0 failed
+calls. It is also the first run with the frame. **Not promoted: baseline 7 stays
+golden.** The single judge is confirmed.
+
+| | baseline 7 | baseline 9 |
+| --- | --- | --- |
+| planted errors caught | 514 of 534 | 532 of 534 |
+| dropped hedges caught | 3 of 24 | 24 of 25 |
+| swapped names caught | 52 of 52 | 48 of 51 |
+| untouched sentences flagged | | 0 of 675 |
+| spoken sentences, deleted (medians) | 708, 17 | 730, 4 |
+
+**Blind accuracy audit.** Readers checked every shipped line (headline, bullets,
+speech) of six shuffled versions of each story, three from each build, without
+knowing the build. A second reader tried to refute every report (30 of 167 were
+dropped, 10 added).
+
+| wrong lines | baseline 7 | baseline 9 |
+| --- | --- | --- |
+| all | 171 of 2,555 (6.7%) | 129 of 2,680 (4.8%) |
+| serious | 25 | 24 |
+| distinct errors: wrong credit, missing credit | 22, 16 | 7, 7 |
+| distinct errors: reference to the wrong thing | 18 | 22 |
+| versions that credit one party until it hurts | 59 | 22 |
+
+So the judge change did not let more real errors out. The credit gains belong to
+`sourcing` and the frame.
+
+**Blind editorial pairs** (110, samples 1 and 2): baseline 7 preferred 59,
+baseline 9 50, tie 1. That is within chance. Means, 7 then 9: interest 2.64,
+2.51; insight 2.37, 2.48; accuracy 3.95, 3.80; listenability 2.37, 2.27. The
+opening was judged to work in 89 and 69 of 110.
+
+**The frame is in the wrong place.** 31 of the 40 framed stories fail as
+openings ("opens on a disclaimer, not the news"), against 10 of the 70 others.
+It does its job on repeated credits, so it moves after the first line and is
+not dropped.
+
+**The reader repairs a line before it judges it.** This is the main cause of what
+still passes. It resolves "the incident", "the tool" or "that figure" from the
+article and approves its own version. It also leaves a swapped word out of its
+assertions ("the Sen budget"), or explains it away ("a Slavic language
+(Russian)"). Of the 70 distinct baseline 9 errors confirmed on tracing, the
+writer made 37, the extractor 18, the order of the lines 11 and a repair 4.
+
+**Deletions.** 19 over the three samples, headlines and bullets included; 5 were
+right. Of the 14 wrong ones, 11 are the reader: 5 too literal about a credit
+("the company says"), 3 the same sentence misread in one story, 1 a scope, 1 a
+pronoun in a quote, and 1 where it turned the sentence round before judging it.
+The other 3 are rules: `name_unsourced` ("ICAEW Suren Thiru"), `speaker_swap`
+("Top", from a book title) and `status_conflict` ("due to" read as a future).
+Baseline 8 removed 43 true lines.
+
+**Misses.** 13 over the three samples. 6 are not errors in their place ("It is
+already on sale today" about glasses that are on sale), so the generators need
+the same care as the checks.
+
+Labels: `labels/baseline9-deletions.jsonl`, `labels/baseline9-errors.jsonl` (one
+row per wrong line, both builds, with the stage that made it) and
+`labels/baseline9-review.json`.
+
+**Next.** Move the frame. Make the reader judge the line as a listener hears it.
+Read the lines filed as judgment too (one invented a statement by OpenAI). Then
+baseline 10.
+
 ## Tests
 
 ```sh
