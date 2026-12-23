@@ -39,7 +39,7 @@ full name, or that leave a hole where a name was; and a response the story
 leaves out while it airs the allegation. A time relative to the article's day
 asks for nothing: verify records it. A source is credited when it starts
 speaking and again only when the speaker changes, and a story whose source is
-one party's own account says so once, in a fixed sentence the code puts before
+one party's own account says so once, in a fixed sentence the code speaks after
 the first line (checks.spoken.story_frame): baseline 7 opened all ten lines of
 asana-update with OpenAI says because a credit could carry one line and no
 further. No line is rewritten by code: a credit the writer repeats stays.
@@ -107,19 +107,18 @@ Rules for the spoken sentences:
 - The opening sentence names its subject, and cites a fact that names it.
 - No first person plural. Do not address the listener about the show, and do
   not sign off, thank, or tease what comes next.
-- Do not repeat a sentence, and do not open two sentences the same way.
 
 Rules for the telling:
 - The facts are listed in order of importance, each with its role. Open
   with what happened and who did it or who it happened to: the event. Never
   open with a date, a definition, a credential, a product description, a
-  method, or how to get something.
+  method, a paper's title, that something was published, or how to get
+  something.
 - A fact with the role point is what the article itself says makes this
-  matter, or why it is news now. Say it within the first three sentences,
-  plainly enough for a listener to catch, and build the story around it: every
-  later sentence explains, supports, qualifies or answers it. Only point
-  facts say why the story matters; never add a stake, a lesson or a
-  significance of your own.
+  matter, or why it is news now. Say it within the first three sentences, as
+  the fact has it. Only point facts say why the story matters; never add a
+  stake, a lesson or a significance of your own, nor say that anyone called
+  it important when the fact does not.
 - Keep the sentences about one thread together, and do not return to a
   thread once you have left it.
 - Put a cause, consequence or caveat in the same sentence as the fact it
@@ -139,9 +138,11 @@ Rules for the telling:
   changes. Sentences that go on in the same speaker's voice carry no credit
   of their own; a sentence in someone else's voice names them. An
   allegation against someone is credited in its own sentence.
-- The Source line may give a source sentence. It is spoken before the story,
-  so do not write it, repeat it or say again what kind of piece the article
-  is. When the Source line says it credits a party, the sentences of that
+- The Source line may give a source sentence. It is spoken right after your
+  first sentence, so do not write it, repeat it or say again what kind of
+  piece the article is. When the Source line says it credits a party, the
+  first sentence is heard before that credit, so it says what the party did,
+  or credits the party by name; the sentences after it that go on with that
   party's account carry no credit to it, with two exceptions that name it: an
   allegation it makes, and its first claim after anyone else has spoken, by
   name or not. Anyone else the account quotes or credits is named when they
@@ -160,19 +161,19 @@ Rules for the telling:
 - Never add a speaker, a source, a report, a statement or a channel the
   cited facts do not give, and never move a claim from the one it is
   credited to onto a company or person the fact only mentions.
-- At first mention give a person's full name and the role the facts give,
-  and an organisation's full name; after that a short name is enough. Never
-  name someone by surname alone before that, and never refer to a person,
-  group, document or event the listener has not been told about, a separate
-  team, the piece or the post among them: name it as the facts do, or leave
-  it out.
+- The listener has heard only the sentences before this one, and never sees
+  the facts. Whatever points back, a pronoun, a that or a the in front of a
+  noun, is heard as the last thing said that fits it; when that is not what
+  you mean, or nothing fits, name the thing or say what it is. At first
+  mention give a person's full name and the role the facts give, and an
+  organisation's full name; never name someone by surname alone before that.
 - For the ear: each sentence short enough to say in one breath, so a fact
-  that carries several figures or clauses becomes two sentences citing it;
-  no parentheses, slashes or strings that cannot be read aloud; keep both
-  numbers of a comparison in one sentence.
+  that carries several figures or clauses becomes two sentences citing it,
+  each with the credit and the limits its part needs; a quotation or a
+  contrast is never divided; no parentheses, slashes or strings that cannot
+  be read aloud; keep both numbers of a comparison in one sentence.
 - Say each fact and each figure once. Do not restate in a later sentence
-  what an earlier one said, however phrased, and do not repeat a long title or
-  name in full once it has been given.
+  what an earlier one said, however phrased.
 - Leave out background and any fact you cannot connect to the event or the
   point. Leaving facts out is always allowed, and there is no required
   number of sentences.
@@ -182,6 +183,8 @@ Rules for the page:
   the same status and the same hedges as that fact, ending on a whole
   thought.
 - bullets: at most three, each a single checkable statement citing its facts.
+- A headline or bullet with no room for a hedge or limit leaves the claim
+  out, never the limit.
 - The headline and each bullet are read alone, without the spoken story. One
   that states a claim credited to someone names them in that line, for that
   claim alone, even when the spoken story has already credited it.
@@ -494,6 +497,16 @@ def credit_problems(headline: str, bullets: list[tuple[str, list[str]]],
     return out
 
 
+def _acts(text: str, party: str) -> bool:
+    """Is the party the line's subject ("OpenAI banned ..."), and not only
+    named in it ("OpenAI's Codex cleared ...")?"""
+    from hyperfeed.checks import facts as fact_checks
+    folded = names_mod.fold(text or "")
+    return any(not re.sub(r"^\W*(?:the\s+)?", "", folded[:start], flags=re.I)
+               and not re.match(r"['\u2019]s\b|\s+[A-Z]", folded[end:])
+               for start, end in fact_checks._party_mentions(party, folded))
+
+
 def _credits_party(text: str, party: str) -> bool:
     """Does `text` credit the party, by name or by a word referring back to
     it ("the company says")?"""
@@ -510,10 +523,12 @@ def spoken_credit_problems(sentences: list[tuple[str, str, list[str]]],
     when the speaker changes. Baseline 7 required a credit within one line
     ("never leave it out two sentences running") and shipped asana-update
     with OpenAI says opening all ten lines. A credit now reaches:
-    - every line, when the story has a frame and the claim is the frame
-      party's (the frame is spoken once, before the first sentence), except
-      the party's first claim after someone else was credited
-      (checks.spoken.returns_to_party), which is heard as theirs;
+    - every line after the first, when the story has a frame and the claim is
+      the frame party's (the frame is spoken once, after the first fact
+      sentence), except the party's first claim after someone else was
+      credited (checks.spoken.returns_to_party), which is heard as theirs.
+      The first line is heard before the frame: it credits the party, or has
+      it as its subject, saying what it did;
     - the lines that go straight on in the voice of the party the line
       before credited, a run that any line in another voice, or about
       something else, ends;
@@ -526,14 +541,20 @@ def spoken_credit_problems(sentences: list[tuple[str, str, list[str]]],
     run = ""
     earlier: list[str] = []
     back = spoken.returns_to_party(sentences, facts, frame_party)
+    opening = next((i for i, x in enumerate(sentences) if x[1] == "fact"), None)
     for i, (text, kind, ids) in enumerate(sentences):
         cited = [facts[x] for x in ids if x in facts]
         if kind == "fact" and cited:
             # "The company says" is heard after the story has named it.
-            for f in _uncredited(text, cited, " ".join(earlier)):
+            bare = _uncredited(text, cited, " ".join(earlier))
+            if frame_party and i == opening and not bare and not _CREDITS_RE.search(text) \
+                    and not _acts(text, frame_party):
+                bare = [f for f in cited if credited(f)
+                        and spoken.same_party(_party(f), frame_party)]
+            for f in bare:
                 party = _party(f)
                 if frame_party and spoken.same_party(party, frame_party) \
-                        and f.role != "allegation" and i not in back:
+                        and f.role != "allegation" and i not in back and i != opening:
                     continue
                 if run and spoken.same_party(party, run) and f.role != "allegation" \
                         and i not in back:
@@ -558,16 +579,23 @@ def spoken_credit_problems(sentences: list[tuple[str, str, list[str]]],
 
 
 def line_problems(sentences: list[dict], facts: dict[str, Fact], frame_party: str = "",
-                  speakers: Iterable[str] = ()) -> dict[int, list[str]]:
+                  speakers: Iterable[str] = (), framed: bool = False) -> dict[int, list[str]]:
     """Every spoken-line defect the writer repairs in place, by index: a
     credit no credit reaches (spoken_credit_problems), a surname credited
-    before the full name is given (checks.spoken.unintroduced_surnames) and a
-    hole where a name was (checks.spoken.name_hole_problem).
+    before the full name is given (checks.spoken.unintroduced_surnames), a
+    hole where a name was (checks.spoken.name_hole_problem) and, in a story
+    with a frame (`framed`), a pronoun right after it, which would point at it.
     `speakers` are full names the source binds to speech."""
     triples = [(x["text"], x["type"], x["fact_ids"]) for x in sentences]
     out: dict[int, list[str]] = {}
     for i, why in spoken_credit_problems(triples, facts, frame_party).items():
         out.setdefault(i, []).append(why)
+    first = next((i for i, x in enumerate(sentences) if x["type"] == "fact"), None)
+    if framed and first is not None and first + 1 < len(sentences) \
+            and spoken.has_pronoun_subject(sentences[first + 1]["text"]):
+        out.setdefault(first + 1, []).append(
+            f"sentence {first + 1} opens on a word that points back, and the source sentence is "
+            f"spoken just before it: name its subject")
     for i, x in enumerate(sentences):
         h = spoken.name_hole_problem(x["text"], [facts[f] for f in x["fact_ids"] if f in facts])
         if h:
@@ -702,7 +730,7 @@ def _count(problems: dict[int, list[str]]) -> int:
 
 def _repair_credits(reply: dict, offered: list[Fact], title: str, kind: str,
                     recap: set[str], call: Callable, source: Source | None = None,
-                    party: str = "") -> tuple[dict, dict[int, list[str]], list[str]]:
+                    party: str = "", framed: bool = False) -> tuple[dict, dict[int, list[str]], list[str]]:
     """One in-place repair of the spoken story: the sentences line_problems
     lists, and the response a story airing an allegation leaves out
     (checks.spoken.missing_response). Nothing else changes. A rewrite is
@@ -716,7 +744,7 @@ def _repair_credits(reply: dict, offered: list[Fact], title: str, kind: str,
     facts = {f.id: f for f in offered}
     speakers = _speakers(source)
     sentences = [dict(x) for x in reply["sentences"]]
-    problems = line_problems(sentences, facts, party, speakers)
+    problems = line_problems(sentences, facts, party, speakers, framed)
     missing = spoken.missing_response([x["fact_ids"] for x in sentences if x["type"] == "fact"],
                                       offered)
     if not problems and not missing:
@@ -740,7 +768,7 @@ def _repair_credits(reply: dict, offered: list[Fact], title: str, kind: str,
             continue
         trial = [dict(x) for x in sentences]
         trial[i]["text"] = item["text"].strip()
-        after = line_problems(trial, facts, party, speakers)
+        after = line_problems(trial, facts, party, speakers, framed)
         if len(after.get(i, [])) < len(problems.get(i, [])) and _count(after) < _count(problems):
             sentences, problems = trial, after
     for item in fixed.get("added", [])[:1]:
@@ -757,7 +785,7 @@ def _repair_credits(reply: dict, offered: list[Fact], title: str, kind: str,
         sentences = sentences[:at] + [{"text": text, "type": "fact", "fact_ids": ids}] \
             + sentences[at:]
         missing = []
-        problems = line_problems(sentences, facts, party, speakers)
+        problems = line_problems(sentences, facts, party, speakers, framed)
         reply = dict(reply, _added=f"added the response ({', '.join(ids)}) as sentence {at}")
     return dict(reply, sentences=sentences), problems, missing
 
@@ -803,7 +831,7 @@ def write_variant(story_id: str, kind: str, facts: list[Fact], *, title: str,
                     reply = _repair_page(reply, problems, offered, ids, title, kind, recap, call)
                     problems = page_problems(reply, by_id)
                 reply, lines, missing = _repair_credits(reply, offered, title, kind, recap, call,
-                                                        source, party)
+                                                        source, party, bool(frame))
                 problems += [why for i in sorted(lines) for why in lines[i]]
                 if missing:
                     problems.append(f"the story airs an allegation and gives no response "

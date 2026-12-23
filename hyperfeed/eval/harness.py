@@ -397,8 +397,11 @@ def clean_variant(variant: Variant) -> Variant:
 
     A headline verify deleted is restored, so the control checks a whole
     story. It fails again, at no cost (the reader's memo), and changes nothing
-    for the spoken sentences being mutated."""
+    for the spoken sentences being mutated. The story's frame is taken out:
+    verify speaks it again, and a mutation of it would test the code's own
+    words."""
     v = copy.deepcopy(variant)
+    verify_stage._unframe(v)
     v.sentences = _fresh([s for s in v.sentences if not s.deleted])
     v.bullets = _fresh([b for b in v.bullets if not b.deleted])
     if not v.headline.strip():

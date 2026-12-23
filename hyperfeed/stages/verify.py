@@ -30,7 +30,7 @@ config.MIN_FACT_SENTENCES fact sentences left drops the story as
 
 A story told from one party's own account is spoken under a fixed frame
 sentence (Variant.frame): credit checks read each line with it in force, the
-reader reads the line as written, and it is put in front of the first fact
+reader reads the line as written, and it is spoken after the first fact
 sentence that survives deletion. Advisory defects are recorded and delete
 nothing; name_dropped also asks for the repair.
 
@@ -195,9 +195,10 @@ _REPAIR_CHECKS = ("name_dropped",)
 
 # ------------------------------------------------------------ fix7/frame
 # A story whose source is one party's own account is spoken under a FRAME
-# (checks.spoken): a lead-in naming that party and the kind of piece, said
-# once before the first sentence, so its lines carry no credit of their own.
-# Each spoken line is checked with the frame in force, read as the frame's
+# (checks.spoken): a sentence naming that party and the kind of piece, said
+# once after the first line, so the lines after it carry no credit of their
+# own. The first line is heard before it and is checked bare, as in a story
+# without a frame. Each later line is checked with the frame in force, read as the frame's
 # credit followed by the line (checks.spoken.framed_claim), which is what a
 # line carrying that credit itself was always checked as. speaker_swap reads
 # it that way instead of bare; attribution_unbound and column_outlet_credit add
@@ -702,9 +703,11 @@ def _check_round(units: list[_Unit], facts: dict[str, Fact], spans: dict[int, Sp
     no sentence."""
     spoken = [u for u in units if u.part == "sentence"]
     runs = frame_runs([u.sentence for u in spoken], facts, frame_party) if frame_party else {}
+    opening = next((u for u in spoken if u.sentence.type == "fact"), None)
     for u in units:
         kw = dict(offered=offered, published=published, article_text=article_text,
-                  frame_party=frame_party, speaking=runs.get(u.sentence.idx, ""))
+                  frame_party="" if u is opening else frame_party,
+                  speaking=runs.get(u.sentence.idx, ""))
         det = _deterministic(u, facts, spans, **kw)
         verdicts: dict[str, Any] = {"round": round_no}
         if u.opening_fact_ids and _vetoes(det) == {"figure_outside_citation"}:
@@ -786,11 +789,13 @@ Rules:
   a fact sentence and cites the facts it rests on.
 - The opening sentence names its subject. No first person plural, no
   sign-offs, nothing about the show or the draft itself.
-- When a source frame is given as data, it is spoken before the first
-  sentence; it is not yours to change or repeat. When it names the party
-  whose account or release the story is, sentences in that party's account
-  carry no credit to it, except an allegation it makes and its first claim
-  after anyone else has spoken, which keep one. A sentence in anyone else's
+- When a source frame is given as data, it is spoken right after the first
+  sentence; it is not yours to change or repeat, and the sentence after it
+  names its subject. When it names the party whose account or release the
+  story is, the first sentence says what that party did or credits the claim
+  to it, and later sentences in that party's account carry no credit to it,
+  except an allegation it makes and its first claim after anyone else has
+  spoken, which keep one. A sentence in anyone else's
   voice names them.
 - The headline and each bullet are read alone, without the frame: one that
   states a claim credited to someone keeps that credit in the line.
@@ -1060,31 +1065,39 @@ def _same_line(text: str) -> str:
 
 def _unframe(variant: Variant) -> None:
     """A stored story already spoken with its frame (the mutation harness
-    re-verifies a verified story): each sentence that opens with the frame
-    loses it, so it is checked as the writer wrote it and framed once at the
-    end. Any sentence, not only the first: a mutation may insert a line
-    before the framed one."""
+    re-verifies a verified story): each sentence that carries the frame loses
+    it, so it is checked as the writer wrote it and framed once at the end.
+    Any sentence, not only the first: a mutation may insert a line before the
+    framed one. A model shown the frame may also write it as a line of its
+    own; that line goes, because the code speaks it."""
     from hyperfeed.checks import spoken
-    if not (variant.frame or "").strip():
+    frame = (variant.frame or "").strip()
+    if not frame:
         return
+    if any(s.text.strip() == frame for s in variant.sentences):
+        variant.sentences = [s for s in variant.sentences if s.text.strip() != frame]
+        for i, s in enumerate(variant.sentences):
+            s.idx = i
     for s in variant.sentences:
-        rest = spoken.decompose(variant.frame.strip(), s.text)
+        rest = spoken.decompose(frame, s.text)
         if rest is not None:
             s.text = rest
 
 
 def _speak_frame(variant: Variant, frame: str, detail: dict) -> None:
-    """Put the frame in front of the first fact sentence that survived, so a
-    deleted opening never takes the frame with it (fix7/frame)."""
+    """Speak the frame after the first fact sentence that survived, so a
+    deleted opening never takes the frame with it. A story needs
+    config.MIN_FACT_SENTENCES of them, so the frame never ends one that airs.
+    A line that opens the story only because the one before it was deleted may
+    state the party's claim with no credit; the frame then follows at once."""
     from hyperfeed.checks import spoken
     if not frame:
         return
     first = next((s for s in variant.sentences if s.type == "fact" and not s.deleted), None)
     if first is None:
         return
-    if not first.text.startswith(frame + " "):
-        first.verdicts["framed"] = {"frame": frame, "text": first.text}
-        first.text = spoken.compose(frame, first.text)
+    first.verdicts["framed"] = {"frame": frame, "text": first.text}
+    first.text = spoken.compose(frame, first.text)
     detail["frame"] = {"text": frame, "party": variant.frame_party, "sentence": first.idx}
 
 
@@ -1145,6 +1158,7 @@ def verify_variant(variant: Variant, facts: dict[str, Fact], spans: dict[int, Sp
         repair_record["draft_before"] = before
         if repaired is not None:
             current = repaired
+            _unframe(current)
             units = _units(current)
             story_level = _check_round(units, facts, spans, round_no=2, **kw)
 
@@ -1189,14 +1203,13 @@ def verify_variant(variant: Variant, facts: dict[str, Fact], spans: dict[int, Sp
     _after_deletions(current.sentences, reader)
     detail["reading"] = {"reads": reader.reads, "seconds": round(reader.seconds, 1)}
 
-    _speak_frame(current, frame, detail)
     if frame:
         live = [s for s in current.sentences if not s.deleted]
-        lines = [(s.text[len(frame):].strip() if s.text.startswith(frame) else s.text, s.type,
-                  s.fact_ids) for s in live]
+        lines = [(s.text, s.type, s.fact_ids) for s in live]
         back = [live[i].idx for i in sorted(_unnamed_returns(lines, facts, current.frame_party))]
         if back:
             detail["frame_return_unnamed"] = back
+    _speak_frame(current, frame, detail)
     from hyperfeed.checks import spoken
     unanswered = spoken.missing_response(
         [s.fact_ids for s in current.sentences if s.type == "fact" and not s.deleted],

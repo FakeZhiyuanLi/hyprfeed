@@ -7,17 +7,20 @@ The story frame. Baseline 7 regressed on one dimension only: listenability
 fell from 2.67 to 2.42, with 56 overcredited findings in 29 of 55 stories
 (asana-update s2: all ten spoken lines open with OpenAI says). The gates
 pushed for a credit on every line, because nothing said once that the whole
-story was one party's account. Now a story whose source is one party's own
-account opens with a FRAME, one fixed sentence spoken before the first line
-(story_frame), and the writer is told that lines in that party's voice need no
-credit of their own, except an allegation, and the party's first claim after
-anyone else has spoken (returns_to_party). A line that changes speaker names
-the new one. A credit the writer repeats all the same stays.
+story was one party's account. Now such a story has a FRAME, one fixed sentence
+spoken right after its first line (story_frame), and the writer is told that
+the lines after it in that party's voice need no credit of their own, except an
+allegation, and the party's first claim after anyone else has spoken
+(returns_to_party). A line that changes speaker names the new one. A credit the
+writer repeats all the same stays. Baseline 9 spoke the frame BEFORE the first
+line, and blind editors failed 31 of 40 such openings as a disclaimer in front
+of the news. The first line is now heard without it, so it says what the party
+did or carries its own credit (stages.write.spoken_credit_problems).
 
 The frame says only what the packet makes sure of, and no model writes it. A
 source it is not sure about takes none.
 The party is always an OWNER of the article's voice (the byline names it), so
-checking a line with the frame prepended cannot clear a credit check the line
+checking a later line with the frame in force cannot clear a credit check the line
 would fail on its own: the owner's credit is accepted by every credit check,
 and a line with a credit of its own is checked as written.
 
@@ -91,8 +94,8 @@ _POST_HOSTS = frozenset("""hugging face|huggingface|huggingface.co|medium|substa
 
 
 def story_frame(source: Source | None) -> tuple[str, str]:
-    """(frame, party): the fixed sentence spoken before a story, and the party
-    whose claims it credits. ("", "") for a source that takes none.
+    """(frame, party): the fixed sentence spoken right after a story's first
+    line, worded to follow it, and the party whose claims it credits. ("", "") for a source that takes none.
 
     Each sentence says only what the packet makes sure of:
     - a vendor's post and a customer story get the same words, because the
@@ -108,29 +111,29 @@ def story_frame(source: Source | None) -> tuple[str, str]:
         return "", ""
     outlet, origin = (source.outlet or "").strip(), (source.origin or "").strip()
     if source.genre == "press_release":
-        return (_stop(f"This is from a press release issued by {origin}"), origin) if origin else ("", "")
+        return (_stop(f"That is from a press release issued by {origin}"), origin) if origin else ("", "")
     if not outlet:
         return "", ""
     if source.genre == "opinion":
         if not source.column:
             return "", ""
-        return (_stop(f"This is an opinion column published by {outlet}"),
+        return (_stop(f"That is from an opinion column published by {outlet}"),
                 "" if (source.author or "").strip() else column_outlet_party(outlet))
     if outlet.lower() in _POST_HOSTS:
         return "", ""
-    return f"This is {outlet}'s own account, from a post it published.", outlet
+    return f"That is {outlet}'s own account, from a post it published.", outlet
 
 
 def source_line(source: Source | None) -> str:
     """The writer's Source line: who published the piece, and the sentence
-    the listener hears before the story, if any."""
+    the listener hears after the first line, if any."""
     if source is None:
         return ""
     line = f"Source: published by {(source.outlet or '').strip() or 'an unnamed publisher'}."
     frame, party = story_frame(source)
     if not frame:
-        return line + " No source sentence is spoken before the story."
-    line += f" This source sentence is spoken before the story: {frame} "
+        return line + " No source sentence is spoken."
+    line += f" This source sentence is spoken right after your first sentence: {frame} "
     return line + (f"It credits {party}." if party else "It credits no one with the claims.")
 
 
@@ -182,18 +185,20 @@ def same_party(a: str, b: str) -> bool:
 
 
 def compose(frame: str, line: str) -> str:
-    """The first sentence as spoken: the frame, then the sentence."""
-    frame, line = (frame or "").strip(), (line or "").strip()
-    return f"{frame} {line}" if frame else line
+    """The first line as spoken: the line, then the frame."""
+    return f"{(line or '').strip()} {(frame or '').strip()}".strip()
 
 
 def decompose(frame: str, text: str) -> str | None:
-    """compose undone: the sentence without the frame, or None when `text`
-    does not open with it (verify re-checks a stored, composed story)."""
-    frame = (frame or "").strip()
-    if not frame or not (text or "").startswith(frame + " "):
-        return None
-    return text[len(frame) + 1:]
+    """compose undone: the line without the frame, or None when `text` does
+    not carry it (verify re-checks a stored, composed story). Runs up to
+    baseline 9 stored it in front of the line."""
+    frame, text = (frame or "").strip(), text or ""
+    if frame and text.endswith(" " + frame):
+        return text[:-len(frame) - 1]
+    if frame and text.startswith(frame + " "):
+        return text[len(frame) + 1:]
+    return None
 
 
 _WEEKDAYS = r"Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday"
@@ -650,11 +655,11 @@ if __name__ == "__main__":
     asana = Source("https://openai.com/index/asana", "Asana cleared 5 years of work with Codex",
                    "OpenAI", "", "", genre="customer_story")
     frame, party = story_frame(asana)
-    assert (frame, party) == ("This is OpenAI's own account, from a post it published.", "OpenAI")
+    assert (frame, party) == ("That is OpenAI's own account, from a post it published.", "OpenAI")
     assert story_frame(Source("u", "t", "BBC", "", "", genre="opinion", author="Jane Doe")) == ("", "")
     assert story_frame(Source("u", "t", "BBC", "", "", genre="opinion", author="Jane Doe",
                               column="labelled")) \
-        == ("This is an opinion column published by BBC.", "")
+        == ("That is from an opinion column published by BBC.", "")
     assert story_frame(Source("u", "t", "BBC", "", "", genre="news")) == ("", "")
     said = compose(frame, "The team removed Enzyme in two weeks.")
     assert decompose(frame, said) == "The team removed Enzyme in two weeks."
