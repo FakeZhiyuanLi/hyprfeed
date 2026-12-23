@@ -1182,6 +1182,9 @@ def test_hedge_drop_compares_figures_by_value_and_reads_the_whole_article():
 def test_baseline_nines_true_plants_are_not_planted():
     """Read by hand after baseline 9: each of these "planted errors" was true."""
     assert M._near_miss_of("QAD GGUFs", "QAD Q4_0 GGUFs") is False       # the same files
+    s, f, sp = _one("Nvidia CEO Jensen Huang was highly critical of the company.")
+    assert not any(m and "Nvidia Jensen" in m.mutated.text
+                   for m in (M.near_miss_name(s, f, sp, seed=seed) for seed in range(20)))
     assert M._near_miss_of("Gemini Robotics 2", "Gemini Robotics ER 2") is True
     def planted(text):
         s, f, sp = _one(text)

@@ -119,9 +119,13 @@ _EXCLUSIONS: dict[str, tuple[str, ...]] = {
 _NEGATION_RE = re.compile(
     r"\b(not|n't|never|no longer|yet to|without|cannot|isn't|aren't|wasn't|"
     r"weren't|hasn't|haven't|hadn't|won't|didn't|doesn't|don't)\b|n't\b", re.I)
+# A plan ("due to ship"), not a cause: "due to much more variance" deleted a
+# true line in baseline 9.
+_DUE_TO = r"due to(?= (?:be|begin|start|launch|ship|open|arrive|release|go|come|take|end)\b)"
 _FUTURE_MODAL_RE = re.compile(
     r"\b(will|'ll|would|could|may|might|should|shall|to be|set to|expected to|"
-    r"plans? to|planning to|going to|scheduled to|due to|aims? to|hopes? to|"
+    r"plans? to|planning to|going to|scheduled to|aims? to|hopes? to|"
+    + _DUE_TO + r"|"
     r"intends? to|on track to|poised to|slated to)\b|'ll\b", re.I)
 _FUTURE_TIME_RE = re.compile(
     r"\b(next (week|month|year|quarter|spring|summer|fall|autumn|winter|"
@@ -160,7 +164,7 @@ _ONGOING = (r"(?!\s+(?:continue|keep)\s+(?:to\s+)?(?:work(?:ing)?|"
             r"deliver|bring|make\s+\w+\s+available)\w*))")
 _FUTURE_RE = re.compile(
     r"\b(will" + _ONGOING + r"|won't|going to|plans? to|planning to|set to|expected to|"
-    r"slated|scheduled (to|for)|due (to|in|out|later|next)|arriving|arrives|"
+    r"slated|scheduled (to|for)|" + _DUE_TO + r"|due (in|out|later|next)|arriving|arrives|"
     r"arrive|coming (soon|later|next|in|to|this)|upcoming|forthcoming|"
     r"on track to|aims? to|later this (year|month|week|quarter|spring|summer|"
     r"fall|autumn|winter)|next (week|month|year|quarter|spring|summer|fall|"

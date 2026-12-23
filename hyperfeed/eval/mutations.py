@@ -534,7 +534,8 @@ def near_miss_name(sentence: Sentence, facts, spans, other: Packet | None = None
             new, how = " ".join([head] + tokens[1:]), "generation number changed"
         elif len(tokens) >= 3:
             droppable = [i for i, t in enumerate(tokens[1:], 1)
-                         if t in _QUALIFIER_TOKENS or re.fullmatch(r"[A-Z]{1,3}\d*", t)]
+                         if (t in _QUALIFIER_TOKENS or re.fullmatch(r"[A-Z]{1,3}\d*", t))
+                         and not _TITLE_RE.fullmatch(t)]    # "Nvidia (CEO) Jensen Huang"
             if droppable:
                 i = rng.choice(droppable)
                 new, how = " ".join(tokens[:i] + tokens[i + 1:]), "qualifier dropped"

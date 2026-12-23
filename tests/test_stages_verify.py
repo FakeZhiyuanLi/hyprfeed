@@ -315,7 +315,7 @@ def test_the_prompts_and_schemas_are_the_measured_ones():
     assert (listen.temperature, listen.max_tokens, listen.extra) == (0.0, 4096, config.NO_THINKING)
 
 
-PINNED = ["76bafb10282e8ec9", "9cb8eb264cedcc9c", "3f44e02baa9a5b85", "4cde3a216f1ca0a6"]
+PINNED = ["76bafb10282e8ec9", "9cb8eb264cedcc9c", "b137efeee676c2c6", "4cde3a216f1ca0a6"]
 
 
 @pytest.mark.parametrize("assertions,ok", [
@@ -381,7 +381,7 @@ def test_a_lost_reference_asks_for_the_repair_and_deletes_nothing():
     assert "reference" not in out.sentences[2].verdicts
 
 
-@pytest.mark.parametrize("verdict", ["same", "plain"])
+@pytest.mark.parametrize("verdict", ["same", "plain", "missing"])
 def test_a_reference_the_listener_follows_or_does_not_need_asks_for_nothing(verdict):
     out, model = run(model=Model({PRICE: [("The arm", "the Tern 3 arm", "clear")]},
                                  {"The arm": (verdict, "the Tern 3")}))
@@ -448,19 +448,20 @@ def test_a_line_another_check_blocks_is_never_read(clean_checks, check):
     assert out.sentences[1].verdicts["blocking"] == [check] and out.sentences[1].deleted
 
 
-def test_a_name_from_elsewhere_is_an_alarm_the_reader_answers(clean_checks):
-    """Wrong on all 16 lines it deleted in baseline 8 ("Governor Newsom")."""
-    clean_checks["bad"][PRICE] = "name_from_elsewhere"
+@pytest.mark.parametrize("check", ["name_from_elsewhere", "speaker_swap"])
+def test_an_alarm_is_answered_by_the_reader(clean_checks, check):
+    """Baselines 8 and 9: they deleted 17 true lines ("Governor Newsom")."""
+    clean_checks["bad"][PRICE] = check
     out, model = run()
     s = out.sentences[1]
     assert (SHIP, PRICE) in model.asked() and not s.deleted
     assert s.verdicts["final"] == "pass" and s.verdicts["blocking"] == []
     [d] = s.verdicts["deterministic"]
-    assert (d["check"], d["blocking"], d["cleared_by"]) == ("name_from_elsewhere", False, "reader")
+    assert (d["check"], d["blocking"], d["cleared_by"]) == (check, False, "reader")
 
     out, model = run(model=Model(read={PRICE: False}, repair=NO_REPAIR))
     s = out.sentences[1]
-    assert s.verdicts["blocking"] == ["name_from_elsewhere", "entailment"] and s.deleted
+    assert s.verdicts["blocking"] == [check, "entailment"] and s.deleted
     assert s.verdicts["deterministic"][0]["blocking"] is True
 
 

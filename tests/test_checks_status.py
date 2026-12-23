@@ -567,3 +567,14 @@ def test_a_plain_statement_elsewhere_in_the_article_licenses_the_line():
     assert status.hedge_dropped(claim, window)
     assert status.hedge_dropped(claim, window, window + [
         "Police later confirmed the driver is hiding in Lisbon with relatives."]) is None
+
+
+def test_due_to_is_a_plan_only_before_a_verb():
+    """Baseline 9: "due to much more variance" was read as a plan, compared
+    with the release in the same span, and deleted a true line."""
+    from hyperfeed.checks import status
+    for text, future in (("The arm is due to ship.", True), ("It is due to be deorbited.", True),
+                         ("Speed varies due to much more variance.", False),
+                         ("She lost cover due to funding cuts.", False)):
+        assert bool(status._FUTURE_RE.search(text)) is future, text
+        assert bool(status._FUTURE_MODAL_RE.search(text)) is future, text

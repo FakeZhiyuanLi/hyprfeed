@@ -14,8 +14,8 @@ One round (_check_round; verify_variant runs at most two):
   3. The reader (_Reader), the only model that judges a line: the writer's
      model, reasoning on, with the WHOLE article as numbered sentences, the
      line, the line spoken before and what the listener takes its references to
-     mean. It judges the line as heard: every assertion must be stated by an
-     article sentence. It reads every line another check does not block, also
+     mean. It judges the line word for word: every assertion must be stated by
+     an article sentence. It reads every line another check does not block, also
      context and transition lines: the type is the writer's own label, and "That
      is a research demo" reads as framing and asserts a fact. ALARM_CHECKS
      are alarms it answers: accepted, the alarm stays as an advisory record;
@@ -495,11 +495,11 @@ Then break the line into every separate thing it asserts: who or what did it,
 what happened, to whom, each figure with its unit and what it measures, each
 time and place, each cause, how sure or how complete it is said to be, how
 many or which ones it covers, and who is credited with saying it. Judge the
-line as it is heard. Put what the listener takes a reference to mean in its
-place, also when the article means something else, and take a plain expression
-as it stands. Keep the names, figures, limits and hedges of the line itself:
-do not correct a word, do not explain it, and do not add a limit or a hedge
-that the line leaves out. For each one give:
+line as it is heard, word for word. Keep its names, figures, limits and
+hedges: do not correct a word, do not explain it, and do not add a limit or a
+hedge that the line leaves out. Only a reference that is different or missing
+is read here as the article means it: that fault is already noted, and counts
+once. For each one give:
 - assertion: the thing asserted, in the words of the line.
 - evidence: the numbers of the article sentences that say it. Empty when none
   do.
@@ -571,10 +571,11 @@ def reader_schema(references: int) -> dict:
     }
 
 # The blocking checks the reader may clear. Each is an alarm, not a veto: it
-# asks whether a name, a speaker or a status is the article's, and the reader
-# has the article. Baseline 8 lost 16 true lines to the first ("Governor
-# Newsom"), baseline 9 one to each of the others.
-ALARM_CHECKS = frozenset({"name_from_elsewhere"})
+# asks whether a name or a speaker is the article's, and the reader has the
+# article. Baseline 8 lost 16 true lines to the first ("Governor Newsom"),
+# baseline 9 one to the second ("Top", from a book title); of the planted errors
+# only these two had caught, the reader refuses all it was asked about.
+ALARM_CHECKS = frozenset({"name_from_elsewhere", "speaker_swap"})
 _PUBLISHED_BY_RE = re.compile(r"\bpublished by (.+)\.$")
 # What a refusal shows the repair: per failed assertion, this many of the
 # article sentences it pointed to, each cut at this many characters.
@@ -726,8 +727,11 @@ def failed_assertions(answer: dict, spans: dict[int, Span]) -> list[dict]:
 
 
 def _note_lost(verdicts: dict, answer: dict) -> None:
+    """The references a listener cannot follow, as data for the repair. The
+    reader now and then calls one missing that the listener had: no fault."""
     lost = [{"words": r["words"], "a listener hears": r["heard"], "the article means": r["meant"]}
-            for r in answer["references"] if r["verdict"] in (DIFFERENT, MISSING)]
+            for r in answer["references"]
+            if r["verdict"] == DIFFERENT or r["verdict"] == MISSING and r["heard"] == _NOTHING]
     if lost:
         verdicts["reference"] = {
             "check": "reference", "blocking": False, "references": lost,
