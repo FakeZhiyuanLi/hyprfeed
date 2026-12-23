@@ -95,7 +95,8 @@ _POST_HOSTS = frozenset("""hugging face|huggingface|huggingface.co|medium|substa
 
 def story_frame(source: Source | None) -> tuple[str, str]:
     """(frame, party): the fixed sentence spoken right after a story's first
-    line, worded to follow it, and the party whose claims it credits. ("", "") for a source that takes none.
+    line, worded to follow it, and the party whose claims it credits.
+    ("", "") for a source that takes none.
 
     Each sentence says only what the packet makes sure of:
     - a vendor's post and a customer story get the same words, because the
@@ -124,6 +125,10 @@ def story_frame(source: Source | None) -> tuple[str, str]:
     return f"That is {outlet}'s own account, from a post it published.", outlet
 
 
+def frame_note(party: str) -> str:
+    return f"It credits {party}." if party else "It credits no one with the claims."
+
+
 def source_line(source: Source | None) -> str:
     """The writer's Source line: who published the piece, and the sentence
     the listener hears after the first line, if any."""
@@ -134,7 +139,7 @@ def source_line(source: Source | None) -> str:
     if not frame:
         return line + " No source sentence is spoken."
     line += f" This source sentence is spoken right after your first sentence: {frame} "
-    return line + (f"It credits {party}." if party else "It credits no one with the claims.")
+    return line + frame_note(party)
 
 
 def _party_named(text: str, party: str) -> bool:
@@ -190,15 +195,20 @@ def compose(frame: str, line: str) -> str:
 
 
 def decompose(frame: str, text: str) -> str | None:
-    """compose undone: the line without the frame, or None when `text` does
-    not carry it (verify re-checks a stored, composed story). Runs up to
-    baseline 9 stored it in front of the line."""
-    frame, text = (frame or "").strip(), text or ""
-    if frame and text.endswith(" " + frame):
-        return text[:-len(frame) - 1]
-    if frame and text.startswith(frame + " "):
-        return text[len(frame) + 1:]
-    return None
+    """compose undone: the line without the frame ("" when it is the frame
+    alone), or None when `text` does not carry it. verify re-checks a stored,
+    composed story, runs up to baseline 9 stored the frame in front of the
+    line, and a model shown the frame may write it out, with a curly
+    apostrophe or without."""
+    frame, text = (frame or "").strip(), (text or "").strip()
+    if not frame:
+        return None
+    m = re.search("^" + _loose(frame) + r"(?:\s+|$)|\s" + _loose(frame) + "$", text, re.I)
+    return (text[:m.start()] + text[m.end():]).strip() if m else None
+
+
+def _loose(frame: str) -> str:
+    return re.sub("['\u2019]", "['\u2019]", re.escape(frame))
 
 
 _WEEKDAYS = r"Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday"

@@ -1074,14 +1074,14 @@ def _unframe(variant: Variant) -> None:
     frame = (variant.frame or "").strip()
     if not frame:
         return
-    if any(s.text.strip() == frame for s in variant.sentences):
-        variant.sentences = [s for s in variant.sentences if s.text.strip() != frame]
-        for i, s in enumerate(variant.sentences):
-            s.idx = i
     for s in variant.sentences:
         rest = spoken.decompose(frame, s.text)
         if rest is not None:
             s.text = rest
+    if any(not s.text for s in variant.sentences):
+        variant.sentences = [s for s in variant.sentences if s.text]
+        for i, s in enumerate(variant.sentences):
+            s.idx = i
 
 
 def _speak_frame(variant: Variant, frame: str, detail: dict) -> None:
@@ -1089,13 +1089,20 @@ def _speak_frame(variant: Variant, frame: str, detail: dict) -> None:
     deleted opening never takes the frame with it. A story needs
     config.MIN_FACT_SENTENCES of them, so the frame never ends one that airs.
     A line that opens the story only because the one before it was deleted may
-    state the party's claim with no credit; the frame then follows at once."""
+    state the party's claim with no credit; the frame then follows at once.
+    When the next line opens on a pronoun, which would point at the frame, and
+    is not the last, the frame waits one line."""
     from hyperfeed.checks import spoken
     if not frame:
         return
-    first = next((s for s in variant.sentences if s.type == "fact" and not s.deleted), None)
-    if first is None:
+    live = [s for s in variant.sentences if not s.deleted]
+    at = next((i for i, s in enumerate(live) if s.type == "fact"), None)
+    if at is None:
         return
+    if at + 2 < len(live) and spoken.has_pronoun_subject(live[at + 1].text) \
+            and not spoken.has_pronoun_subject(live[at + 2].text):
+        at += 1
+    first = live[at]
     first.verdicts["framed"] = {"frame": frame, "text": first.text}
     first.text = spoken.compose(frame, first.text)
     detail["frame"] = {"text": frame, "party": variant.frame_party, "sentence": first.idx}

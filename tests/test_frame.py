@@ -220,6 +220,8 @@ def test_compose_and_decompose():
     # Runs up to baseline 9 stored it in front of the line.
     assert spoken.decompose(FRAME, FRAME + " The team removed Enzyme.") == "The team removed Enzyme."
     assert spoken.decompose(FRAME, "Asana removed Enzyme.") is None
+    # A model that writes it out may curl the apostrophe.
+    assert spoken.decompose(FRAME, FRAME.replace("'", "\u2019")) == ""
 
 
 def _pub(i, text, who="Northwind Cloud", voice="publisher", role="detail"):
@@ -603,6 +605,12 @@ def test_a_frame_the_writer_wrote_out_is_not_a_line_of_the_story():
     v = wr.write_variant("s1", "full", OPENAI, title=ASANA.title, call=Stub(draft(lines)),
                          source=ASANA)
     assert [(s.idx, s.text) for s in v.sentences] == [(0, lines[0][0]), (1, lines[3][0])]
+    # What shares its sentence stays, and a reply of nothing else is redrafted.
+    lines[1] = (FRAME + " The work cost about $12,000.", ["f2"])
+    stub = Stub(draft([(FRAME, ["f1"])]), draft(lines))
+    v = wr.write_variant("s1", "full", OPENAI, title=ASANA.title, call=stub, source=ASANA)
+    assert [s.text for s in v.sentences] == [lines[0][0], "The work cost about $12,000.", lines[3][0]]
+    assert len(stub.calls) == 2
 
 
 def test_a_framed_story_needs_no_credit_per_line_and_keeps_the_ones_it_has():
@@ -891,6 +899,17 @@ def test_the_frame_is_spoken_after_the_first_surviving_line(asana):
         out = verify(framed(copy_ + [("Asana's migration cost about $12,000.", ["f2"])]), facts, spans)
         assert [s.text for s in out.sentences] == [first + " " + FRAME,
                                                    "Asana's migration cost about $12,000."]
+
+
+def test_the_frame_waits_for_a_line_that_opens_on_a_pronoun(asana):
+    """The opening was deleted, so no writer's repair saw the pair."""
+    facts, spans = asana
+    cost, it = ("Asana's migration cost about $12,000.", ["f2"]), ("It took Asana two weeks.", ["f1"])
+    third = ("Asana removed Enzyme in two weeks with Codex.", ["f1"])
+    out = verify(framed([cost, it, third]), facts, spans)
+    assert [s.text.endswith(FRAME) for s in out.sentences if not s.deleted] == [False, True, False]
+    out = verify(framed([cost, it]), facts, spans)          # never the last line
+    assert [s.text.endswith(FRAME) for s in out.sentences] == [True, False]
 
 
 def test_the_line_before_the_frame_is_checked_without_it(asana):

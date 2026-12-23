@@ -288,11 +288,27 @@ def user_prompt(title: str, kind: str, facts: list[Fact], recap: set[str],
 _SENTENCE_END_RE = re.compile(r"[.!?\u2026][\"'\u201d\u2019)\]]*$")
 
 
+def _without_frame(sentences: list[dict], frame: str, party: str) -> list[dict]:
+    """The writer's sentences without the frame, which the code speaks.
+    Writers shown it wrote it out too, one with the note beside it ("It
+    credits ..."). What else shares its sentence stays."""
+    out = []
+    for x in sentences:
+        rest = spoken.decompose(frame, x["text"])
+        if rest is None:
+            out.append(x)
+        elif rest not in ("", spoken.frame_note(party)):
+            out.append(dict(x, text=rest))
+    return out
+
+
 def _shape_problem(reply: dict) -> str | None:
     """A spoken sentence that is not one: trial 5's Mac story came back with
     a single sentence reading "type" that cited eight facts, schema-valid,
     and the story was dropped as unverifiable. Over 9,258 stored sentences
     this fires on that one alone. Bad output: it earns the redraft."""
+    if not reply["sentences"]:
+        return "it has no sentence of its own"
     for i, x in enumerate(reply["sentences"]):
         t = (x.get("text") or "").strip()
         if len(re.findall(r"[A-Za-z0-9]+", t)) < 3 or not _SENTENCE_END_RE.search(t):
@@ -823,11 +839,8 @@ def write_variant(story_id: str, kind: str, facts: list[Fact], *, title: str,
     for attempt in range(1, WRITE_ATTEMPTS + 1):
         try:
             reply = call(PURPOSE, messages, schema, name=f"write_{kind}")
-            if frame and isinstance(reply.get("sentences"), list):
-                # The code speaks the frame. Writers shown it wrote it out too,
-                # one with the note beside it ("It credits ...").
-                reply = dict(reply, sentences=[
-                    x for x in reply["sentences"] if not x["text"].strip().startswith(frame)])
+            if frame:
+                reply = dict(reply, sentences=_without_frame(reply["sentences"], frame, party))
             shape = _shape_problem(reply)
             problem = None if shape else _recap_problem(reply, recap)
             if shape is None and problem is None:
