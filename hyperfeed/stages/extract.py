@@ -570,12 +570,6 @@ def extract(source: Source, *, call: Callable = gateway.json_call,
             messages = messages + [{"role": "user", "content": (
                 f"Your previous reply was rejected ({exc.kind}). Reply again with "
                 "JSON that matches the schema.")}]
-    # The same fact word for word, listed twice (8 of baseline 9's 55 packets),
-    # is one fact: offered twice, the writer says it twice.
-    unique: dict[str, dict] = {}
-    for item in reply["facts"]:
-        unique.setdefault(item["text"].strip(), item)
-    reply = dict(reply, facts=list(unique.values()))
     spans_by_id = check_spans(source)
     budget_note = None
     if len(shown) < len(source.spans):
@@ -593,6 +587,10 @@ def extract(source: Source, *, call: Callable = gateway.json_call,
                                spans_by_id, first_party=first_party))
     out = _redraft(out, reply, messages, shown, spans_by_id, call,
                    outlet=outlet, first_party=first_party, source=source, people=people)
+    # The same fact word for word, listed twice (8 of baseline 9's 55 packets)
+    # or made so by a redraft, is one fact: offered twice, it is said twice.
+    texts = [f.text for f in out]
+    out = [f for i, f in enumerate(out) if f.text not in texts[:i]]
     for fact in out:
         if budget_note is not None:
             fact.checks["span_budget"] = dict(budget_note)
