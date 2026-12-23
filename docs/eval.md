@@ -1581,7 +1581,9 @@ the 16.
 - The extractor can still fill in the wrong meaning. "Our model" became Harvey
   Tenet, where the article means a Qwen model, in every extraction of the first
   version and in 2 of 5 of this one. The others say "Harvey's model", which a
-  listener can still hear as Tenet.
+  listener can still hear as Tenet. In two verified runs of two the reader also passed
+  other models' results (3.6 and 12.1 points, 90% lower cost) as Tenet's, because
+  the fact said only "the post-trained model".
 - "The country launched a separate probe" still follows a line about the US, and
   one draft opens a line on "Most recently, it was the scrapping of a small space
   station", which points at nothing.
@@ -1597,6 +1599,142 @@ the 16.
   column. It is clumsy and not wrong.
 - `near_miss` blocks true facts ("East Asia" next to "East Asian"), and the figure
   check does not read "37-year-old" as 37 years.
+
+## The listener and the reader (branch fix9/reader, 2026-12-23)
+
+Baseline 9's reader mended a line from the article before it judged it. Two
+questions are now asked apart, each by a call that cannot see the other's side.
+`docs/verifier.md` has the design.
+
+- **Is it true?** The reader gets the article, the line before and the line, and
+  judges every assertion. One the article does not carry blocks the line.
+- **Can it be followed?** A listener hears only the story and says what "the
+  incident" or "that figure" means there; a call with the article says whether
+  that is what is meant. A reference that is lost asks for the one repair. It
+  never deletes a line.
+- Every spoken line is read. The first call that sorted claims from judgments is
+  gone.
+
+**Why apart.** The first version of this branch gave the reader the references
+too. Review showed that it then filed a false detail as an unclear reference
+("the American science agency" for the Portuguese one) and passed the line: 7 of
+24 such lines, all 24 of which main refuses.
+
+All numbers are the final prompts on stored lines, each read once. Only the
+model answers; the other checks are left out unless named.
+
+| The reader | n | Refused |
+| --- | --- | --- |
+| lines with a false detail in a reference (review) | 24 | 24 |
+| other false lines (review, two sets) | 33, 9 | 30, 9 (main: 29 of the 33) |
+| true lines (review) | 49 | 1 |
+| planted errors baseline 9 caught | 134 | 126 |
+| planted errors baseline 9 missed | 13 | 1 |
+| false linking lines written for the test | 20 | 19 |
+| shipped lines no error row names | 328 | 3 |
+| stored context and transition lines | 12 | 1 |
+| lines baseline 9 deleted wrongly | 14 | 2 |
+| lines baseline 9 deleted rightly | 5 | 3 |
+| lines behind the rows of `baseline9-errors.jsonl` for this run | 129 | 6 |
+
+The last row can only show gains: baseline 9 shipped all 129.
+
+| The listener and the follow calls | n | Flagged |
+| --- | --- | --- |
+| shipped references to the wrong thing | 46 | 23 |
+| shipped lines with another error | 35 | 4 |
+| shipped lines no error row names, in the same stories | 1,184 | 105 |
+| lines written with a lost reference (review) | 20 | 16 |
+| lines written without one (review) | 58 | 10 |
+
+**The flags on good lines.** On the 169 of those lines the first version had also
+read, 19 are flagged now and 12 were then. Some are fair ("the crystal
+analysis", never introduced); others are the listener being slow. A flag costs a
+repair, never a line, and the repair must now leave the story better.
+
+**The 8 caught before and not refused now.** 4 are status flips that
+`status_conflict` still stops. 3 are not false ("Nvidia Jensen Huang"). 1 is a
+real loss: "According to NVIDIA" for a statement by OpenAI.
+
+**The rules.**
+
+- `speaker_swap` becomes an alarm the reader answers, like `name_from_elsewhere`.
+  The reader refused 32 of the 33 planted errors that only these two had caught;
+  the other is the NVIDIA line above.
+- `name_unsourced` keeps its veto, except for a name whose every word is in the
+  article ("ICAEW Suren Thiru", "Israeli", "OpenAI" for "Open AI"): that is an
+  alarm. 200 of the 203 stored plants with this defect are vetoed as before; the
+  other 3 are "Nvidia Jensen Huang".
+- `status_conflict` keeps its veto, because the reader misses status flips.
+- "Due to" accuses a line only before a verb the rule knows ("due to ship"), and
+  clears one whatever follows. So "due to hit shops" about a product already on
+  sale is left to the reader, and so is a plan told as done ("due to roll out in
+  June" in the article, "available now" in the line).
+
+**The generators.** Four kinds of true line are no longer planted: a shorter name
+for the same files, a plan about a product already on sale, a victory that ended
+in a defeat, and a person who only loses a title.
+
+**The repair.** In the first version a repair could make a story worse: it
+reworded lines nobody had complained about and dropped credits, and those shipped.
+Now a line without a problem stays as written, a line that passed and is blocked
+after the repair comes back, and a repair that only a reference asked for is kept
+only when fewer things are left to mend and no line is gone.
+
+**Whole stories.** 13 stored stories, as if just written, the final code against
+the first version of this branch:
+
+| | First version | Now |
+| --- | --- | --- |
+| reading, median (range), two calls at once | 191 s (77 to 341) | 105 s (46 to 155) |
+| tokens written per story | 18,700 | 13,000 |
+| repaired | 8 | 7, of which 5 kept |
+| lines deleted | 0 | 0 |
+| lines that ship with a flag | 4 | 7 |
+
+Baseline 9 took a median of 38 seconds for these 13 with three calls at once, and
+wrote 7,300 tokens a story over all its stories. The model server was shared, so
+seconds are rough. More flags ship because two repairs that did not help were
+refused. In four short stories with false lines written in, every false line was
+repaired, or deleted when the repair reply was made unusable.
+
+**Tried and dropped.**
+
+- The article and the story in one call: 2 of 11 wrong references flagged,
+  because a model that has the article fills the words in.
+- The follow call without reasoning: the same 23 of 46, but 92 of 556 good lines
+  flagged. With reasoning over every reference: 23 of 46 and 57 of 547 good
+  spoken lines, but one call of up to 5,000 tokens that held up the story. So it
+  runs without reasoning first and asks again, with it, only about what is lost.
+- Reader prompts that say less about what a line calls people and things: more
+  true lines refused, or no gain.
+- Reasoning for the listener: four to five times the tokens, no better.
+- More questions about scope and hedges in the reader's prompt: none of 14 hard
+  errors gained.
+
+**What it does not do.** Half of the wrong references pass, and so do nearly all
+dropped hedges and wrong credits. The reader is still too literal about some
+credits: a union's court argument told in the article's own voice may not be
+credited to the union.
+
+## Merging the two branches (2026-12-23)
+
+Both were merged after a second review found no blocking fault. Changed at the
+merge:
+
+- The listener hears the frame where it is spoken: behind the first line, or the
+  second (`verify.frame_place`, used by both).
+- A quotation of several sentences: each after the first must begin its span, so
+  the end of "I would not say the threat is over" is not a sentence of its own.
+- Of a fact listed twice, the copy that passed the checks is kept.
+- A repair that only a reference asked for may drop no bullet and no spoken line,
+  counted apart: an added bullet had hidden a dropped opening.
+- The follow call names the thing itself, in words that can be said aloud, and
+  leaves alone what the article leaves open. The old wording had put "the Copilot
+  exploits described in this story" into Microsoft's mouth. On the 38 stories
+  behind the 46 shipped wrong references it flags 19 of them (22 before; one of
+  the 3 lost was no error) and 47 of 556 good lines (56 before). On 225 references
+  of 20 stories the new wording mentions the article in none, the old in 2.
 
 ## Tests
 

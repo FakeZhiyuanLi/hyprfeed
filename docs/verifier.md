@@ -1,38 +1,76 @@
 # Verification
 
 Every written line is checked against its article by `hyperfeed/stages/verify.py`:
-deterministic checks first, then one model, the reader.
+deterministic checks first, then one model asked two questions that are kept
+apart: does the article say this (the reader), and can someone who only listens
+follow it (the listener).
+
+## The listener
+
+A model that has the article fills in "the incident" or "that figure" from it,
+also when told not to. So another call works out what such words mean first, and
+gets the story and nothing else (purpose `listen`, reasoning off, one call for
+the spoken lines and one for the headline with the bullets). It lists every
+expression that sends a listener back to something said before, and what they
+take it to mean, or `nothing`.
+
+Code puts each on the line that has its words (the model's line numbers slip by
+one now and then) and drops the ones no line has and the ones the listener does
+not need. It also drops names and plain nouns: only an expression with a word
+that points back near its start (`the`, `this`, `it`, `such`, ...) goes on. And
+it drops a meaning the line itself gives. The source, when it is spoken in front
+of the story, is heard before line 1.
+
+**What the article means there.** A follow call gets the article and the list of
+references, and answers for each: `same`, `different`, `missing` (the listener
+has nothing for it and needs it) or `plain` (its own words say it, or it means no
+particular thing). `missing` counts only when the listener did answer `nothing`.
+It runs without reasoning (purpose `follow`); what it calls lost is asked once
+more with reasoning (purpose `confirm`), and that answer stands.
+
+A lost reference never deletes a line. The repair is told what the listener hears
+and what the article means, and to say that in the line (`verdicts["reference"]`).
+A line that still has one is kept with the record, and the harness counts it as
+`unfollowed`. When a reply is unusable the lines keep what is known by then,
+`detail["reading"]["listen_failed"]` says so, and the harness counts it.
 
 ## The reader
 
 The writer's model with reasoning on (purpose `read` in `config.PURPOSES`), on
 ms1 through `hyperfeed/providers/gateway.py`. It gets the whole article as
-numbered sentences, the publisher, the publication date, the title, the line
-spoken just before ("(none)" for the opening, the headline and bullets) and the
-line. It lists everything the line asserts and says `stated`, `contradicted` or
-`not_stated` for each, with the sentences it read. The line is accepted only
-when every assertion is `stated`, at least one points at a sentence, and every
-number it gives is an article sentence.
+numbered sentences, the publisher, the publication date, the title, the
+line spoken just before ("(none)" for the opening, the headline and bullets) and
+the line. It never sees the references: given them, it filed a false detail as an
+unclear reference and passed the line.
 
-It reads every fact sentence, every bullet, the headline, and every context or
-transition sentence that a first call (`verify.CLASSIFY_SYSTEM`) calls a claim.
-A judgment is not read, and neither is a line that another check already blocks.
-Its answer is final:
+It lists everything the line asserts, word for word: `stated`, `contradicted` or
+`not_stated`, with the sentences it read. The line is accepted only when every
+assertion is `stated`, at least one points at an article sentence, and every
+number it gives is one, or 0, the byline, for a credit to the publisher. Only a
+context or transition line may assert nothing.
 
-- Accepted: the line stays. `name_from_elsewhere`, the one blocking check it may
-  answer, becomes advisory (`cleared_by: "reader"`).
-- Refused: the line blocks as `entailment` (a claim filed as framing as
+It reads every headline, bullet and spoken line, whatever type the writer gave
+it, unless another check already blocks the line. Its answer is final:
+
+- Accepted: the line stays. `name_from_elsewhere` and `speaker_swap`, the two
+  blocking checks it may answer (`verify.ALARM_CHECKS`), become advisory
+  (`cleared_by: "reader"`).
+- Refused: the line blocks as `entailment` (a line filed as framing as
   `context_claim` or `transition_claim`). The repair gets each failed assertion,
   its verdict and up to two of the article sentences it was read against.
 - Malformed or cut-off reply: the line blocks. Transport errors propagate.
 
-After the one repair, what still fails is deleted, and a kept line whose line
-before was deleted is settled again, in order. One with a pronoun subject goes
-unread as `antecedent_deleted`: the reader takes the missing name from the
-article and accepts it. One that now opens the story on "The company" goes as
-`opening_lost`. Any other the reader accepted is read behind the line now before
-it, and deleted when refused (`antecedent_deleted`) or when the reply is
-unusable (`reread_failed`).
+The one repair may change only what was complained about: a line without a problem
+comes back as it was written, and so does one that passed before and is blocked
+now (`repair.taken_back` in the detail). A repair that no blocking check asked for
+is kept only when nothing blocks, no line is gone and fewer things are left to
+mend; else the draft stands. What still fails is deleted, and
+a kept line whose line before was deleted is settled again, in order. One with a
+pronoun subject goes unread as `antecedent_deleted`: the reader takes the missing
+name from the article and accepts it. One that now opens the story on "The
+company" goes as `opening_lost`. Any other the reader accepted is read behind the
+line now before it, and deleted when refused (`antecedent_deleted`) or when the
+reply is unusable (`reread_failed`).
 
 A framed story (`Variant.frame`) has one sentence written by code that says whose
 account it is. It is not read. The first line is checked without it, because it
@@ -49,32 +87,39 @@ before it was deleted is not checked again without the frame. That is rare (2 of
 stored framed stories lost their first line), and the frame follows at once.
 
 Up to `config.READER_CONCURRENCY` calls run at once for one story. Answers are
-remembered per article by (line before, line): across the repair round, and in
-the eval harness across a run.
+remembered per article by (line before, line), so a line nobody changed is never
+asked again: across the repair round, and in the eval harness across a run. The
+listener's answers are remembered by the lines heard so far, the follow answers by
+the line, the words and what was heard.
 
 On the record: `verdicts["reader"]` (`ok`, `assertions`, `seconds`; `failure`
-for an unusable reply, `cached` for a remembered one), `reader_reread`, and
-`detail["reading"]` (calls and wall seconds for the story). The harness counts
-them under `reader`. In a mutation run only the mutated line is read, and a line
-that only a failed reply blocked is an error, not a catch.
+for an unusable reply, `cached` for a remembered one), `verdicts["references"]`
+(all of them) and `verdicts["reference"]` (the lost ones), `reader_reread`, and
+`detail["reading"]` (listener and follow calls, reader calls and wall seconds for
+the story). The harness counts them under
+`reader`. In a mutation run only the mutated line is read and nothing is listened
+to, and a line that only a failed reply blocked is an error, not a catch.
 
-The prompt and the schema are pinned by a test. Changing either means measuring
-again. Measured 2026-12-22 on 1,475 lines (`second-reader/c1.jsonl` in the eval
-data on ms1), each one read alone:
+The prompts and schemas are pinned by a test. Changing any means measuring again.
+Measured 2026-12-23, mostly on lines of baseline 9, each read once
+(`docs/eval.md`, "The listener and the reader"):
 
-| Lines | Accepted |
+| Lines | Result |
 | --- | --- |
-| true lines the old judges had deleted | 88 of 88 |
-| true lines only Granite had saved | 109 of 111 |
-| lines baseline 8 shipped | 685 of 695 (six of the 10 refused are clear errors) |
-| true headlines | 51 of 53 |
-| true linking lines | 46 of 50 |
-| real errors from earlier runs | 29 of 82 |
-| planted errors | 15 of 267 |
-| false linking lines written for the test | 0 of 100 |
+| planted errors baseline 9 caught | 126 of 134 refused by the reader alone |
+| false details in a reference, written for a review | 24 of 24 refused |
+| false linking lines written for the test | 19 of 20 refused |
+| shipped lines nobody found wrong | 3 of 328 refused; 47 of 556 flagged for a reference |
+| true lines baseline 9 deleted | 12 of 14 no longer refused |
+| references to the wrong thing that shipped | 19 of 46 flagged |
+| other errors that shipped | 6 of 83 refused, 4 of 35 flagged |
 
-A call takes about 7 seconds. Near its limit the reader can answer the same line
-differently on another call, although the temperature is 0.
+So half of the wrong references pass, and most lost hedges and wrong credits.
+
+A read takes a median of 7 seconds with two calls at once. The whole check of a
+story takes about 105 seconds and writes 1.8 times the tokens it did in baseline
+9. Near its limit the reader can answer the same line differently on another call,
+although the temperature is 0.
 
 # Verifier host
 

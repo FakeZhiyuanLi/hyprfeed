@@ -150,6 +150,9 @@ def test_a_quotation_broken_to_name_its_speaker_is_verbatim():
                   "At no point did it pay anyone. The claims are false.",         # out of order
                   "Contoso follows every law. At no point did it pay a bribe."):  # a changed word
         assert "quote" in quoted(wrong, [1, 2, 3])
+    # The end of a longer sentence is not a sentence of its own.
+    spans[2] = Span(2, "\u201cI would not say the threat is over,\u201d Moss said.")
+    assert "quote" in quoted("The claims are false. The threat is over.", [1, 2])
 
 
 def test_quote_without_speaker_or_words_fails():

@@ -400,6 +400,15 @@ def test_a_fact_listed_twice_is_one_fact():
     assert [(f.id, f.span_ids) for f in got] == [("f1", [1]), ("f2", [2])]
 
 
+def test_of_a_fact_listed_twice_the_copy_that_passed_is_kept(real_checks):
+    text = "The Tern 3 arm costs $4,200."
+    figures = [{"value": "$4,200", "unit": "USD", "name": "Tern 3"}]
+    wrong, right = (fact_item(text, [n], kind="figure", status="n/a", names=["Tern 3"], figures=figures)
+                    for n in (1, 2))
+    got = ex.extract(source(), call=Stub({"facts": [wrong, right]}, {"facts": []}))
+    assert [(f.ok, f.span_ids) for f in got] == [(True, [2])]
+
+
 def test_a_transport_fault_on_the_redraft_keeps_the_first_reply(real_checks):
     wrong = fact_item("Apple says the M5 Ultra is now the most powerful chip in the lineup "
                       "for most things.", [1], kind="claim", names=["Apple", "M5 Ultra"],

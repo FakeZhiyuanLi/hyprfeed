@@ -843,14 +843,12 @@ class Model:
     def __call__(self, purpose, messages, schema, *, name, **kw):
         self.calls.append(name)
         if name == "read":
-            line = messages[-1]["content"].rsplit("\nLine to check: ", 1)[1]
+            line = messages[-1]["content"].rsplit("\nLine to check: ", 1)[1].split("\n")[0]
             ok = line not in REFUTED
-            return {"assertions": [{"assertion": line, "evidence": [1] if ok else [],
-                                    "verdict": "stated" if ok else "not_stated"}]}
-        if name == "decontext":
-            items = json.loads(messages[-1]["content"].split("Items:\n", 1)[1])
-            return {"items": [{"i": it["i"], "standalone": it["sentence"], "kind": "judgment"}
-                              for it in items]}
+            return {"references": [], "assertions": [{"assertion": line, "evidence": [1] if ok else [],
+                                                      "verdict": "stated" if ok else "not_stated"}]}
+        if name == "listen":
+            return {"references": []}
         r = self.repair.pop(0)
         if isinstance(r, Exception):
             raise r
@@ -918,9 +916,10 @@ def test_the_line_before_the_frame_is_checked_without_it(asana):
     line = "After the experience, Asana believes other projects are practical to take on."
     rest = [("Asana removed Enzyme in two weeks with Codex.", ["f1"]),
             ("Asana's migration cost about $12,000.", ["f2"])]
-    out = verify(framed([(line, ["f3"])] + rest), facts, spans, repair=[gateway.BadJSON("x", "{")])
-    assert out.sentences[0].deleted and "speaker_swap" in out.sentences[0].delete_reason
-    assert [s.text.endswith(FRAME) for s in out.sentences] == [False, True, False]
+    out = verify(framed([(line, ["f3"])] + rest), facts, spans)
+    alarms = [[d["check"] for d in s.verdicts["deterministic"] if d["check"] == "speaker_swap"]
+              for s in out.sentences]
+    assert alarms == [["speaker_swap"], [], []]             # the reader answers it
 
 
 def test_under_the_frame_a_publisher_line_may_say_who_believes_it(asana):
@@ -1087,13 +1086,16 @@ def test_the_reader_reads_the_line_without_the_frame():
               "badge reader.")
     ours = "Inventory software was written in two weeks."
     cost = "The software cost about $12,000 last week."
-    read = []
+    read, heard = [], []
 
     def call(purpose, messages, schema, *, name, **kw):
         if name == "read":
             read.append(messages[-1]["content"])
-            verdict = "not_stated" if read[-1].endswith(caused) else "stated"
+            verdict = "not_stated" if read[-1].endswith(f"\nLine to check: {caused}") else "stated"
             return {"assertions": [{"assertion": "a", "evidence": [4], "verdict": verdict}]}
+        if name == "listen":
+            heard.append(messages[-1]["content"])
+            return {"references": []}
         assert name == "repair", name
         raise gateway.BadJSON("x", "{")
 
@@ -1110,7 +1112,9 @@ def test_the_reader_reads_the_line_without_the_frame():
     assert all(t.startswith("Article, published by OpenAI on an unknown date:\n[1] ") for t in read)
     assert third.text == cost and not third.deleted
     assert json.loads(out.detail)["frame"]["sentence"] == 1
+    # The listener hears the frame, behind whatever line comes first.
     assert not any(FRAME in t for t in read)
+    assert {f"Story:\n1. {caused} {FRAME}\n2. {ours}\n3. {cost}", f"Story:\n1. {ours} {FRAME}"} <= set(heard)
 
 
 def test_a_site_that_hosts_other_peoples_posts_takes_no_own_account_frame():

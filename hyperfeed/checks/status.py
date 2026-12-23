@@ -119,6 +119,10 @@ _EXCLUSIONS: dict[str, tuple[str, ...]] = {
 _NEGATION_RE = re.compile(
     r"\b(not|n't|never|no longer|yet to|without|cannot|isn't|aren't|wasn't|"
     r"weren't|hasn't|haven't|hadn't|won't|didn't|doesn't|don't)\b|n't\b", re.I)
+# "Due to" gives a cause as often as a plan: "due to much more variance" deleted
+# a true line in baseline 9. Only before one of these verbs does it accuse a
+# line; whatever follows, it may clear one (_may_be_future).
+_DUE_TO = r"due to(?= (?:be|begin|start|launch|ship|open|arrive|release|go|come|take|end)\b)"
 _FUTURE_MODAL_RE = re.compile(
     r"\b(will|'ll|would|could|may|might|should|shall|to be|set to|expected to|"
     r"plans? to|planning to|going to|scheduled to|due to|aims? to|hopes? to|"
@@ -160,7 +164,7 @@ _ONGOING = (r"(?!\s+(?:continue|keep)\s+(?:to\s+)?(?:work(?:ing)?|"
             r"deliver|bring|make\s+\w+\s+available)\w*))")
 _FUTURE_RE = re.compile(
     r"\b(will" + _ONGOING + r"|won't|going to|plans? to|planning to|set to|expected to|"
-    r"slated|scheduled (to|for)|due (to|in|out|later|next)|arriving|arrives|"
+    r"slated|scheduled (to|for)|" + _DUE_TO + r"|due (in|out|later|next)|arriving|arrives|"
     r"arrive|coming (soon|later|next|in|to|this)|upcoming|forthcoming|"
     r"on track to|aims? to|later this (year|month|week|quarter|spring|summer|"
     r"fall|autumn|winter)|next (week|month|year|quarter|spring|summer|fall|"
@@ -268,6 +272,11 @@ def is_future(text: str) -> bool:
     """Does `text` place something in the future?"""
     t = (text or "").replace("’", "'")
     return bool(_FUTURE_RE.search(t)) or is_scheduled(t)
+
+
+def _may_be_future(text: str) -> bool:
+    """is_future, or a "due to" that may be a plan ("due to hit shops")."""
+    return is_future(text) or "due to" in (text or "").lower()
 
 
 def is_scheduled(text: str) -> bool:
@@ -435,9 +444,9 @@ def preview_conflict(claimed_text: str, span_texts: Iterable[str]) -> str | None
     pm = _PREVIEW_CLAIM_RE.search(claim)
     if not pm or not texts or _NEGATION_RE.search(_window_before(claim, pm.start())):
         return None
-    if status_of(claim) & REALISED or _FUTURE_RE.search(claim) or is_scheduled(claim):
+    if status_of(claim) & REALISED or _may_be_future(claim):
         return None
-    if any(is_future(t) for t in texts):
+    if any(_may_be_future(t) for t in texts):
         return None
     for t in texts:
         for pre in _PRE_RELEASE_RE.finditer(t):
@@ -507,7 +516,7 @@ def status_conflict(claimed_status: str, span_texts: Iterable[str], *,
     src_future = any(is_future(t) for t in texts)
     src_realised = bool(src & REALISED)
 
-    if claim_future and src_realised and not src_future:
+    if claim_future and src_realised and not any(_may_be_future(t) for t in texts):
         cue = _realised_cue(texts)
         return (f"the claim puts it in the future, but the source says it is "
                 f"already out ({cue.strip()!r})")

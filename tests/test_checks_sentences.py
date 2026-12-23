@@ -1486,7 +1486,7 @@ def test_two_names_side_by_side_are_not_a_near_miss():
 def test_a_run_that_drops_or_swaps_a_middle_word_still_blocks(texts, claim):
     texts = ["This article was published by Ars Technica."] + texts
     fact = Fact("f1", texts[1], "event", [1])
-    assert _b7_blocks(texts, [fact], claim) & {"near_miss_name", "name_unsourced"}, claim
+    assert _b7_blocks(texts, [fact], claim) & {"near_miss_name", "name_unsourced", "name_from_elsewhere"}, claim
 
 
 def test_a_shared_place_word_is_not_a_near_miss():
@@ -1814,3 +1814,21 @@ def test_a_first_name_glued_to_a_word_the_citation_never_names_still_blocks():
                 "campaign.", "claim", [4], names=["Brian Schatz"])
     assert _b7_blocks(texts, [fact], "Kao said he helped bankroll Brian Hawaiian's first "
                                      "Senate campaign.")
+
+
+def test_a_name_made_of_the_articles_own_words_is_an_alarm_not_a_veto():
+    """The first two deleted true lines in baseline 9. The reader has the
+    article and answers name_from_elsewhere; a name with a word the article
+    never uses, or another number, is still refused outright."""
+    texts = ["This article was published by BBC News.",
+             "Suren Thiru, chief economist at ICAEW, said prices are rising.",
+             "The US and Israel begin strikes on Iran.",
+             "Gemini Robotics ER 2 is one of 3 models.",
+             "News that the Open AI leaders were in Washington."]
+    for claim, i, check in (("ICAEW Suren Thiru said prices are rising.", 1, "name_from_elsewhere"),
+                            ("US and Israeli strikes on Iran begin.", 2, "name_from_elsewhere"),
+                            ("ICAEW Suren Patel said prices are rising.", 1, "name_unsourced"),
+                            ("OpenAI leaders were in Washington.", 4, "name_from_elsewhere"),
+                            ("ER 3 is one of the models.", 3, "name_unsourced")):
+        got = _b7_blocks(texts, [Fact("f1", texts[i], "event", [i])], claim)
+        assert check in got, (claim, got)

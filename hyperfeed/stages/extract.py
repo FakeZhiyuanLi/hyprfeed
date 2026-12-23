@@ -590,8 +590,12 @@ def extract(source: Source, *, call: Callable = gateway.json_call,
                    outlet=outlet, first_party=first_party, source=source, people=people)
     # The same fact word for word, listed twice (8 of baseline 9's 55 packets)
     # or made so by a redraft, is one fact: offered twice, it is said twice.
-    texts = [f.text for f in out]
-    out = [f for i, f in enumerate(out) if f.text not in texts[:i]]
+    # A copy that passed the checks is the one kept.
+    kept: dict[str, Fact] = {}
+    for fact in out:
+        if fact.text not in kept or fact.ok and not kept[fact.text].ok:
+            kept[fact.text] = fact
+    out = [f for f in out if kept[f.text] is f]
     for fact in out:
         if budget_note is not None:
             fact.checks["span_budget"] = dict(budget_note)

@@ -640,13 +640,17 @@ def _quote_found(quote: str, cited: list[Span]) -> int | None:
     """The first span holding the quote verbatim, or None. An article breaks a
     long quotation to say who is speaking ("... finance laws," said X. "At no
     point ..."), so a quote of several sentences is also verbatim when each
-    whole sentence is, in spans that follow one another. Nothing is cut out
-    of a sentence or between two, so no "not" can go missing."""
+    sentence is, in spans that follow one another, and each after the first
+    begins its span: "The threat is over" is not found in "I would not say the
+    threat is over". That the second span is the same speaker is not checked."""
     where = quotes.quote_in(quote, cited)
     if where is not None:
         return where
-    found = [quotes.quote_in(s, cited) for s in spanizer.split(quote)]
-    if len(found) > 1 and None not in found and all(0 <= b - a <= 1 for a, b in zip(found, found[1:])):
+    parts = spanizer.split(quote)
+    found = [quotes.quote_in(p, cited) for p in parts]
+    texts = {s.id: quotes.canonical(s.text).lower() for s in cited}
+    if len(found) > 1 and None not in found and all(0 <= b - a <= 1 for a, b in zip(found, found[1:])) \
+            and all(texts[i].startswith(quotes.canonical(p).lower()) for p, i in zip(parts[1:], found[1:])):
         return found[0]
     return None
 

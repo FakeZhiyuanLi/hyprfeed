@@ -95,6 +95,21 @@ def _numbers_of(spans: list[Span]) -> list[tuple[int, numbers.Number]]:
             if n.kind in numbers.SOURCE_FIGURE_KINDS]
 
 
+def _words_in_source(name: str, spans) -> bool:
+    """Is every word of the name a word of the article, or the start of one,
+    or the other way round ("Israeli", "Israel")? Not a name with a number:
+    "ER 3" beside "ER 2" is another model, whatever else says 3."""
+    if re.search(r"\d", name):
+        return False
+    has: set[str] = set()
+    for span in spans:
+        words = [w.strip(".,;:!?()[]\"'") for w in names_mod.fold(span.text).lower().split()]
+        has.update(words, map("".join, zip(words, words[1:])))    # "Open AI", "OpenAI"
+    return all(any(w == h or min(len(w), len(h)) >= 5 and (w.startswith(h) or h.startswith(w))
+                   for h in has)
+               for w in names_mod.fold(name).lower().split())
+
+
 def _where(found_ids: set[int], cited: set[int], window_ids: set[int]) -> str:
     if found_ids & cited:
         return "cited"
@@ -284,6 +299,12 @@ def _fact_defects(sentence: Sentence, facts: dict[str, Fact],
             out.append(Defect("near_miss_name", True,
                               f"{name.text!r} is not in the source, which names "
                               f"{miss!r}"))
+        elif not name.weak and _words_in_source(name.text, all_spans):
+            # "ICAEW Suren Thiru" for "Suren Thiru, chief economist at ICAEW",
+            # "Israeli" for "Israel": both deleted a true line in baseline 9.
+            # An alarm, which the reader answers with the article.
+            out.append(Defect("name_from_elsewhere", True,
+                              f"the source has the words of {name.text!r} but not the name"))
         else:
             out.append(Defect("name_unsourced", not name.weak,
                               f"{name.text!r} is not named anywhere in the source"))
