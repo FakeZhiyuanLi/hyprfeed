@@ -728,13 +728,15 @@ def check_fact(fact: Fact, spans: dict[int, Span], *, first_party: bool = False)
         joined = " ".join(cited_texts)
         claimed = list(dict.fromkeys(list(fact.names) + text_names
                                      + [f.name for f in fact.figures if f.name]))
+        # A fact that uses both names has not written one for the other.
+        others = [n for n in there if not names_mod.mentions(fact.text, n)]
         misses, absent = [], []
         for name in claimed:
             full = names_mod.expand(name, known)
             if names_mod.mentions(joined, name) or names_mod.mentions(joined, full) \
                     or any(names_mod.expand(t, known).lower() == full.lower() for t in there):
                 continue
-            miss = names_mod.near_miss(name, there, known=known)
+            miss = names_mod.near_miss(name, others, known=known)
             if miss:
                 misses.append(f"{name!r} is not in the cited spans, which name {miss!r}")
             else:

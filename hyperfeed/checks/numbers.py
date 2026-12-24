@@ -821,6 +821,12 @@ def parse(text: str, unit: str = "") -> Number | None:
     if not found:
         return None
     n = found[0]
+    if unit and not n.unit:
+        # Read as written: "102.1" of "tokens per second" is in tokens, and
+        # "26.4" of "billion parameters" is no small number.
+        whole = numbers_in(f"{text} {unit}")
+        if whole and whole[0].unit and whole[0].span[0] == n.span[0]:
+            return whole[0]
     extra = normalise_unit(unit)
     if extra and not n.unit:
         n = replace(n, unit=extra)
@@ -837,7 +843,7 @@ def normalise_unit(unit: str) -> str:
         return _CURRENCY[u]
     if u.upper() in ("USD", "EUR", "GBP", "JPY", "AUD", "CAD"):
         return u.upper()
-    return _UNIT_WORDS.get(u.lower(), "" if u.isalpha() and u.islower() else u)
+    return _UNIT_WORDS.get(u.lower(), "" if u.replace(" ", "").isalpha() and u.islower() else u)
 
 
 def _as_number(x) -> Number | None:

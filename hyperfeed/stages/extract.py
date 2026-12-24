@@ -137,9 +137,11 @@ Rules:
   sentences do not say.
 - limits lists, in the article's own few words, every hedge and limit on the
   claim: may, could, might, apparently, reportedly, allegedly, expected, plans
-  to, up to, some, about, if; and the test, version, case, group, place or
-  period it holds for, which a heading or a sentence before it may give. All
-  of them go into the text. Another statement is no limit: it is a fact of
+  to, up to, some, about, if; and the test, version, setting, helper, case,
+  group, place or period it holds for. Read the sentences before and after,
+  and the heading: a figure is often qualified in the next sentence. A limit
+  another sentence gives goes into means as well, with that sentence as its
+  span_id. All of them go into the text. Another statement is no limit: it is a fact of
   its own. A fact is never more certain or more general than the article, and
   a count or a result belongs only to the one event, test or thing the
   article gives it for.
