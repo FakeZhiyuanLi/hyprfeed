@@ -1832,3 +1832,17 @@ def test_a_name_made_of_the_articles_own_words_is_an_alarm_not_a_veto():
                             ("ER 3 is one of the models.", 3, "name_unsourced")):
         got = _b7_blocks(texts, [Fact("f1", texts[i], "event", [i])], claim)
         assert check in got, (claim, got)
+
+
+# ------------------------------------------------------------ misspelt names
+
+
+@pytest.mark.parametrize("name, wrong", [
+    ("Transpaerncy Project", ["Transpaerncy"]), ("Srinivsan", ["Srinivsan"]),
+    ("Srinivassan", ["Srinivassan"]), ("Srinivazan", ["Srinivazan"]),
+    ("Transparency Project", []), ("Russian", []), ("Britain", []), ("Marlin", []),
+    ("Projects", []), ("DOT", []),
+])
+def test_a_name_one_slip_from_the_sources_is_misspelt(name, wrong):
+    spans = [Span(1, "The Tech Transparency Project told Hari Srinivasan about Russia and British marlins.")]
+    assert [w for w, _ in sentences._misspelt(name, spans)] == wrong

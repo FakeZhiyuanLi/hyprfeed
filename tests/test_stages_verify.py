@@ -546,7 +546,7 @@ def test_a_memo_handed_in_is_shared_between_variants():
     assert json.loads(out.detail)["reading"]["reads"] == 0
 
 
-@pytest.mark.parametrize("check", ["figure_provenance", "name_unsourced", "status_conflict"])
+@pytest.mark.parametrize("check", ["figure_provenance", "hedge_dropped", "first_person_singular"])
 def test_a_line_another_check_blocks_is_never_read(clean_checks, check):
     clean_checks["bad"][PRICE] = check
     out, model = run(model=Model(repair=NO_REPAIR))
@@ -914,7 +914,8 @@ def test_real_checks_first_draft_fails_and_the_repair_is_rechecked(real_checks):
     fixed = repaired_reply(GOOD, bullets=[{"text": "Harbor Robotics will ship the Tern 3 arm in March.",
                                            "fact_ids": ["f1"]}],
                            headline="Harbor Robotics will ship the Tern 3 arm in March")
-    model = Model(repair=[fixed])
+    model = Model(repair=[fixed], read={"The Tern 3 arm costs $9,999.": False,
+                                        "Harbor Robotics ships the Tern 3 arm in March": False})
     out = vf.verify_variant(real_variant(draft, headline="Harbor Robotics ships the Tern 3 arm in March"),
                             facts, spans, call=model)
     problems = json.loads(model.named("repair")[0]["messages"][-1]["content"]
@@ -1044,41 +1045,43 @@ def test_an_opening_pronoun_is_decided_alone_only_when_it_is_the_subject(text, a
     assert vf.opening_pronoun_alone(text) is alone
 
 
-# ------------------------------------------- the headline's two citations
+# ------------------------------------------------- alarms, not vetoes
 
 
-OUTSIDE = "figure_outside_citation"
+FORGIVEN = ("figure_hedge_dropped", "hedge_dropped", "quote_unsourced", "first_person_singular")
 
 
-def headline_run(monkeypatch, defects, **model):
-    """A headline whose bullet cites f2 and whose opening sentence cites f1;
-    `defects`: cited ids -> the check that blocks it when it cites those."""
-    head = "Harbor Robotics will ship its Tern 3 arm in March"
-
-    def check(sentence, facts, spans, offered=None):
-        name = defects.get(tuple(sentence.fact_ids)) if sentence.text == head else None
-        return [Defect(name, True, "flagged by test")] if name else []
-    monkeypatch.setattr(vf, "_check_sentence", check)
-    v = variant(headline=head, bullets=[(PRICE, ["f2"])],
-                sentences=[(SHIP, "fact", ["f1"]), (PRICE, "fact", ["f2"])])
-    out, m = run(v, model=Model(repair=NO_REPAIR, **model))
-    return json.loads(out.detail)["headline"], ("", head) in m.asked()
+def flagged(monkeypatch, name, **model):
+    """PRICE, spoken second, flagged by the check `name`."""
+    monkeypatch.setattr(vf, "_check_sentence", lambda s, facts, spans, offered=None:
+                        [Defect(name, True, "flagged by test")] if s.text == PRICE else [])
+    out, m = run(variant(sentences=[(SHIP, "fact", ["f1"]), (PRICE, "fact", ["f2"])]),
+                 model=Model(repair=NO_REPAIR, **model))
+    return out.sentences[1], (SHIP, PRICE) in m.asked()
 
 
-def test_a_figure_the_opening_sentence_cites_is_not_out_of_place_in_the_headline(monkeypatch):
-    h, asked = headline_run(monkeypatch, {("f2",): OUTSIDE})
-    assert h["final"] == "pass" and h["cited_as"] == "opening sentence" and asked
-    h, asked = headline_run(monkeypatch, {("f2",): OUTSIDE}, accept=False)
-    assert h["final"] == "fail" and h["blocking"] == ["entailment"] and asked
+@pytest.mark.parametrize("name", sorted(vf.ALARM_CHECKS))
+def test_an_alarm_is_the_readers_to_answer(monkeypatch, name):
+    s, asked = flagged(monkeypatch, name)
+    assert asked and not s.deleted
+    assert s.verdicts["deterministic"][0]["cleared_by"] == "reader"
+    s, asked = flagged(monkeypatch, name, accept=False)
+    assert asked and s.deleted and set(s.verdicts["blocking"]) == {name, "entailment"}
 
 
-@pytest.mark.parametrize("defects", [
-    {("f2",): OUTSIDE, ("f1",): OUTSIDE},          # neither citation has the figure
-    {("f2",): "status_conflict"},                  # any other veto stands
-])
-def test_no_other_citation_answers_a_veto(monkeypatch, defects):
-    h, asked = headline_run(monkeypatch, defects)
-    assert h["blocking"] == [defects[("f2",)]] and "cited_as" not in h and not asked
+def test_a_misspelt_name_asks_for_the_repair_and_never_costs_the_line(real_checks):
+    facts, spans = real_checks
+    slip = [("Harbor Roboitcs will ship its Tern 3 arm in March.", "fact", ["f1"]), *GOOD[1:]]
+    out = vf.verify_variant(real_variant(slip), facts, spans, call=Model(repair=[repaired_reply(GOOD)]))
+    assert out.sentences[0].text == GOOD[0][0] and out.sentences[0].repaired
+    out = vf.verify_variant(real_variant(slip), facts, spans, call=Model(repair=NO_REPAIR * 2))
+    assert out.sentences[0].text == slip[0][0] and not out.sentences[0].deleted
+
+
+@pytest.mark.parametrize("name", FORGIVEN)
+def test_what_the_reader_forgives_stays_a_veto(monkeypatch, name):
+    s, asked = flagged(monkeypatch, name)
+    assert s.deleted and s.verdicts["blocking"] == [name] and not asked
 
 
 # ------------------------------------------------------------ orphaned openers

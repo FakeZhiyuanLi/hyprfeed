@@ -3,10 +3,10 @@
 One round (_check_round; verify_variant runs at most two):
 
   1. Deterministic checks on the headline (as a fact sentence citing the
-     bullets' facts, or the opening sentence's when only the place of a figure
-     is wrong), every bullet and every spoken sentence: checks.sentences,
+     bullets' facts), every bullet and every spoken sentence: checks.sentences,
      checks.credit, checks.spoken, and checks.prose on the whole story. An
-     opening sentence with a pronoun subject blocks here too.
+     opening sentence with a pronoun subject blocks here too. Most of what they
+     find is an alarm for the reader (ALARM_CHECKS), not a verdict.
   2. The reader (_Reader), the only model that can block a line: the writer's
      model, reasoning on, with the WHOLE article as numbered sentences, the
      line and the line spoken before. It judges the line word for word: every
@@ -37,8 +37,8 @@ A story told from one party's own account is spoken under a fixed frame
 sentence (Variant.frame): credit checks read each line with it in force, the
 reader reads the line as written, and both the listener and the episode hear
 the frame after the first fact sentence that survives deletion. Advisory
-defects are recorded and delete nothing; name_dropped and a lost reference
-also ask for the repair.
+defects are recorded and delete nothing; name_dropped, name_misspelt and a lost
+reference also ask for the repair.
 
 Correctness fails CLOSED: an unusable reply blocks the lines it was for, and a
 story-level defect that names no sentence drops the story. Transport errors
@@ -197,7 +197,7 @@ def _spoken_defects(sentence: Sentence, facts: dict[str, Fact], *,
 
 
 # Advisory defects that ask for the repair all the same.
-_REPAIR_CHECKS = ("name_dropped",)
+_REPAIR_CHECKS = ("name_dropped", "name_misspelt")
 
 
 # ------------------------------------------------------------ fix7/frame
@@ -342,7 +342,6 @@ class _Unit:
     part: str                  # "headline" | "bullet" | "sentence"
     sentence: Sentence
     defects: list[dict] = field(default_factory=list)  # blocking only
-    opening_fact_ids: list[str] = field(default_factory=list)  # headline: what it may restate
 
     @property
     def label(self) -> str:
@@ -644,11 +643,18 @@ READER_SCHEMA = {
 }
 
 # The blocking checks the reader may clear. Each is an alarm, not a veto: it
-# asks whether a name or a speaker is the article's, and the reader has the
-# article. Baseline 8 lost 16 true lines to the first ("Governor Newsom"),
-# baseline 9 one to the second ("Top", from a book title); of the 33 planted
-# errors only these two had caught, the reader refuses 32.
-ALARM_CHECKS = frozenset({"name_from_elsewhere", "speaker_swap"})
+# asks whether a name, a figure, a speaker or a status is the article's, and
+# the reader has the article. A check is here because both sides were measured
+# (docs/eval.md, "Alarms, not vetoes"): what it flags in real drafts is mostly
+# true ("DOT", "one hour and 47 minutes"), and the reader refuses the errors it
+# was built for. What the reader forgives stays a veto: a dropped hedge, a
+# changed quotation, a narrator who says "I". It also reads past a misspelt
+# name, which name_misspelt sends to the repair.
+ALARM_CHECKS = frozenset({
+    "name_from_elsewhere", "name_unsourced", "near_miss_name",
+    "figure_unsourced", "figure_outside_citation", "year_unsourced",
+    "speaker_swap", "quote_speaker", "quote_outside_citation", "attribution_unbound",
+    "hedge_upgrade", "status_conflict"})
 _PUBLISHED_BY_RE = re.compile(r"\bpublished by (.+)\.$")
 # What a refusal shows the repair: per failed assertion, this many of the
 # article sentences it pointed to, each cut at this many characters.
@@ -895,11 +901,6 @@ def _deterministic(u: _Unit, facts: dict[str, Fact], spans: dict[int, Span], *,
     return det
 
 
-def _vetoes(det: list[dict]) -> set[str]:
-    """The checks that block a line whatever the reader says."""
-    return {d["check"] for d in det if d["blocking"]} - ALARM_CHECKS
-
-
 def _check_round(units: list[_Unit], facts: dict[str, Fact], spans: dict[int, Span], *,
                  call: Callable, reader: _Reader, round_no: int,
                  offered: list[str] | None = None, published: str = "",
@@ -917,15 +918,6 @@ def _check_round(units: list[_Unit], facts: dict[str, Fact], spans: dict[int, Sp
                   speaking=runs.get(u.sentence.idx, ""))
         det = _deterministic(u, facts, spans, **kw)
         verdicts: dict[str, Any] = {"round": round_no}
-        if u.opening_fact_ids and _vetoes(det) == {"figure_outside_citation"}:
-            # The figure is in the article, only not where the bullets cite: a
-            # headline restates the opening sentence, whose facts may give it.
-            # Any other veto stands.
-            other = _Unit("headline", Sentence(0, u.sentence.text, "fact", u.opening_fact_ids))
-            again = _deterministic(other, facts, spans, **kw)
-            if not _vetoes(again):
-                u.sentence, det = other.sentence, again
-                verdicts["cited_as"] = "opening sentence"
         u.sentence.verdicts = {**verdicts, "deterministic": det}
         if frame_party and u.part == "sentence" and u.sentence.type == "fact":
             u.sentence.verdicts["speaking"] = runs.get(u.sentence.idx) or frame_party
@@ -1264,17 +1256,8 @@ def _better(drafted: list[_Unit], units: list[_Unit], story_level: list[dict]) -
 # ------------------------------------------------------------------ entry
 
 
-def opening_fact_ids(variant: Variant) -> list[str]:
-    """The facts the first spoken fact sentence cites: what a headline
-    restates."""
-    first = next((s for s in variant.sentences
-                  if s.type == "fact" and s.fact_ids and not s.deleted), None)
-    return list(first.fact_ids) if first else []
-
-
 def _units(variant: Variant) -> list[_Unit]:
-    head = headline_sentence(variant)
-    units = [_Unit("headline", head, opening_fact_ids=opening_fact_ids(variant))]
+    units = [_Unit("headline", headline_sentence(variant))]
     units += [_Unit("bullet", b) for b in variant.bullets]
     units += [_Unit("sentence", s) for s in variant.sentences]
     return units

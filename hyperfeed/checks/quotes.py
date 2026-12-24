@@ -10,7 +10,9 @@ What IS forgiven, because none of it is a word: typography (publishers write
 marks themselves, punctuation at the quote's edges (a quote trimmed at a
 clause boundary and closed with a period is ordinary journalism), the case
 of the FIRST letter (a quote that opens a sentence is capitalised), and
-marked elisions ("..." and "[...]"), whose pieces must then appear in order.
+marked elisions ("..." and "[...]"), whose pieces must then appear in order,
+and the brackets around the source's own insertion ("here [at the palace]"),
+which nobody can say aloud.
 v1 lost 22 real quotes to a raw substring check that forgave none of this.
 
 Nothing else is forgiven: one different word and the quote is not in the
@@ -93,8 +95,8 @@ def quote_in_text(quote: str, text: str) -> bool:
     pieces = pieces_of(quote)
     if not pieces:
         return False
-    hay = canonical(text)
-    return _pieces_in(hay, pieces, 0, first=True)
+    return any(_pieces_in(canonical(t), pieces, 0, first=True)
+               for t in dict.fromkeys((text or "", re.sub(r"\[([^\]]*)\]", r"\1", text or ""))))
 
 
 def _pieces_in(hay: str, pieces: list[str], pos: int, *, first: bool) -> bool:

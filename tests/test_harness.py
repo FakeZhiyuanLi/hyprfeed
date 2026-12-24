@@ -217,7 +217,7 @@ def test_mutation_recall_is_computed_per_class_and_catcher(evaldir):
     assert len(muts) >= 3 and len({m["cls"] for m in muts}) == len(muts)
     swap = next(m for m in muts if m["cls"] == "figure_swap")
     assert swap["caught"] is True and swap["mutated"] != swap["original"]
-    assert "deterministic" in swap["caught_by"]
+    assert swap["caught_by"] == ["model"]      # the figure check raises the alarm, the reader refuses
     m = files.read_json(run_dir / "summary.json")["metrics"]["mutations"]
     fs = m["by_class"]["figure_swap"]
     assert fs["n"] >= 1 and fs["recall"] == round(fs["caught"] / fs["n"], 4)

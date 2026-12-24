@@ -1038,8 +1038,12 @@ def test_a_time_asks_for_no_repair_and_never_costs_a_line(asana):
     def call(purpose, messages, schema, *, name, **kw):
         seen.append((name, messages[-1]["content"]))
         return model(purpose, messages, schema, name=name, **kw)
-    v = framed([("Asana removed Enzyme in nine weeks with Codex.", ["f1"]), (TIMED, ["f2"]), moss])
-    out = vf.verify_variant(v, facts, spans, call=call)
+    nine = "Asana removed Enzyme in nine weeks with Codex."
+    REFUTED.add(nine)
+    try:
+        out = vf.verify_variant(framed([(nine, ["f1"]), (TIMED, ["f2"]), moss]), facts, spans, call=call)
+    finally:
+        REFUTED.discard(nine)
     assert [s.text for s in out.sentences] == [OPENED + " " + FRAME, TIMED, moss[0]]
     asked = [c for n, c in seen if n == "repair"]
     assert len(asked) == 1 and "deictic" not in asked[0] and "later day" not in asked[0]

@@ -78,3 +78,10 @@ def test_explain_miss_names_the_divergence():
     why = explain_miss("I think it's part of a series of rules", SPANS[0].text)
     assert "[series]" in why
     assert "no part" in explain_miss("Totally invented words", SPANS[0].text)
+
+
+def test_the_sources_bracketed_insertion_may_be_said_aloud():
+    text = "Gawlas said: \u2018It\u2019s my second win here [at Alexandra Palace] in four years.\u2019"
+    assert quote_in_text("my second win here at Alexandra Palace in four years", text)
+    assert quote_in_text("my second win here [...] in four years", text)
+    assert not quote_in_text("my second win here at Wembley in four years", text)
