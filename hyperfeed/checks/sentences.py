@@ -73,17 +73,26 @@ from hyperfeed.checks import names as names_mod
 from hyperfeed.checks import numbers, prose, quotes, status
 from hyperfeed.checks.facts import BLOCKING_FACT_CHECKS
 from hyperfeed.checks.prose import Defect
+from hyperfeed.checks.spoken import has_pronoun_subject
 from hyperfeed.records import BYLINE_SPAN_ID, SENTENCE_TYPES, Fact, Sentence, Span
 
 __all__ = ["Defect", "check_sentence", "quoted_in"]
 
-_QUOTED_RE = re.compile(r"[“\"]([^”\"]+)[”\"]|‘(.+?)’(?![A-Za-z])")
+# The writer mostly quotes with straight single marks, and until baseline 10
+# those were never read: "Kimmel said, 'It's so wild that OpenAI is begging ...'"
+# aired where he said "these companies". The mark is also an apostrophe ('90s,
+# workers'), so it opens a quotation only before a letter, and only a passage
+# of four words or more counts. One cut short at "the workers'" is still the
+# speaker's own words, so it passes.
+_QUOTED_RE = re.compile(
+    r"[“\"]([^”\"]+)[”\"]|‘(.+?)’(?![A-Za-z])"
+    r"|(?<![\w'’])'(?!(?:til|tis|twas|cause|em|n)\b)(?=[A-Za-z])"
+    r"((?:[^'\s]|(?<=\w)'(?=\w))+(?:\s+(?:[^'\s]|(?<=\w)'(?=\w))+){3,})'(?!\w)")
 
 
 def quoted_in(text: str) -> list[str]:
     """The quoted passages in a sentence."""
-    return [(a or b).strip() for a, b in _QUOTED_RE.findall(text or "")
-            if (a or b).strip()]
+    return [q.strip() for q in ("".join(m) for m in _QUOTED_RE.findall(text or "")) if q.strip()]
 
 
 def _window_ids(cited: set[int], spans: dict[int, Span], window: int) -> set[int]:
@@ -323,7 +332,9 @@ def _fact_defects(sentence: Sentence, facts: dict[str, Fact],
         speakers = [f.speaker for f in cited_facts if f.speaker and f.quote
                     and (quotes.quote_in_text(q, f.quote)
                          or quotes.quote_in_text(f.quote, q))]
-        if speakers and sentence_names and not any(
+        # A sentence credited to a pronoun ("He said the G20 was 'a very Trumpy
+        # affair'") names no speaker to compare; who "he" is, the reader judges.
+        if speakers and sentence_names and not has_pronoun_subject(text) and not any(
                 names_mod.speaker_named(sp, n) for sp in speakers
                 for n in sentence_names):
             out.append(Defect("quote_speaker", True,

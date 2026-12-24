@@ -419,6 +419,9 @@ def test_references_go_to_the_line_that_has_their_words():
     ], lines)
     assert got == [(), (("It", "the arm"),),
                    (("it", "Harbor"), ("The firm's", "Harbor"), ("The firm\u2019s rivals", "nothing"))]
+    # The words of a quotation are the speaker's: nothing is asked of them.
+    quote = "Lee said, 'It worries me that these firms are begging for rules.'"
+    assert vf.references_by_line([ref(1, "these firms", "Harbor")], [quote]) == [()]
     # A meaning the line itself gives needs no story: the name may be the wrong one.
     line = "Verge says it leads its rivals."
     assert vf.references_by_line([ref(1, "it", "Verge (line 1)"), ref(1, "its", "Verge\u2019s"),

@@ -1811,6 +1811,24 @@ Labels: `labels/baseline10-deletions.jsonl`, `-errors.jsonl`, `-repairs.jsonl` a
 **Next.** Compare writers before anything else: reasoning on, the whole article in
 view, a plan first. Then limit the reference repair, never inside quotation marks.
 
+## Quotations in straight single marks (2026-12-23)
+
+The writer mostly quotes with plain ' marks. The verbatim check read only " and
+curly marks, so a changed word inside '...' was left to the reader, which mends
+it. Found through baseline 10's repairs, which put "OpenAI is" into a line of
+Jimmy Kimmel's.
+
+A passage of four words or more between plain single marks is now a quotation
+(`checks/sentences.py`). Over the 2,831 stored lines of all runs that hold such a
+mark it adds seven blocking findings. Six are real: "our country" given as "the
+country", "force us" as "force people", "our discipline" as "the discipline",
+Kimmel's line twice, and a softened version of what Trump said in place of his
+words. The seventh was an old fault in the speaker rule, which took a name beside a
+pronoun ("He said the G20 was ...") for the speaker. It no longer fires on a line
+whose subject is a pronoun.
+
+Words inside a quotation are also no longer sent to repair as a lost reference.
+
 ## Tests
 
 ```sh

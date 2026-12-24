@@ -481,10 +481,12 @@ def references_by_line(found: Sequence[dict], lines: Sequence[str], frame: str =
     mean). A reference goes to the line that has its words, the nearest one to
     the number given (the numbers slip by one now and then), and nowhere when
     no line has them. Left out are words that point at nothing, a "nothing" the
-    line does not need, a word of the frame ("That" is the account it names),
+    line does not need, a word of the frame ("That" is the account it names), a
+    word inside a quotation (the speaker's, which no repair may change),
     and a meaning the line itself gives: with "it" given
     as "Verge", the name planted in that same line, the reader called the
     pronoun lost and read OpenAI for both."""
+    from hyperfeed.checks import sentences as sentence_checks
     out: list[list] = [[] for _ in lines]
     bare = [f" {_bare(text)} " for text in lines]
     framed = frame_place(lines) if frame else -1
@@ -501,6 +503,8 @@ def references_by_line(found: Sequence[dict], lines: Sequence[str], frame: str =
                 or heard == _NOTHING and ref["verdict"] == HEARD_CLEAR:
             continue
         n = min(at, key=lambda n: abs(n + 1 - ref["line"]))
+        if any(f" {words} " in f" {_bare(q)} " for q in sentence_checks.quoted_in(lines[n])):
+            continue
         if f" {_bare(heard)} " not in bare[n]:
             out[n].append((ref["words"], heard))
     return [tuple(dict.fromkeys(refs)) for refs in out]

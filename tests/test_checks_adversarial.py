@@ -311,6 +311,30 @@ def test_a_quote_with_its_speaker_or_a_pronoun_passes():
     assert ("quote_speaker", True) not in found("He said: “We are not done.”", ["fq"])
 
 
+def test_words_changed_inside_straight_single_marks_are_blocking():
+    """Baseline 10: Kimmel's "these companies are begging" aired as 'OpenAI is
+    begging'; the check read double and curly marks only."""
+    assert ("quote_unsourced", True) in found("Pichai said, 'We are nearly done with this.'", ["fq"])
+    assert ("quote_unsourced", True) not in found("Pichai said, 'We are not done.'", ["fq"])
+
+
+def test_a_name_that_is_no_speaker_beside_a_pronoun_is_no_wrong_speaker():
+    """"He said the G20 was 'a very Trumpy affair ...'" was read as crediting G20."""
+    assert ("quote_speaker", True) not in found("He told Google, 'We are not done.'", ["fq"])
+    assert ("quote_speaker", True) in found("Sam Bankman-Fried said, 'We are not done.'", ["fq"])
+
+
+def test_an_apostrophe_opens_no_quotation():
+    from hyperfeed.checks.sentences import quoted_in
+    for text in ("The workers' pay and the bosses' pay both rose last year.",
+                 "It ran from the '90s until the workers' strike.",
+                 "They held out 'til the last of the miners' leaders left.",
+                 "He called it a 'sovereignty index' and Smith's 'own small joke'."):
+        assert quoted_in(text) == [], text
+    assert quoted_in("He said, 'It's the workers who won't pay for it.' She left.") == \
+        ["It's the workers who won't pay for it."]
+
+
 def test_an_elided_negation_in_a_sentence_quote_is_blocking():
     d = found("Pichai said: “We are ... done.”", ["fq"])
     assert ("quote_unsourced", True) in d
