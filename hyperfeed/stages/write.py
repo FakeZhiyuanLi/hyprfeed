@@ -89,12 +89,13 @@ def _optional(call: Callable, *args, **kw) -> tuple[dict | None, str]:
         return None, f"{getattr(exc, 'kind', 'error')}: {type(exc).__name__}"
 
 
-# {ceiling}: the sentence ceiling the schema enforces (max_sentences). A writer
-# not told it wrote into the wall: 16 of 24 trial drafts stopped at sentence 14,
-# some in the middle of the story.
+# {listener}: what the listener knows, by kind (LISTENER). {ceiling}: the
+# sentence ceiling the schema enforces (max_sentences). A writer not told it
+# wrote into the wall: 16 of 24 trial drafts stopped at sentence 14, some in the
+# middle of the story.
 SYSTEM_PROMPT = """\
 You write one story of a spoken morning news briefing. The listener is busy
-and smart, knows nothing about this story, and hears it once.
+and smart, {listener}, and hears you once.
 
 You receive the article as numbered sentences, and a list of checked facts from
 it. Read the whole article first and decide what the story is: what happened,
@@ -121,16 +122,17 @@ The telling:
   said aloud. Name people and things so that every it, they and the is clear.
 
 The truth:
-- Everything you say rests on the facts you cite in fact_ids. The article is
-  there so that you understand them; a claim that no fact carries is left out.
+- Everything you say rests on the facts you cite in fact_ids: cite every fact
+  that a name or figure in the line comes from. The article is there so that you
+  understand them; a claim that no fact carries is left out.
 - Names, figures, dates and quotations exactly as the facts have them, with
   their hedges and limits, and with the status they have: planned is not done.
 - A claim, a promise, an opinion or a self-reported result belongs to whoever
   makes it. Say whose it is when that voice starts, and again when the speaker
   changes, not in every sentence between. What the article reports as its own
-  finding needs no credit.
-- An accusation comes with the answer to it, and a disputed claim with what the
-  article sets against it.
+  finding is said plainly; credit no one the cited fact does not credit.
+- An accusation names who makes it in its own sentence and comes with the answer
+  to it, and a disputed claim comes with what the article sets against it.
 - Add no judgment, cause or significance of your own. A sentence that links two
   things, sums up or concludes is a claim too: write it only when the article
   makes that link or draws that conclusion, as firmly as the article does, and
@@ -143,15 +145,19 @@ The truth:
 
 The page: headline, one line of at most 120 characters with the main fact, its
 hedge and its owner; bullets, at most three, each able to stand alone. Sentence
-type is fact for anything that says something happened or is so; context or
-transition only for a line that claims nothing.
+type is fact for any line that cites a fact or carries a name, a figure or a
+quotation; context or transition only for a line that claims nothing.
 """
+
+LISTENER = {"full": "knows nothing about this story",
+            "update": "has heard this story in an earlier edition"}
 
 UPDATE_RULES = """\
 This is an UPDATE: the listener already heard this story in an earlier
 edition. Say what is new since then. Facts marked recap are from the earlier
 edition; cite at most one of them, only to remind the listener what came
-before.
+before. The article may tell old and new together: the facts not marked recap
+are the new part.
 """
 
 def max_sentences(n_facts: int) -> int:
@@ -167,11 +173,12 @@ def article_text(source: Source | None) -> str:
     return "Article:\n" + "\n".join(f"[{s.id}] {s.text}" for s in source.spans) + "\n\n"
 
 
-def _messages(n_facts: int, source: Source | None, user: str) -> list[dict]:
-    """Every call of the writer, the two repairs included: the brief with this
-    story's sentence ceiling, then the article, then the request."""
-    return [{"role": "system",
-             "content": SYSTEM_PROMPT.replace("{ceiling}", str(max_sentences(n_facts)))},
+def _messages(n_facts: int, kind: str, source: Source | None, user: str) -> list[dict]:
+    """Every call of the writer, the two repairs included: the brief for this
+    kind and this story's sentence ceiling, then the article, then the request."""
+    brief = SYSTEM_PROMPT.replace("{ceiling}", str(max_sentences(n_facts))) \
+        .replace("{listener}", LISTENER[kind])
+    return [{"role": "system", "content": brief},
             {"role": "user", "content": article_text(source) + user}]
 
 
@@ -653,7 +660,7 @@ def _repair_page(reply: dict, problems: list[str], offered: list[Fact], ids: lis
     facts = {f.id: f for f in offered}
     page = {"headline": reply["headline"], "bullets": reply["bullets"]}
     # The page is read alone, without the source sentence: no Source line here.
-    messages = _messages(len(ids), source, user_prompt(title, kind, offered, recap)
+    messages = _messages(len(ids), kind, source, user_prompt(title, kind, offered, recap)
                          + "\n\n" + PAGE_REPAIR + "\nCurrent page: " + json.dumps(page)
                          + "\nReasons: [" + "; ".join(problems) + "]")
     fixed, fault = _optional(call, PURPOSE, messages, page_schema(ids), name="write_page")
@@ -749,7 +756,7 @@ def _repair_credits(reply: dict, offered: list[Fact], title: str, kind: str,
     if missing:
         reasons.append(f"added: the story airs an allegation and gives no response; facts "
                        f"{', '.join(missing)} carry the response")
-    messages = _messages(len(offered), source, user_prompt(title, kind, offered, recap, source)
+    messages = _messages(len(offered), kind, source, user_prompt(title, kind, offered, recap, source)
                          + "\n\n" + CREDIT_REPAIR + "\nStory:\n" + numbered
                          + "\nReasons: [" + "; ".join(reasons) + "]")
     schema = credit_schema(sorted(problems), response_ids=missing, n_sentences=len(sentences))
@@ -758,8 +765,8 @@ def _repair_credits(reply: dict, offered: list[Fact], title: str, kind: str,
         return dict(reply, _credit_fault=f"credit repair not run ({fault})"), problems, missing
     for item in fixed.get("sentences", []):
         i = item["index"]
-        if i not in problems:
-            continue
+        if i not in problems or not spoken.ends_as_sentence(item["text"]):
+            continue        # a rewrite cut mid-sentence is no repair
         trial = [dict(x) for x in sentences]
         trial[i]["text"] = item["text"].strip()
         after = line_problems(trial, facts, party, speakers, framed)
@@ -809,7 +816,7 @@ def write_variant(story_id: str, kind: str, facts: list[Fact], *, title: str,
         return Variant(story_id, kind, [], dropped="thin", detail="no checked facts to offer")
     recap = set(recap_fact_ids) & set(ids) if kind == "update" else set()
     schema = variant_schema(ids)
-    messages = _messages(len(ids), source, user_prompt(title, kind, offered, recap, source))
+    messages = _messages(len(ids), kind, source, user_prompt(title, kind, offered, recap, source))
     frame, party = spoken.story_frame(source)
     faults: list[str] = []
     for attempt in range(1, WRITE_ATTEMPTS + 1):

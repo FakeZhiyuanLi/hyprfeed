@@ -236,6 +236,7 @@ def config_snapshot() -> dict:
             "extract.SYSTEM_PROMPT": _sha(extract_stage.SYSTEM_PROMPT),
             "write.SYSTEM_PROMPT": _sha(write_stage.SYSTEM_PROMPT),
             "write.UPDATE_RULES": _sha(write_stage.UPDATE_RULES),
+            "write.LISTENER": _sha(json.dumps(write_stage.LISTENER, sort_keys=True)),
             "verify.REPAIR_SYSTEM": _sha(verify_stage.REPAIR_SYSTEM),
             "verify.READER_SYSTEM": _sha(verify_stage.READER_SYSTEM),
             "verify.LISTENER_SYSTEM": _sha(verify_stage.LISTENER_SYSTEM),

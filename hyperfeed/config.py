@@ -50,8 +50,9 @@ QWEN4 = "Qwen4-35B-A3B-oQ3e-mtp"
 # Qwen4 reasons by default and bills reasoning as output: an enum probe took 107
 # tokens (95 reasoning) and 12.3 s with it, 8 tokens and 0.5 s without, schema
 # enforced both ways (M0 probe, 2026-12-16). Reasoning is OFF except for rank,
-# where v1 measured that turning it off reorders the ranking, and read. The M1 eval
-# harness decides each purpose; max_tokens is sized for reasoning where it is on.
+# where v1 measured that turning it off reorders the ranking, and for write, read
+# and confirm, measured one by one (docs/eval.md). The M1 eval harness decides each
+# purpose; max_tokens is sized for reasoning where it is on.
 NO_THINKING = {"enable_thinking": False}
 
 PURPOSES: dict[str, Purpose] = {
@@ -79,9 +80,9 @@ PURPOSES: dict[str, Purpose] = {
 # Transport policy. The timeout is per HTTP attempt; the budget is absolute per
 # call and is the only retry loop (no SDK retries underneath it).
 # Per HTTP attempt. oMLX sends nothing until a non-streamed reply is done, so
-# this is a wall clock per attempt: 8,192 tokens at the ~29 tok/s measured
-# under shared load is ~280 s, and 600 s leaves room for a slow night.
-REQUEST_TIMEOUT_SECONDS = 600.0
+# this is a wall clock per attempt: the writer's 16,000 tokens at the ~29 tok/s
+# measured under shared load is ~550 s, and 900 s leaves room for the queue.
+REQUEST_TIMEOUT_SECONDS = 900.0
 CALL_ATTEMPT_BUDGET = 3
 BACKOFF_BASE_SECONDS = 2.0
 BACKOFF_CAP_SECONDS = 30.0

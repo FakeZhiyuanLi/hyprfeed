@@ -1885,6 +1885,17 @@ What changed in the code:
   which closed the JSON string, and "will now focus on the implications of" was
   read as whole and shipped. Four lines of that one story were cut this way.
 
+Two reviews of the change, before any baseline, found eight things, each confirmed
+by a second reader; all are fixed. The trial had written only first tellings, and
+the brief told the writer of an update that the listener "knows nothing about this
+story". Four clauses now state what the checks already enforce, because drafts of
+the trial lost lines to each: cite every fact a name or figure comes from; credit no
+one the fact does not credit; an accusation names its maker in its own sentence; a
+line with a name, a figure or a quotation is a fact line. A cut line is matched to
+the draft by how it starts, since "Gough said:" is more like any short line than
+like the quotation it was cut from. These clauses were not in the blind trial;
+baseline 11 is their test.
+
 Still open: a story that opens on a denial of something it never introduced (an
 opinion column), "the country" with no country named, and errors that come from the
 facts and so appear in every version.

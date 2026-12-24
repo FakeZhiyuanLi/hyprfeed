@@ -487,12 +487,34 @@ def test_every_writer_call_carries_the_article_and_this_storys_ceiling():
     assert stub.calls[0]["schema"]["properties"]["sentences"]["maxItems"] == 8
 
 
+def test_the_brief_says_what_the_listener_already_knows():
+    for kind, knows, other in (("full", "knows nothing about this story", "earlier edition"),
+                               ("update", "has heard this story in an earlier", "knows nothing")):
+        stub = Stub(reply())
+        wr.write_variant("s1", kind, FACTS, title="T", call=stub)
+        system = " ".join(stub.calls[0]["messages"][0]["content"].split())
+        assert knows in system and other not in system and "{" not in system
+
+
+def test_a_credit_rewrite_cut_at_a_quotation_mark_is_not_used():
+    draft = reply(sentences=reply()["sentences"][:1] + [
+        {"text": "The arm is the safest machine on any shop floor.", "type": "fact", "fact_ids": ["f4"]}])
+    for text, kept in (("Ada Moss said the arm is", draft["sentences"][1]["text"]),
+                       ("Ada Moss said it is the safest on any shop floor.",) * 2):
+        stub = Stub(draft, {"sentences": [{"index": 1, "text": text}]})
+        v = wr.write_variant("s1", "full", FACTS, title="T", call=stub)
+        assert stub.calls[1]["name"] == "write_credit" and v.sentences[1].text == kept
+
+
 def test_the_brief_keeps_the_rules_no_check_can_enforce():
     low = " ".join(wr.SYSTEM_PROMPT.lower().split())
     for rule in ("rests on the facts you cite", "a claim that no fact carries is left out",
                  "with their hedges and limits", "planned is not done",
                  "say whose it is when that voice starts, and again when the speaker changes",
-                 "an accusation comes with the answer to it",
+                 "cite every fact that a name or figure in the line comes from",
+                 "credit no one the cited fact does not credit",
+                 "an accusation names who makes it in its own sentence and comes with the answer",
+                 "fact for any line that cites a fact or carries a name, a figure or a quotation",
                  "add no judgment, cause or significance of your own",
                  "the programme speaks it right after your first sentence"):
         assert rule in low, rule

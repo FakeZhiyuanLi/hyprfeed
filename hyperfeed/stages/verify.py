@@ -1164,9 +1164,10 @@ def _repair(variant: Variant, facts: dict[str, Fact], spans: dict[int, Span],
 def _undo_cuts(before: Variant, after: Variant) -> list[dict]:
     """A repaired line that stops mid-sentence (checks.spoken.ends_as_sentence)
     is a failed repair: the reply's string ended at a quotation mark. The
-    draft's line it stands for, the one most like it, comes back with its
-    citations for the next round to check, unless the reply carries that line
-    too. A bullet whose own draft had no full stop is not cut. The reader
+    draft's line it stands for, the one that starts most like it, comes back
+    with its citations for the next round to check, unless the reply carries
+    that line too. Whole lines are not compared: "Gough said:" is more like any
+    short line than like the long quotation it was cut from. A bullet whose own draft had no full stop is not cut. The reader
     cannot be left to see this: it read "will now focus on the implications of"
     as the whole sentence and passed it. Changes `after`; returns what it undid."""
     from hyperfeed.checks import spoken
@@ -1176,7 +1177,8 @@ def _undo_cuts(before: Variant, after: Variant) -> list[dict]:
         new = getattr(after, part)
         for s in new:
             if s.repaired and old and not spoken.ends_as_sentence(s.text):
-                was = max(old, key=lambda o: difflib.SequenceMatcher(None, o.text, s.text).ratio())
+                was = max(old, key=lambda o: (difflib.SequenceMatcher(
+                    None, o.text[:len(s.text)], s.text).ratio(), -abs(o.idx - s.idx)))
                 if spoken.ends_as_sentence(was.text):
                     out.append({"where": f"{part[:-1]} {s.idx}", "text": s.text})
                     if any(x is not s and x.text == was.text for x in new + kept):

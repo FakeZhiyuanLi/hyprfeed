@@ -1250,6 +1250,13 @@ def test_a_repaired_line_cut_at_a_quotation_mark_gives_way_to_the_drafts():
     after = story(first, whole, cut, repaired={2})
     vf._undo_cuts(story(first, whole), after)
     assert [s.text for s in after.sentences] == [first, whole]
+    # Cut early: the stub is shorter than a neighbour it resembles, which the
+    # repair changed as well. The denial comes back, and nothing is said twice.
+    short, new = "Inacay said the senator returned the money.", "Inacay said Schatz returned it in 2020."
+    denial = "Inacay also said: \u201cAt no point has Senator Schatz ever discussed or agreed to it.\u201d"
+    after = story(new, "Inacay also said:", repaired={0, 1})
+    vf._undo_cuts(story(short, denial), after)
+    assert [s.text for s in after.sentences] == [new, denial]
     # A whole repaired line stays, and so does a bullet drafted without a full stop.
     after = story(first, "He will study self-improving AI.", repaired={1}, bullets=["Harbor ships it now"])
     before = story(first, whole, bullets=["Harbor ships it in March"])
