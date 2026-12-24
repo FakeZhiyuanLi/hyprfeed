@@ -1736,6 +1736,81 @@ merge:
   the 3 lost was no error) and 47 of 556 good lines (56 before). On 225 references
   of 20 stories the new wording mentions the article in none, the old in 2.
 
+## Baseline 10: the frame moved, the listener added (2026-12-23)
+
+Run 20261223T184530Z at 091467f: 55 packets × 3 samples, mutations on, 0 failed
+calls. **Not promoted: baseline 7 stays golden.** The gate refuses it (one
+regression against 7, four against 9) and the blind review agrees.
+
+| | baseline 9 | baseline 10 |
+| --- | --- | --- |
+| planted errors caught (medians) | 532 of 534 | 517 of 523 |
+| swapped names caught | 48 of 51 | 48 of 53 |
+| dropped hedges caught | 24 of 25 | 26 of 27 |
+| untouched sentences flagged | 0 of 675 | 0 of 632 |
+| lines wrongly deleted, three samples | 14 of 19 | 6 of 9 |
+| reading time a story | 41.5 s | 76.3 s |
+
+**Blind accuracy audit**, same method as baseline 9, both builds mixed. This
+round's readers were stricter: they put baseline 9 at 5.7% where the last round
+put it at 4.8%. So only the two columns below compare with each other.
+
+| | baseline 9 | baseline 10 |
+| --- | --- | --- |
+| lines with an error | 154 of 2,680 (5.7%) | 159 of 2,534 (6.3%) |
+| of these serious | 32 | 28 |
+| distinct errors: reference to the wrong thing | 29 | 28 |
+| distinct errors: missing credit | 11 | 21 |
+| distinct errors: wrong detail | 12 | 20 |
+| distinct errors: cause added or reversed | 6 | 1 |
+
+**No more accurate.** The listener was built for references to the wrong thing, and
+their number did not move.
+
+**Blind editorial pairs** (110 each). Against baseline 7: 47 to 63. Against
+baseline 9: 56 to 54. Both are within chance, but baseline 7 has now led twice.
+
+| means | 7 against 10 | 9 against 10 |
+| --- | --- | --- |
+| interest | 2.74, 2.51 | 2.59, 2.60 |
+| insight | 2.51, 2.37 | 2.56, 2.38 |
+| accuracy | 3.98, 3.84 | 4.02, 3.91 |
+| listenability | 2.37, 2.40 | 2.25, 2.45 |
+| openings that work | 86, 78 | 65, 81 |
+
+Moving the frame worked: 25 of 40 framed openings work, against 2 of 40 in
+baseline 9. Editors still call it clumsy in the second line.
+
+**What the listener's repairs did.** 207 lines were changed. A reviewer read each
+beside the article.
+
+| asked for | lines | fixed an error | made a new one | easier to follow | harder |
+| --- | --- | --- | --- | --- | --- |
+| a reference only | 134 | 13 | 8 | 64 | 23 |
+| anything else | 73 | 33 | 5 | 12 | 22 |
+
+56 of the 134 requests were not needed. Three of the new errors put the repair's
+words inside a speaker's quotation marks. Four of the other five are one line of
+the Trump timeline, where the reader took "will go on to charge" in a year-end
+review for a future and the repair copied it.
+
+**Why baseline 7 reads better.** The reasons editors gave are nearly all about what
+was chosen, not how it was said: baseline 10 leaves out the cause, the date or the
+thing that makes the story news ("never tells the listener that a decision is
+imminent", "never explains that cause", "a pile of unconnected dollar figures").
+Interest and insight have stayed near 2.5 of 5 over four baselines, whatever was
+done to the checks. The writer has never been allowed to reason, and it sees only
+a list of facts.
+
+**Misses.** 15 over three samples; 8 are not errors in their place. Six of the 7
+real ones are swapped names, which the reader corrects as it reads.
+
+Labels: `labels/baseline10-deletions.jsonl`, `-errors.jsonl`, `-repairs.jsonl` and
+`-review.json`.
+
+**Next.** Compare writers before anything else: reasoning on, the whole article in
+view, a plan first. Then limit the reference repair, never inside quotation marks.
+
 ## Tests
 
 ```sh
