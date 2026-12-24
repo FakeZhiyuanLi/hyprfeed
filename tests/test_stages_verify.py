@@ -444,9 +444,9 @@ def test_only_one_spoken_line_is_read_when_asked_for_one():
 
 
 def test_scoring_one_line_reads_it_once_whatever_alarms_the_line_before_raised(clean_checks):
-    clean_checks["bad"][SHIP] = "figure_unsourced"
-    _, model = run(only=1, model=Model(repair=NO_REPAIR))
-    assert model.asked() == [(SHIP, PRICE)]
+    clean_checks["bad"][PRICE] = "figure_unsourced"
+    _, model = run(only=2, model=Model(repair=NO_REPAIR))
+    assert model.asked() == [(PRICE, MARKET)]
 
 
 def test_the_listener_hears_the_frame():
