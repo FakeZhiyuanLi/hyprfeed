@@ -443,6 +443,12 @@ def test_only_one_spoken_line_is_read_when_asked_for_one():
     assert model.asked() == [(SHIP, PRICE)] and len(model.calls) == 1
 
 
+def test_scoring_one_line_reads_it_once_whatever_alarms_the_line_before_raised(clean_checks):
+    clean_checks["bad"][SHIP] = "figure_unsourced"
+    _, model = run(only=1, model=Model(repair=NO_REPAIR))
+    assert model.asked() == [(SHIP, PRICE)]
+
+
 def test_the_listener_hears_the_frame():
     frame = "This is Harbor's own account."
     v = variant()
@@ -1048,7 +1054,11 @@ def test_an_opening_pronoun_is_decided_alone_only_when_it_is_the_subject(text, a
 # ------------------------------------------------- alarms, not vetoes
 
 
-FORGIVEN = ("figure_hedge_dropped", "hedge_dropped", "quote_unsourced", "first_person_singular")
+ALARMS = ("name_from_elsewhere", "name_unsourced", "near_miss_name", "figure_unsourced",
+          "figure_outside_citation", "year_unsourced", "speaker_swap", "quote_speaker",
+          "quote_outside_citation", "attribution_unbound", "hedge_upgrade")
+FORGIVEN = ("figure_hedge_dropped", "hedge_dropped", "status_conflict", "status_vs_fact",
+            "quote_unsourced", "first_person_singular")
 
 
 def flagged(monkeypatch, name, **model):
@@ -1060,7 +1070,7 @@ def flagged(monkeypatch, name, **model):
     return out.sentences[1], (SHIP, PRICE) in m.asked()
 
 
-@pytest.mark.parametrize("name", sorted(vf.ALARM_CHECKS))
+@pytest.mark.parametrize("name", ALARMS)
 def test_an_alarm_is_the_readers_to_answer(monkeypatch, name):
     s, asked = flagged(monkeypatch, name)
     assert asked and not s.deleted

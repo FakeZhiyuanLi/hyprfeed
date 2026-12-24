@@ -84,4 +84,5 @@ def test_the_sources_bracketed_insertion_may_be_said_aloud():
     text = "Gawlas said: \u2018It\u2019s my second win here [at Alexandra Palace] in four years.\u2019"
     assert quote_in_text("my second win here at Alexandra Palace in four years", text)
     assert quote_in_text("my second win here [...] in four years", text)
-    assert not quote_in_text("my second win here at Wembley in four years", text)
+    wrong = "my second win here at Alexandra Palace in five years"
+    assert not quote_in_text(wrong, text) and explain_miss(wrong, text).endswith("[five]")

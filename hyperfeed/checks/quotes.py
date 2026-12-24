@@ -91,12 +91,16 @@ def pieces_of(quote: str) -> list[str]:
     return out
 
 
+def _unbracketed(text: str) -> str:
+    return re.sub(r"\[([^\]]*)\]", r"\1", text or "")
+
+
 def quote_in_text(quote: str, text: str) -> bool:
     pieces = pieces_of(quote)
     if not pieces:
         return False
     return any(_pieces_in(canonical(t), pieces, 0, first=True)
-               for t in dict.fromkeys((text or "", re.sub(r"\[([^\]]*)\]", r"\1", text or ""))))
+               for t in dict.fromkeys((text or "", _unbracketed(text))))
 
 
 def _pieces_in(hay: str, pieces: list[str], pos: int, *, first: bool) -> bool:
@@ -149,7 +153,7 @@ def explain_miss(quote: str, text: str) -> str:
     words = " ".join(pieces_of(quote)).split()
     if not words:
         return "the quote is empty"
-    hay = canonical(text)
+    hay = canonical(_unbracketed(text))
     longest = 0
     for n in range(1, len(words) + 1):
         if _find(hay, " ".join(words[:n]), 0) >= 0:

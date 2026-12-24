@@ -26,8 +26,8 @@ One round (_check_round; verify_variant runs at most two):
 Then ONE repair: every defect goes to the writer as DATA next to the draft, the
 reply must not echo the checker's words, a line that had no problem stays as it
 was written (_put_back), and the round runs again. A repair that only a
-reference or a dropped name asked for must leave the story better (_better), or
-the draft stands. Whatever still fails is deleted. A line whose line before was deleted goes with
+reference, a dropped name or a misspelt one asked for must leave the story
+better (_better), or the draft stands. Whatever still fails is deleted. A line whose line before was deleted goes with
 it when its subject is a pronoun, and is read again behind the one a listener
 now hears otherwise (_after_deletions). Fewer than
 config.MIN_FACT_SENTENCES fact sentences left drops the story as
@@ -643,18 +643,19 @@ READER_SCHEMA = {
 }
 
 # The blocking checks the reader may clear. Each is an alarm, not a veto: it
-# asks whether a name, a figure, a speaker or a status is the article's, and
-# the reader has the article. A check is here because both sides were measured
+# asks whether a name, a figure or a speaker is the article's, and the reader
+# has the article. A check is here because both sides were measured
 # (docs/eval.md, "Alarms, not vetoes"): what it flags in real drafts is mostly
 # true ("DOT", "one hour and 47 minutes"), and the reader refuses the errors it
-# was built for. What the reader forgives stays a veto: a dropped hedge, a
-# changed quotation, a narrator who says "I". It also reads past a misspelt
+# was built for. What the reader forgives stays a veto: a dropped hedge,
+# "announced" told as "launched", a changed quotation, a narrator who says "I".
+# It also reads past a misspelt
 # name, which name_misspelt sends to the repair.
 ALARM_CHECKS = frozenset({
     "name_from_elsewhere", "name_unsourced", "near_miss_name",
     "figure_unsourced", "figure_outside_citation", "year_unsourced",
     "speaker_swap", "quote_speaker", "quote_outside_citation", "attribution_unbound",
-    "hedge_upgrade", "status_conflict"})
+    "hedge_upgrade"})
 _PUBLISHED_BY_RE = re.compile(r"\bpublished by (.+)\.$")
 # What a refusal shows the repair: per failed assertion, this many of the
 # article sentences it pointed to, each cut at this many characters.
@@ -1501,7 +1502,8 @@ def verify_variant(variant: Variant, facts: dict[str, Fact], spans: dict[int, Sp
             current.bullets = [b for b in current.bullets if all(b is not m for m in moved)]
         else:
             detail["bullet_is_headline_kept"] = "the only verified bullet"
-    _after_deletions(current.sentences, reader)
+    if only is None:    # an alarm on another line was never answered
+        _after_deletions(current.sentences, reader)
     detail["reading"] = {"listens": reader.listens, "reads": reader.reads,
                          "seconds": round(reader.seconds, 1),
                          **({"listen_failed": reader.failures} if reader.failures else {})}

@@ -52,9 +52,12 @@ context or transition line may assert nothing.
 It reads every headline, bullet and spoken line, whatever type the writer gave
 it, unless another check already blocks the line. Its answer is final:
 
-- Accepted: the line stays. `name_from_elsewhere` and `speaker_swap`, the two
-  blocking checks it may answer (`verify.ALARM_CHECKS`), become advisory
-  (`cleared_by: "reader"`).
+- Accepted: the line stays. The blocking checks it may answer
+  (`verify.ALARM_CHECKS`: names, figures and who said it) become advisory
+  (`cleared_by: "reader"`). What the reader forgives stays a veto and is never
+  read: a dropped hedge, "announced" told as "launched", a changed quotation, a
+  narrator who says "I". A misspelt name (`name_misspelt`), which it reads past,
+  asks for the repair.
 - Refused: the line blocks as `entailment` (a line filed as framing as
   `context_claim` or `transition_claim`). The repair gets each failed assertion,
   its verdict and up to two of the article sentences it was read against.

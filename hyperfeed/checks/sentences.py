@@ -66,6 +66,7 @@ from __future__ import annotations
 
 import functools
 import re
+import unicodedata
 from collections.abc import Sequence
 
 from hyperfeed import config
@@ -104,29 +105,40 @@ def _numbers_of(spans: list[Span]) -> list[tuple[int, numbers.Number]]:
             if n.kind in numbers.SOURCE_FIGURE_KINDS]
 
 
-_LONG_WORD_RE = re.compile(r"[^\W\d_]{6,}")
+_LETTERS_RE = re.compile(r"[^\W\d_]{4,}")
 
 
 def _one_slip(a: str, b: str) -> bool:
-    """One letter added, lost or changed, or two neighbours swapped; not an
-    ending ("Russia", "Russian")."""
-    if abs(len(a) - len(b)) > 1 or a.startswith(b) or b.startswith(a):
+    """One letter added, lost or changed, or two neighbours swapped."""
+    if a == b or abs(len(a) - len(b)) > 1:
         return False
-    i = next(k for k in range(min(len(a), len(b))) if a[k] != b[k])
+    i = next((k for k, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
     return a[i + 1:] == b[i + 1:] or a[i:] == b[i + 1:] or a[i + 1:] == b[i:] \
         or a[i:i + 2] == b[i:i + 2][::-1] and a[i + 2:] == b[i + 2:]
 
 
-def _misspelt(name: str, spans) -> list[tuple[str, str]]:
+def _plain_word(word: str) -> str:
+    """Without case or accents."""
+    return "".join(c for c in unicodedata.normalize("NFKD", word) if not unicodedata.combining(c)).casefold()
+
+
+def _misspelt(name: str, spans, near: str = "") -> list[tuple[str, str]]:
     """Words of a name that are one slip away from a name's word in the source,
-    which never writes them so. The reader reads past these (24 of 30 planted)."""
+    which never writes them so. The reader reads past these (24 of 30 planted).
+    Another last letter is an ending ("Russian", "Germans"), except beside the
+    name this one nearly is (`near`): "Meyers" for the source's "Meyer"."""
     source = " ".join(s.text for s in spans)
-    known = {w.casefold() for w in _LONG_WORD_RE.findall(source)}
-    named = [w for w in dict.fromkeys(_LONG_WORD_RE.findall(source)) if w[0].isupper()]
+    known = {_plain_word(w) for w in _LETTERS_RE.findall(source)}
+    named = [w for w in dict.fromkeys(_LETTERS_RE.findall(source))
+             if w[0].isupper() and len(w) > 5]
+    close = [w for w in _LETTERS_RE.findall(near) if len(w) > 4]
     out = []
-    for w in _LONG_WORD_RE.findall(name):
-        right = None if w.casefold() in known else next(
-            (k for k in named if _one_slip(w.casefold(), k.casefold())), None)
+    for w in _LETTERS_RE.findall(name):
+        f = _plain_word(w)
+        right = None if f in known else next(
+            (k for k in close if _one_slip(f, _plain_word(k))), None) or next(
+            (k for k in named if len(w) > 5 and f[-1] == _plain_word(k)[-1]
+             and _one_slip(f, _plain_word(k))), None)
         if right:
             out.append((w, right))
     return out
@@ -345,7 +357,7 @@ def _fact_defects(sentence: Sentence, facts: dict[str, Fact],
         else:
             out.append(Defect("name_unsourced", not name.weak,
                               f"{name.text!r} is not named anywhere in the source"))
-        for wrong, right in _misspelt(name.text, all_spans):
+        for wrong, right in _misspelt(name.text, all_spans, miss or ""):
             out.append(Defect("name_misspelt", False,
                               f"{wrong!r}: the source spells it {right!r}"))
 

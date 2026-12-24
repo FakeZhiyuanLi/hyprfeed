@@ -1837,12 +1837,17 @@ def test_a_name_made_of_the_articles_own_words_is_an_alarm_not_a_veto():
 # ------------------------------------------------------------ misspelt names
 
 
-@pytest.mark.parametrize("name, wrong", [
-    ("Transpaerncy Project", ["Transpaerncy"]), ("Srinivsan", ["Srinivsan"]),
-    ("Srinivassan", ["Srinivassan"]), ("Srinivazan", ["Srinivazan"]),
-    ("Transparency Project", []), ("Russian", []), ("Britain", []), ("Marlin", []),
-    ("Projects", []), ("DOT", []),
+MISSPELT = [Span(1, "The Tech Transparency Project told Hari Srinivasan about Russia, the Germans, "
+                    "Taiwan, Volodymyr Zelensky, Coach Meyer and Ana Ram\u00edrez.")]
+
+
+@pytest.mark.parametrize("name, near, wrong", [
+    ("Transpaerncy Project", "", ["Transpaerncy"]), ("Srinivsan", "", ["Srinivsan"]),
+    ("Srinivassan", "", ["Srinivassan"]), ("Srinivazan", "", ["Srinivazan"]),
+    ("Taiwain", "", ["Taiwain"]), ("Zelenskyy", "", ["Zelenskyy"]),
+    ("Transparency Project", "", []), ("Russian", "", []), ("Germany", "", []),
+    ("Projects", "", []), ("DOT", "", []), ("Ramirez", "", []), ("Meyers", "", []),
+    ("Coach Meyers", "Coach Meyer", ["Meyers"]), ("Hari Srinivasa", "Hari Srinivasan", ["Srinivasa"]),
 ])
-def test_a_name_one_slip_from_the_sources_is_misspelt(name, wrong):
-    spans = [Span(1, "The Tech Transparency Project told Hari Srinivasan about Russia and British marlins.")]
-    assert [w for w, _ in sentences._misspelt(name, spans)] == wrong
+def test_a_name_one_slip_from_the_sources_is_misspelt(name, near, wrong):
+    assert [w for w, _ in sentences._misspelt(name, MISSPELT, near)] == wrong
