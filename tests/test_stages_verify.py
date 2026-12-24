@@ -834,11 +834,18 @@ def test_failing_headline_is_removed(clean_checks):
     assert [b.text for b in out.bullets] == ["The Tern 3 ships in March."]
     d = json.loads(out.detail)
     assert d["headline_deleted"] == "Harbor ships the Tern 3 in March"
-    assert d["headline_fallback"] == "first verified bullet"
+    assert d["headline_fallback"] == "verified bullet"
     [moved] = d["bullet_is_headline"]
     assert moved["text"] == "The Tern 3 ships in March." and moved["fact_ids"] == ["f1"]
     assert moved["verdicts"]["final"] == "pass"
     assert d["bullet_is_headline_kept"] == "the only verified bullet"
+
+
+def test_a_long_verified_bullet_is_a_headline_before_the_story_has_none(clean_checks, monkeypatch):
+    monkeypatch.setattr(vf, "HEADLINE_MAX_CHARS", 10)
+    clean_checks["bad"]["Harbor ships the Tern 3 in March"] = "names_subset"
+    out, _ = run(model=Model(repair=[gateway.BadJSON("x", "{")]))
+    assert out.headline == "The Tern 3 ships in March."
 
 
 def test_failing_headline_with_no_passing_bullet_stays_empty(clean_checks):

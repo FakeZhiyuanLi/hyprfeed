@@ -1480,11 +1480,13 @@ def verify_variant(variant: Variant, facts: dict[str, Fact], spans: dict[int, Sp
     # that passed: it was verified as a sentence in its own right, and it
     # states one of the story's facts. Baseline 4 shipped six empty ones.
     if not current.headline:
-        fallback = next((b for b in current.bullets
-                         if not b.deleted and len(b.text) <= HEADLINE_MAX_CHARS), None)
+        # A long true headline is better than losing the story over it.
+        passed = [b for b in current.bullets if not b.deleted]
+        fallback = next((b for b in passed if len(b.text) <= HEADLINE_MAX_CHARS),
+                        min(passed, key=lambda b: len(b.text), default=None))
         if fallback is not None:
             current.headline = fallback.text
-            detail["headline_fallback"] = "first verified bullet"
+            detail["headline_fallback"] = "verified bullet"
     # The page shows the headline above the bullets: a bullet saying the same
     # wastes a line (16 of the 17 stored cases were the fallback above). It
     # leaves the list, NOT deleted: it was verified, and it is on the page as
