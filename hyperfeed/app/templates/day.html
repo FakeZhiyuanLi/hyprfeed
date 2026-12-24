@@ -16,7 +16,7 @@
   <p class="soft">{% if i.kind == "update" %}Update on a story you were told before · {% endif %}<a href="{{ i.url }}" rel="noreferrer">{{ i.outlet }}</a>, {{ i.article_published|date:"j M" }}{% for o in i.others %} · also <a href="{{ o.url }}" rel="noreferrer">{{ o.outlet }}</a>{% endfor %}<br>For your interest in “{{ i.why }}”</p>
   <ul>{% for b in i.bullets %}<li>{{ b.text }}</li>{% endfor %}</ul>
   <details><summary>Full story, {{ i.minutes }} min</summary>
-    <div class="story">{% for l in i.lines %}<p>{{ l.text }}</p>{% endfor %}</div>
+    <div class="story"><p>{% for l in i.lines %}{{ l.text }} {% if forloop.counter|divisibleby:3 and not forloop.last %}</p><p>{% endif %}{% endfor %}</p></div>
   </details>
   <details><summary>Check it against the article</summary>
     <form method="post" action="{% url 'feedback' i.id %}">{% csrf_token %}<input type="hidden" name="kind" value="wrong">

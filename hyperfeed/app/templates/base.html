@@ -31,17 +31,20 @@ summary{cursor:pointer;color:var(--mark);padding:.4rem 0;font-weight:600}
 dl{margin:.5rem 0 1rem}
 dt{margin-top:1rem}
 dd{margin:.25rem 0 0;padding:.5rem .75rem;background:var(--tint);border-radius:.375rem;font-size:.9375rem;overflow-wrap:anywhere}
-dd.bare{background:none;padding:0}
 form.row{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:.75rem}
 button{font:inherit;font-size:.875rem;min-height:2.5rem;padding:.35rem .8rem;border:1px solid var(--line);border-radius:.375rem;background:transparent;color:var(--ink);cursor:pointer}
 button:hover{border-color:var(--mark)}
 button[aria-pressed=true]{background:var(--mark);border-color:var(--mark);color:var(--bg)}
+dd.bare{background:none;padding:0}
+dd.bare button{border:0;padding:0;min-height:1.75rem;color:var(--soft)}
+dd.bare button:hover{color:var(--mark)}
+dd.bare button[aria-pressed=true]{background:none;color:var(--mark);font-weight:600}
 textarea{font:inherit;width:100%;padding:.6rem .7rem;border:1px solid var(--line);border-radius:.375rem;background:transparent;color:inherit;resize:vertical}
 .note{background:var(--tint);border-radius:.375rem;padding:.75rem 1rem}
 .wide{overflow-x:auto}
 table{border-collapse:collapse;width:100%;font-size:.9375rem}
 td,th{text-align:left;vertical-align:top;padding:.5rem .75rem .5rem 0;border-top:1px solid var(--line)}
-.num{font-variant-numeric:tabular-nums}
+.num{font-variant-numeric:tabular-nums;white-space:nowrap}
 </style>
 </head>
 <body>

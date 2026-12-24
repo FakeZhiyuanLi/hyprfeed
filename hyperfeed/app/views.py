@@ -110,7 +110,7 @@ def run(request, day: date):
     return render(request, "run.html", {
         "run": r, "gather": by["gather"][0].data if "gather" in by else None, "ranked": ranked,
         "tried": by.get("story", []), "cut": by["group"][0].data.get("cut", []) if "group" in by else [],
-        "wrong": Feedback.objects.filter(kind="wrong", item__briefing__date=day), "seconds": sum(a.seconds for a in steps)})
+        "wrong": Feedback.objects.filter(kind="wrong", item__briefing__date=day), "minutes": sum(a.seconds for a in steps) / 60})
 
 
 @require_GET

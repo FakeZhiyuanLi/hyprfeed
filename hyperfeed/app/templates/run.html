@@ -2,7 +2,7 @@
 {% block title %}Run of {{ run.date|date:"j F" }} · HyperFeed{% endblock %}
 {% block main %}
 <h1>How {{ run.date|date:"j F" }} was made</h1>
-<p>{% if run.status == "failed" %}Stopped: {{ run.error }}{% elif run.status == "running" %}Still running.{% else %}Finished {{ run.finished|date:"H:i" }}.{% endif %} {{ seconds|floatformat:0 }} seconds of work so far. <a href="{% url 'day' run.date %}">The briefing</a></p>
+<p>{% if run.status == "failed" %}Stopped: {{ run.error }}{% elif run.status == "running" %}Still running.{% else %}Finished {{ run.finished|date:"H:i" }}.{% endif %} {{ minutes|floatformat:0 }} minutes of work. <a href="{% url 'day' run.date %}">The briefing</a></p>
 {% if tried %}<h3>Stories written up</h3>
 <div class="wide"><table>{% for a in tried %}<tr><td>{% if a.data.drop %}{{ a.data.title }}<br><span class="soft">Dropped: {{ a.data.drop }}</span>{% else %}{{ a.data.item.headline }}{% endif %}</td><td class="num">{{ a.seconds|floatformat:0 }} s</td></tr>{% endfor %}</table></div>{% endif %}
 {% if wrong %}<h3>Lines you marked wrong</h3>
