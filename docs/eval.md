@@ -1900,6 +1900,48 @@ Still open: a story that opens on a denial of something it never introduced (an
 opinion column), "the country" with no country named, and errors that come from the
 facts and so appear in every version.
 
+## Baseline 11: the new writer, promoted (2026-12-24)
+
+Run 20261224T064755Z, commit c9214f4, 55 packets, 3 samples, 10.3 hours, no
+packet errors, no story dropped. It is golden now; baseline 7 was before it.
+
+Blind review of the first sample against baseline 7: two editors and one
+auditor a story, each reported error then given to a second reader to refute.
+
+| | baseline 7 | baseline 11 |
+| --- | --- | --- |
+| stories preferred (3 split) | 13 | 39 |
+| interest, insight, listening (of 5) | 2.64, 2.42, 2.27 | 3.20, 2.94, 2.85 |
+| judged fit to air as it is (of 110) | 22 | 59 |
+| lines with an error, serious + minor | 10 + 50 of 850 (7.1%) | 5 + 33 of 813 (4.7%) |
+
+24 of these stories chose the writer. On the 31 that did not, baseline 11 is
+preferred on 20 and baseline 7 on 9 (p = 0.06), and the error rates are 4.7%
+and 5.5%, too close to call. So the gain in the writing holds on new stories;
+the gain in accuracy is only shown on the ones the writer was chosen with.
+
+`promote` needed --force. Planted entity swaps caught fell from 52 of 52 to 50
+of 53 and pronoun contradictions from 29 of 29 to 25 of 26. That is the price
+of one judge instead of three (see "One reader of the whole article"), not of
+the writer: baseline 7 paid for its last points with 50 true lines deleted.
+Dropped hedges caught went from 3 of 24 to 22 of 24.
+
+What the review found:
+
+- Where both editors preferred baseline 7 (13 stories), 24 of 26 margins were
+  slight. The story does not say why the news matters, though the article does;
+  a column's opinion is spoken as fact (Oakland Roots); the end is a list.
+- 9 of the 38 wrong lines are references that point at the wrong thing ("customs
+  officials there", "that has multiplied"), 6 are missing credits.
+- "Minerals will make a final decision": the writer swapped one word of an
+  article sentence for a word the article does not have, and the reader read
+  "Ministers". Seen once.
+- 40 lines and bullets were deleted in the three samples. Two readers agree 17
+  were true and 15 wrong; they differ or call it arguable on 8. Most of the
+  true ones were deleted by a deterministic check, without the reader.
+
+Labels: baseline11-errors, baseline11-deletions, baseline11-review.
+
 ## Tests
 
 ```sh
