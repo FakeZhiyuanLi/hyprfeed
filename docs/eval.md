@@ -2008,6 +2008,42 @@ the two dropped hedges.
 **Still open.** Swapped names the article has elsewhere ("headed for Taiwan" for
 China): the reader reads the name it expects.
 
+## The first real nights (2026-12-24)
+
+The first M2 night ran on the day's news: 348 headlines, 8 stories, 25 minutes.
+Read against their articles, its lines made no unsupported claim (one reader,
+Claude; not the 150-claim audit of the M2 gate). What it did show, all changed
+the same day:
+
+- **A figure without its condition.** "Up to 102.1 tokens per second" needed a
+  helper model (44.4 without it) and "277,000 output tokens per task" was the
+  highest reasoning setting. Both conditions stood in the next sentence, and the
+  extractor's rule on limits looked only before a claim. It now looks after it
+  too. Re-extracted, five articles kept them, and the Kimi story also gained that
+  the weights are not out yet.
+- **True facts refused by fixed checks.** `near_miss` had refused 8 of 595 stored
+  facts and 4 of the night's, every one wrongly; in 11 of the 12 the fact itself
+  used the name it was said to have mistaken. Such a name is no longer a
+  candidate. A figure split as "102.1" + "tokens per second", or "26.4" +
+  "billion parameters", was not found in the sentence it came from: the parser
+  now reads value and unit together.
+- **An article's age guessed from a link in it.** Only a date the page declares
+  counts now. In 80 pages from 39 feeds one date was wrong and none of the
+  declared ones changed.
+- **Half an article.** ServeTheHome spreads a review over pages, and the results
+  were on the later ones. The night follows `<article>/2/` and on.
+- **What is news since a story was told** was decided by shared words, which
+  called "announced" and then "released" the same. The model now writes what each
+  fact adds and then says told, detail or development: 12 of 12 hard pairs, where
+  asking for the label alone got 5. A story comes back only with a development.
+  The word rule stays in the eval harness, whose baselines used it.
+- **A story lost over its headline.** The judge rightly refused "11.2 months
+  behind the frontier" (an average; it is 16.2 now), and no bullet was short
+  enough to stand in. A longer verified bullet now does.
+
+Not re-measured: the extraction rule changed after baseline 11, so the next full
+baseline is the first to carry it.
+
 ## Tests
 
 ```sh
