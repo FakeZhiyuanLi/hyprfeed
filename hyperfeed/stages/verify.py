@@ -647,15 +647,14 @@ READER_SCHEMA = {
 # has the article. A check is here because both sides were measured
 # (docs/eval.md, "Alarms, not vetoes"): what it flags in real drafts is mostly
 # true ("DOT", "one hour and 47 minutes"), and the reader refuses the errors it
-# was built for. What the reader forgives stays a veto: a dropped hedge,
-# "announced" told as "launched", a changed quotation, a narrator who says "I".
+# was built for. What the reader forgives stays a veto: a dropped hedge
+# or "allegedly", "announced" told as "launched", a changed quotation, a narrator who says "I".
 # It also reads past a misspelt
 # name, which name_misspelt sends to the repair.
 ALARM_CHECKS = frozenset({
     "name_from_elsewhere", "name_unsourced", "near_miss_name",
     "figure_unsourced", "figure_outside_citation", "year_unsourced",
-    "speaker_swap", "quote_speaker", "quote_outside_citation", "attribution_unbound",
-    "hedge_upgrade"})
+    "speaker_swap", "quote_speaker", "quote_outside_citation", "attribution_unbound"})
 _PUBLISHED_BY_RE = re.compile(r"\bpublished by (.+)\.$")
 # What a refusal shows the repair: per failed assertion, this many of the
 # article sentences it pointed to, each cut at this many characters.

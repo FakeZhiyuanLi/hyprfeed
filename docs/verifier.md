@@ -55,7 +55,7 @@ it, unless another check already blocks the line. Its answer is final:
 - Accepted: the line stays. The blocking checks it may answer
   (`verify.ALARM_CHECKS`: names, figures and who said it) become advisory
   (`cleared_by: "reader"`). What the reader forgives stays a veto and is never
-  read: a dropped hedge, "announced" told as "launched", a changed quotation, a
+  read: a dropped hedge or "allegedly", "announced" told as "launched", a changed quotation, a
   narrator who says "I". A misspelt name (`name_misspelt`), which it reads past,
   asks for the repair.
 - Refused: the line blocks as `entailment` (a line filed as framing as

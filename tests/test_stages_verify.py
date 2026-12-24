@@ -1056,9 +1056,9 @@ def test_an_opening_pronoun_is_decided_alone_only_when_it_is_the_subject(text, a
 
 ALARMS = ("name_from_elsewhere", "name_unsourced", "near_miss_name", "figure_unsourced",
           "figure_outside_citation", "year_unsourced", "speaker_swap", "quote_speaker",
-          "quote_outside_citation", "attribution_unbound", "hedge_upgrade")
-FORGIVEN = ("figure_hedge_dropped", "hedge_dropped", "status_conflict", "status_vs_fact",
-            "quote_unsourced", "first_person_singular")
+          "quote_outside_citation", "attribution_unbound")
+FORGIVEN = ("figure_hedge_dropped", "hedge_dropped", "hedge_upgrade", "status_conflict",
+            "status_vs_fact", "quote_unsourced", "first_person_singular")
 
 
 def flagged(monkeypatch, name, **model):

@@ -1942,6 +1942,72 @@ What the review found:
 
 Labels: baseline11-errors, baseline11-deletions, baseline11-review.
 
+## Alarms, not vetoes (2026-12-24)
+
+Of the 40 lines and bullets baseline 11 deleted, two readers agree 17 were true.
+Most of those a deterministic check had deleted before the reader saw them. So
+every such check was measured on both sides.
+
+**What they flag in real drafts.** Baseline 11, three samples, 4,396 line checks:
+67 distinct lines blocked by a check the reader could not answer. Two readers and
+a third for the ties: 56 are right, 7 wrong, 4 arguable, and the check's own
+complaint is true of 7. "DOT", "Welsh", "one hour and 47 minutes", "50 point 1
+billion", a figure two sentences from the cited one.
+
+**What the reader does without them.** Planted errors only a veto had caught
+(baselines 10 and 11), and changes made for this test, read with no check:
+
+| | Refused |
+| --- | --- |
+| one digit changed in a true line | 60 of 60 |
+| `figure_unsourced`, `figure_outside_citation`, `year_unsourced` | 99 of 99 |
+| `quote_speaker`, `attribution_unbound` | 47 of 47 |
+| `name_unsourced`, `near_miss_name` | 67 of 69 |
+| a first name or a version number changed | 56 of 57 |
+| `hedge_upgrade` | 38 of 39 |
+| `status_conflict` | 26 of 26 |
+| `figure_hedge_dropped`, `hedge_dropped` | 35 of 74 |
+| `status_vs_fact` ("announced" told as "launched") | 0 of 7 |
+| a name with two letters swapped | 6 of 30 |
+| a narrator who says "I think", "I was told" | 0 of 18 |
+
+**The rules.** They replace "`name_unsourced` keeps its veto" above.
+
+- Alarms the reader answers, with `name_from_elsewhere` and `speaker_swap`:
+  `name_unsourced`, `near_miss_name`, `figure_unsourced`,
+  `figure_outside_citation`, `year_unsourced`, `quote_speaker`,
+  `quote_outside_citation`, `attribution_unbound`. The last but one had no plant
+  of its own: where a quotation stands is not whether it is right.
+- Still vetoes, because the reader forgives them: the dropped hedges,
+  `status_vs_fact`, `quote_unsourced` and first person.
+- `status_conflict` and `hedge_upgrade` stay vetoes in spite of their rows. The
+  planted status flips are nearly all "available now" told as "next year", the
+  easy direction. In the trial the reader accepted "indicted nine people over
+  forging documents to hide illegal exports" for "allegedly". Between them they
+  flagged 7 of 4,396 lines wrongly and lost one bullet and one line.
+- `name_misspelt` is new, advisory, and asks for the repair: a word of a name one
+  slip away from the source's. In 10,921 stored lines it fires four times, on
+  "Taiwain" and "Taiwainese", which had all passed.
+- The headline's second citation is gone: a misplaced figure is no veto now.
+- The source's bracketed words may be spoken in a quotation.
+
+**The trial.** Run 20261224T195918Z, the 16 packets flagged most, one sample, on
+the first version of the change (the two vetoes above were alarms in it):
+
+| | Trial | Baseline 11, per sample |
+| --- | --- | --- |
+| spoken lines deleted | 1 of 174 | 5.7 of 178 |
+| lines rewritten by the repair | 23 | 30 |
+| planted errors caught | 154 of 160 | 158 of 161 |
+
+Every line that shipped over a new alarm is right. None of the 6 misses comes
+from the change: the reader mended four swapped names, one of which had been
+caught before by a check that misread the figures beside it, and no check fires on
+the two dropped hedges.
+
+**Still open.** Swapped names the article has elsewhere ("headed for Taiwan" for
+China): the reader reads the name it expects.
+
 ## Tests
 
 ```sh
