@@ -58,7 +58,7 @@ def article_text(html: bytes, url: str) -> dict:
         include_formatting=False,
         with_metadata=True,
         output_format="python",
-        date_extraction_params={"extensive_search": True, "original_date": True},
+        date_extraction_params={"extensive_search": False, "original_date": True},
     )
     if doc is None:
         raise ExtractionFailed(f"no article body found in {url}")

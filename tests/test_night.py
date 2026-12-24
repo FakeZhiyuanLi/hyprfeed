@@ -28,9 +28,9 @@ class World:
 
     def fetch(self, url):
         if url == FEED.url:
-            at = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+            now = datetime.now(timezone.utc)        # the first is the newest
             body = "<rss><channel>" + "".join(
-                f"<item><title>{t}</title><link>https://example.com/{k}</link><pubDate>{at}</pubDate></item>"
+                f"<item><title>{t}</title><link>https://example.com/{k}</link><pubDate>{(now - timedelta(hours=k + 1)).isoformat()}</pubDate></item>"
                 for k, (t, _) in enumerate(self.heads)) + "</channel></rss>"
         else:
             title, lines = self.heads[int(url.rsplit("/", 1)[1])]
@@ -169,7 +169,7 @@ def test_a_long_shortlist_keeps_the_newest_and_shows_what_it_cut(make, web, monk
     monkeypatch.setattr(config, "MAX_SHORTLIST", 1)
     make(World(("One", SPANS_A), ("Two", SPANS_A)))
     page = web.get("/runs/2026-12-24").content.decode()
-    assert "past the limit" in page and page.count("One (Example)") + page.count("Two (Example)") == 1
+    assert "past the limit" in page and page.count("Two (Example)") == 1 and "One (Example)" not in page
 
 
 def test_a_story_with_no_verified_headline_is_dropped_with_its_record(make, web, monkeypatch):
