@@ -58,7 +58,11 @@ NO_THINKING = {"enable_thinking": False}
 PURPOSES: dict[str, Purpose] = {
     "probe": Purpose("omlx", QWEN4, temperature=0.0, max_tokens=4096),
     "compile": Purpose("omlx", QWEN4, temperature=0.2, extra=NO_THINKING),
-    "rank": Purpose("omlx", QWEN4, temperature=0.0, max_tokens=8192),
+    # Choosing the night's stories (stages/rank.py). One digit a headline needs
+    # no reasoning; which reports are one event, and what an event is worth, do.
+    "sift": Purpose("omlx", QWEN4, temperature=0.0, max_tokens=4096, extra=NO_THINKING),
+    "group": Purpose("omlx", QWEN4, temperature=0.0, max_tokens=16000),
+    "rank": Purpose("omlx", QWEN4, temperature=0.0, max_tokens=16000),
     "extract": Purpose("omlx", QWEN4, temperature=0.0, max_tokens=8192, extra=NO_THINKING),
     # Reasoning ON, with the whole article in the prompt: blind editors ranked
     # that writer first of five, and the same brief without reasoning made
@@ -106,6 +110,24 @@ CITATION_WINDOW = 1               # a sentence may match its cited spans +/- thi
 MAX_FACTS_PER_STORY = 12
 MIN_FACT_SENTENCES = 2            # fewer verified fact sentences: the story is dropped
 MAX_STORY_SENTENCES = 14          # ceiling; per-variant ceiling is min(2 + 2*facts, this)
+
+
+# The night (hyperfeed/nightly.py) and the reader (hyperfeed/app).
+DATA_DIR = Path(os.environ.get("HYPERFEED_DATA_DIR", Path.home() / "data/hyperfeed"))
+TIME_ZONE = "America/Los_Angeles"  # the owner's: the date said and shown
+FRESH_HOURS = 36
+FEED_CONCURRENCY = 8
+SIFT_BATCH = 15                   # headlines in one question
+ON_TOPIC = 2                      # the least sift score that goes on
+MAX_SHORTLIST = 25                # headlines an interest takes to grouping
+WORTH_TELLING = 2                 # the least rank score that is told
+MAX_STORIES = 8
+MAX_TRIED = 14                    # events written up before the night gives up
+MEMORY_DAYS = 14                  # how long a told story is remembered
+MIN_ARTICLE_WORDS = 120
+REDATED_DAYS = 3                  # a page this much older than its feed entry is old news
+READER_HOSTS = ("127.0.0.1", "localhost", *filter(None, os.environ.get("HYPERFEED_HOSTS", "").split(",")))
+READER_PORT = 8190
 
 
 def load_env(path: Path = ENV_FILE) -> None:

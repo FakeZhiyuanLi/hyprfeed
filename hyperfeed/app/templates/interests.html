@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}Interests · HyperFeed{% endblock %}
+{% block main %}
+<h1>Interests</h1>
+<p>Say what you follow in your own words, one interest to a box. Say what you don't want, too. A change counts from the next night.</p>
+{% for i in interests %}
+<form method="post" action="{% url 'interest' i.id %}" style="margin-top:1.75rem">{% csrf_token %}
+  <label class="soft" for="t{{ i.id }}">{% if i.active %}Followed{% else %}Paused{% endif %}</label>
+  <textarea id="t{{ i.id }}" name="text" rows="2" maxlength="500" required>{{ i.text }}</textarea>
+  <div class="row" style="display:flex;gap:.5rem;margin-top:.4rem"><button>Save</button><button name="toggle" value="1">{% if i.active %}Pause{% else %}Follow again{% endif %}</button></div>
+</form>
+{% endfor %}
+<form method="post" style="margin-top:2.5rem">{% csrf_token %}
+  <label for="new"><strong>Add an interest</strong></label>
+  <textarea id="new" name="text" rows="2" maxlength="500" required></textarea>
+  <button style="margin-top:.4rem">Add interest</button>
+</form>
+{% endblock %}

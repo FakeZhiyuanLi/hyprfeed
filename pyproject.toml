@@ -4,9 +4,11 @@ version = "0.0.1"
 description = "HyperFeed v2: a private, self-hosted morning briefing"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "django==6.1.4",
     "httpx==0.29.0",
     "publicsuffixlist==1.1.2.20261214",
     "trafilatura==2.4.0",
+    "waitress==3.0.2",
 ]
 
 [dependency-groups]

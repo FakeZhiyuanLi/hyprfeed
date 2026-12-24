@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}Archive · HyperFeed{% endblock %}
+{% block main %}
+<h1>Archive</h1>
+{% for b in briefings %}
+<h3><a href="{% url 'day' b.date %}">{{ b.date|date:"l j F Y" }}</a></h3>
+<ul class="brief" style="margin-top:0">{% for i in b.items.all %}<li><a href="{% url 'day' b.date %}#s{{ i.order }}">{{ i.headline }}</a></li>{% empty %}<li class="soft">Nothing new that day.</li>{% endfor %}</ul>
+{% empty %}<p>No briefings yet. The first appears after the first night.</p>{% endfor %}
+{% endblock %}

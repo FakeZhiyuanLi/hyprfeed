@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark"><title>{% block title %}HyperFeed{% endblock %}</title>
+<style>
+:root{--bg:#fff;--ink:#16191d;--soft:#5b6470;--line:#dfe3e8;--mark:#0b5d57;--tint:#eef5f4}
+@media(prefers-color-scheme:dark){:root{--bg:#14171a;--ink:#e8eaed;--soft:#9aa4b0;--line:#2c3238;--mark:#6fc7bd;--tint:#1c2526}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:1.0625rem/1.6 ui-sans-serif,-apple-system,"Segoe UI",sans-serif}
+header,main{max-width:42rem;margin:0 auto;padding:0 1.25rem}
+header{display:flex;gap:1.25rem;align-items:baseline;padding-top:1.25rem;font-size:.9375rem;flex-wrap:wrap}
+header strong{margin-right:auto}
+main{padding-bottom:5rem}
+a{color:var(--mark);text-underline-offset:.15em}
+a:focus-visible,button:focus-visible,summary:focus-visible,textarea:focus-visible{outline:2px solid var(--mark);outline-offset:2px}
+h1{font-size:2rem;line-height:1.15;letter-spacing:-.02em;margin:2.5rem 0 .5rem;text-wrap:balance}
+h2{font-size:1.4rem;line-height:1.25;letter-spacing:-.01em;margin:0 0 .4rem;text-wrap:balance}
+h3{font-size:1.05rem;margin:2rem 0 .5rem}
+.soft{color:var(--soft);font-size:.9375rem}
+.brief{list-style:none;padding:0;margin:1.5rem 0 0}
+.brief li{border-top:1px solid var(--line)}
+.brief a{display:block;padding:.55rem 0;color:inherit;text-decoration:none}
+.brief a:hover{color:var(--mark)}
+article{border-top:2px solid var(--ink);margin-top:3rem;padding-top:1.25rem;scroll-margin-top:1rem}
+article ul{padding-left:1.1rem;margin:1rem 0}
+article li{margin:.35rem 0}
+summary{cursor:pointer;color:var(--mark);padding:.4rem 0;font-weight:600}
+.story{margin:.5rem 0 1rem}
+.story p{margin:0 0 .9rem}
+dl{margin:.5rem 0 1rem}
+dt{margin-top:1rem}
+dd{margin:.25rem 0 0;padding:.5rem .75rem;background:var(--tint);border-radius:.375rem;font-size:.9375rem;overflow-wrap:anywhere}
+form.row{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:.75rem}
+button{font:inherit;font-size:.875rem;min-height:2.5rem;padding:.35rem .8rem;border:1px solid var(--line);border-radius:.375rem;background:transparent;color:var(--ink);cursor:pointer}
+button:hover{border-color:var(--mark)}
+button[aria-pressed=true]{background:var(--mark);border-color:var(--mark);color:var(--bg)}
+textarea{font:inherit;width:100%;padding:.6rem .7rem;border:1px solid var(--line);border-radius:.375rem;background:transparent;color:inherit;resize:vertical}
+.note{background:var(--tint);border-radius:.375rem;padding:.75rem 1rem}
+.wide{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:.9375rem}
+td,th{text-align:left;vertical-align:top;padding:.5rem .75rem .5rem 0;border-top:1px solid var(--line)}
+.num{font-variant-numeric:tabular-nums}
+</style>
+</head>
+<body>
+<header><strong>HyperFeed</strong><a href="{% url 'today' %}">Today</a><a href="{% url 'archive' %}">Archive</a><a href="{% url 'interests' %}">Interests</a></header>
+<main>{% block main %}{% endblock %}</main>
+</body>
+</html>

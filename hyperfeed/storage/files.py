@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import tempfile
 from pathlib import Path
 from typing import Any, Iterator
@@ -68,6 +69,14 @@ def read_text(path: Path) -> str:
 
 def read_bytes(path: Path) -> bytes:
     return Path(path).read_bytes()
+
+
+def secret(path: Path) -> str:
+    """The random key kept at `path`, made on first use."""
+    path = Path(path)
+    if not path.exists():
+        _atomic_write(path, secrets.token_urlsafe(50).encode())
+    return path.read_text()
 
 
 def exists(path: Path) -> bool:

@@ -1,0 +1,115 @@
+from __future__ import annotations
+
+from datetime import date, time
+
+from django.http import Http404, HttpResponse
+from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import register_converter
+from django.utils import timezone
+from django.views.decorators.http import require_GET, require_POST
+
+from hyperfeed.app.models import Briefing, Feedback, Interest, Item, Run
+
+
+class DateConverter:
+    regex = r"\d{4}-\d{2}-\d{2}"
+
+    def to_python(self, value: str) -> date:
+        return date.fromisoformat(value)      # a ValueError is "no such page"
+
+    def to_url(self, value: date) -> str:
+        return value.isoformat()
+
+
+register_converter(DateConverter, "date")
+
+READY_BY = time(6, 45)
+WORDS_A_MINUTE = 230
+
+
+def _page(request, day: date, *, status: int = 200) -> HttpResponse:
+    briefing = Briefing.objects.filter(date=day).first()
+    items = list(briefing.items.prefetch_related("feedback")) if briefing else []
+    for item in items:
+        item.given = {f.kind for f in item.feedback.all()}
+        item.checked = [(line["text"], [item.cited[str(n)] for n in line["cites"]])
+                        for line in item.lines if line["cites"]]
+        item.minutes = max(1, round(sum(len(x["text"].split()) for x in item.lines) / WORDS_A_MINUTE))
+    return render(request, "day.html", {
+        "day": day, "items": items, "briefing": briefing, "kinds": Feedback.KINDS,
+        "run": Run.objects.filter(date=day).first(),
+        "before": Briefing.objects.filter(date__lt=day).first(),
+        "after": Briefing.objects.filter(date__gt=day).last(),
+    }, status=status)
+
+
+@require_GET
+def today(request):
+    return _page(request, timezone.localdate())
+
+
+@require_GET
+def day(request, day: date):
+    if not Run.objects.filter(date=day).count():
+        raise Http404
+    return _page(request, day)
+
+
+@require_GET
+def archive(request):
+    return render(request, "archive.html", {"briefings": Briefing.objects.prefetch_related("items")[:120]})
+
+
+def interests(request):
+    if request.method == "POST":
+        text = " ".join(request.POST.get("text", "").split())
+        if text:
+            Interest.objects.create(text=text[:500])
+        return redirect("interests")
+    return render(request, "interests.html", {"interests": Interest.objects.all()})
+
+
+@require_POST
+def interest(request, pk: int):
+    it = get_object_or_404(Interest, pk=pk)
+    if "toggle" in request.POST:
+        it.active = not it.active
+    elif text := " ".join(request.POST.get("text", "").split()):
+        it.text = text[:500]
+    it.save()
+    return redirect("interests")
+
+
+@require_POST
+def feedback(request, pk: int):
+    """Given once more, it is taken back."""
+    item = get_object_or_404(Item, pk=pk)
+    kind = request.POST.get("kind")
+    if kind not in dict(Feedback.KINDS):
+        raise Http404
+    given, new = Feedback.objects.get_or_create(item=item, kind=kind)
+    if not new:
+        given.delete()
+    return redirect(f"/d/{item.briefing.date}#s{item.order}")
+
+
+@require_GET
+def run(request, day: date):
+    r = get_object_or_404(Run, date=day)
+    steps = list(r.artifacts.all())
+    by = {}
+    for a in steps:
+        by.setdefault(a.stage, []).append(a)
+    ranked = [{"interest": a.data["interest"], "rows": a.data["rows"]} for a in by.get("rank", [])]
+    return render(request, "run.html", {
+        "run": r, "gather": by["gather"][0].data if "gather" in by else None, "ranked": ranked,
+        "tried": by.get("story", []), "seconds": sum(a.seconds for a in steps)})
+
+
+@require_GET
+def healthz(request):
+    """503 once a morning is due and has no briefing: what LabMon watches."""
+    now = timezone.localtime()
+    late = now.time() >= READY_BY and not Briefing.objects.filter(date=now.date()).count()
+    return HttpResponse("no briefing today\n" if late else "ok\n", status=503 if late else 200,
+                        content_type="text/plain")

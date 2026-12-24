@@ -1,0 +1,90 @@
+"""Which headlines reach the reader's interests, and which article is read."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import pytest
+
+from hyperfeed.sources import Feed
+from hyperfeed.stages import gather as g
+from hyperfeed.stages.report import Unreadable, report
+
+NOW = datetime(2026, 12, 24, 10, tzinfo=timezone.utc)
+FEED = Feed("Example", "https://www.example.com/rss")
+
+
+def rss(*items) -> bytes:
+    return ("<rss><channel>" + "".join(
+        f"<item><title>{t}</title><link>{u}</link><pubDate>{d}</pubDate>"
+        f"<description>&lt;p&gt;Some &amp;amp; more&lt;/p&gt;</description></item>" for t, u, d in items)
+        + "</channel></rss>").encode()
+
+
+def ago(hours: float) -> str:
+    return (NOW - timedelta(hours=hours)).strftime("%a, %d %b %Y %H:%M:%S +0000")
+
+
+def serve(pages: dict):
+    def fetcher(url):
+        page = pages[url]
+        if isinstance(page, Exception):
+            raise page
+        return SimpleNamespace(status=200, body=page, final_url=url)
+    return fetcher
+
+
+def test_only_a_fresh_dated_article_of_the_feeds_own_site_is_taken():
+    page = rss(("New", "https://www.example.com/new?utm_source=rss", ago(2)),
+               ("New again", "https://www.example.com/new", ago(2)),
+               ("Old", "https://example.com/old", ago(37)), ("Undated", "https://example.com/u", ""),
+               ("Tomorrow", "https://example.com/t", ago(-5)), ("Other", "https://notexample.com/x", ago(1)),
+               ("Clip", "https://example.com/video/1", ago(1)), ("Told", "https://example.com/told", ago(1)))
+    got = g.gather([FEED], now=NOW, seen=["https://example.com/told#top"], fetcher=serve({FEED.url: page}))
+    assert [(i["n"], i["title"], i["url"], i["summary"]) for i in got["items"]] == \
+        [(1, "New", "https://www.example.com/new", "Some & more")]
+    assert got["skipped"] == {"seen": 2, "old": 1, "undated": 1, "future_dated": 1, "elsewhere": 1,
+                              "not_an_article": 1}
+
+
+def test_a_dead_feed_is_recorded_and_only_all_of_them_stop_the_night():
+    dead = Feed("Dead", "https://dead.example/rss")
+    pages = {FEED.url: rss(("New", "https://example.com/n", ago(1))), dead.url: OSError("refused")}
+    got = g.gather([dead, FEED], now=NOW, fetcher=serve(pages))
+    assert len(got["items"]) == 1 and "refused" in got["feeds"][0]["error"]
+    with pytest.raises(g.NoFeeds):
+        g.gather([dead], now=NOW, fetcher=serve(pages))
+    with pytest.raises(TypeError):     # our own bug is not a dead feed
+        g.gather([dead], now=NOW, fetcher=serve({dead.url: TypeError("bug")}))
+
+
+def item(outlet, first_party=False, **kw):
+    return {"n": 1, "url": f"https://{outlet.lower()}.example/a", "title": "T", "outlet": outlet,
+            "first_party": first_party, "published": NOW.isoformat(), "summary": "", **kw}
+
+
+def article(words=200, published="2026-12-24"):
+    return lambda body, url: {"title": "Title", "text": "A line of six words here. " * (words // 6 + 1),
+                              "published": published}
+
+
+def test_a_news_report_is_read_before_the_partys_own_post():
+    pages = {i["url"]: b"x" for i in (item("Maker", True), item("Paper"))}
+    source, chosen = report([item("Maker", True), item("Paper")], fetcher=serve(pages), extractor=article())
+    assert chosen["outlet"] == source.outlet == "Paper" and source.genre == "news" and source.spans
+    source, _ = report([item("Maker", True)], fetcher=serve(pages), extractor=article())
+    assert source.genre == "vendor_post"
+
+
+def test_the_next_report_is_read_when_one_cannot_be():
+    pages = {item("Gone")["url"]: OSError("refused"), item("Paper")["url"]: b"x"}
+    assert report([item("Gone"), item("Paper")], fetcher=serve(pages), extractor=article())[1]["outlet"] == "Paper"
+    with pytest.raises(Unreadable, match="refused"):
+        report([item("Gone")], fetcher=serve(pages), extractor=article())
+
+
+@pytest.mark.parametrize("page, why", [(article(words=60), "words"), (article(published="2026-12-01"), "2026-12-01")])
+def test_a_teaser_or_an_old_page_with_a_new_date_is_not_read(page, why):
+    with pytest.raises(Unreadable, match=why):
+        report([item("Paper")], fetcher=serve({item("Paper")["url"]: b"x"}), extractor=page)
