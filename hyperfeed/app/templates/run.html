@@ -5,8 +5,12 @@
 <p>{% if run.status == "failed" %}Stopped: {{ run.error }}{% elif run.status == "running" %}Still running.{% else %}Finished {{ run.finished|date:"H:i" }}.{% endif %} {{ seconds|floatformat:0 }} seconds of work so far. <a href="{% url 'day' run.date %}">The briefing</a></p>
 {% if tried %}<h3>Stories written up</h3>
 <div class="wide"><table>{% for a in tried %}<tr><td>{% if a.data.drop %}{{ a.data.title }}<br><span class="soft">Dropped: {{ a.data.drop }}</span>{% else %}{{ a.data.item.headline }}{% endif %}</td><td class="num">{{ a.seconds|floatformat:0 }} s</td></tr>{% endfor %}</table></div>{% endif %}
+{% if wrong %}<h3>Lines you marked wrong</h3>
+<ul>{% for f in wrong %}<li>{{ f.line }}</li>{% endfor %}</ul>{% endif %}
 {% for r in ranked %}<h3>{{ r.interest }}</h3>
 <div class="wide"><table><tr><th>Worth</th><th>Event and reason</th></tr>{% for e in r.rows %}<tr><td class="num">{{ e.worth }}</td><td><a href="{{ e.items.0.url }}" rel="noreferrer">{{ e.items.0.title }}</a> ({{ e.items.0.outlet }})<br><span class="soft">{{ e.reason }}</span></td></tr>{% endfor %}</table></div>{% endfor %}
+{% if cut %}<h3>On topic, but past the limit</h3>
+<ul>{% for i in cut %}<li>{{ i.title }} ({{ i.outlet }})</li>{% endfor %}</ul>{% endif %}
 {% if gather %}<h3>Feeds</h3>
 <p>{{ gather.items|length }} new headlines. Left out:{% for k, n in gather.skipped.items %} {{ n }} {{ k }}{% if not forloop.last %},{% endif %}{% endfor %}.</p>
 <div class="wide"><table>{% for f in gather.feeds %}<tr><td>{{ f.outlet }}{% if f.error %}<br><span class="soft">{{ f.error }}</span>{% endif %}</td><td class="num">{{ f.fresh }} of {{ f.listed }}</td></tr>{% endfor %}</table></div>{% endif %}

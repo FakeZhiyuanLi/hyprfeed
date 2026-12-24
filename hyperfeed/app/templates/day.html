@@ -5,7 +5,7 @@
 {% if not briefing %}
   <p class="note">{% if run.status == "running" %}Today's briefing is being made.{% elif run %}No briefing today: the night stopped early. <a href="{% url 'run' day %}">See what happened</a>.{% else %}No briefing yet today.{% endif %}</p>
 {% elif not items %}
-  <p class="note">Nothing new on your interests today. <a href="{% url 'run' day %}">See what was considered</a>.</p>
+  <p class="note">{% if failed %}No story could be told today: what was tried was dropped.{% else %}Nothing new on your interests today.{% endif %} <a href="{% url 'run' day %}">See what was considered</a>.</p>
 {% else %}
   {% if items|length < 2 %}<p class="note">A light news day: only one story was worth telling.</p>{% endif %}
   <ul class="brief">{% for i in items %}<li><a href="#s{{ i.order }}">{{ i.headline }}</a></li>{% endfor %}</ul>
@@ -19,7 +19,8 @@
     <div class="story">{% for l in i.lines %}<p>{{ l.text }}</p>{% endfor %}</div>
   </details>
   <details><summary>Check it against the article</summary>
-    <dl>{% for text, sources in i.checked %}<dt>{{ text }}</dt>{% for s in sources %}<dd>{{ s }}</dd>{% endfor %}{% endfor %}</dl>
+    <form method="post" action="{% url 'feedback' i.id %}">{% csrf_token %}<input type="hidden" name="kind" value="wrong">
+    <dl>{% for text, sources, wrong in i.checked %}<dt>{{ text }}</dt>{% for s in sources %}<dd>{{ s }}</dd>{% endfor %}<dd class="bare"><button name="line" value="{{ text }}" aria-pressed="{% if wrong %}true{% else %}false{% endif %}">This is wrong</button></dd>{% endfor %}</dl></form>
   </details>
   <form class="row" method="post" action="{% url 'feedback' i.id %}">{% csrf_token %}
     {% for kind, label in kinds %}<button name="kind" value="{{ kind }}" aria-pressed="{% if kind in i.given %}true{% else %}false{% endif %}">{{ label }}</button>{% endfor %}

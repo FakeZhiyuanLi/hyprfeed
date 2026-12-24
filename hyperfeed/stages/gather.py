@@ -54,7 +54,11 @@ def gather(feeds: Sequence[Feed], *, now: datetime, seen: Iterable[str] = (),
     for feed, (entries, error) in zip(feeds, read):
         fresh = 0
         for e in entries:
-            url, at = canonical(e.link), when(e.published)
+            try:
+                url, at = canonical(e.link), when(e.published)
+            except ValueError:
+                skipped["bad_link"] += 1
+                continue
             why = ("undated" if at is None else "old" if at < oldest
                    else "future_dated" if at > now + AHEAD
                    else "elsewhere" if not feed.owns(url)
@@ -65,7 +69,7 @@ def gather(feeds: Sequence[Feed], *, now: datetime, seen: Iterable[str] = (),
                 continue
             taken.add(url)
             fresh += 1
-            items.append({"n": len(items) + 1, "url": url, "title": e.title, "outlet": feed.outlet,
+            items.append({"n": len(items) + 1, "url": url, "title": e.title[:SUMMARY_CHARS], "outlet": feed.outlet,
                           "first_party": feed.first_party, "published": at.isoformat(),
                           "summary": e.summary[:SUMMARY_CHARS]})
         report.append({"outlet": feed.outlet, "url": feed.url, "listed": len(entries),

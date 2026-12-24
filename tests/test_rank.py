@@ -6,6 +6,7 @@ import pytest
 
 from hyperfeed import config
 from hyperfeed.providers import gateway
+from hyperfeed.records import Fact
 from hyperfeed.stages import rank as r
 
 
@@ -51,6 +52,14 @@ def test_reports_of_one_event_are_joined_and_matched_to_what_was_told():
     assert r.group(heads(5), told, call=Say(rows)) == [
         {"items": [101, 102, 103], "told": 8}, {"items": [104], "told": None}, {"items": [105], "told": None}]
     assert r.group([], told, call=Say()) == []
+
+
+def test_a_fact_is_told_a_detail_or_a_development():
+    facts = [Fact(f"f{k}", f"Fact {k}.", "claim", [1]) for k in (8, 9)]
+    say = Say([{"n": 2, "adds": "x", "what": "development"}, {"n": 1, "adds": "nothing", "what": "told"}])
+    assert r.since(facts, [Fact("f1", "Told before.", "claim", [1])], call=say) == {"f8": "told", "f9": "development"}
+    assert "- Told before." in say.asked[0][1]["content"] and "[2] Fact 9." in say.asked[0][1]["content"]
+    assert r.since([], [], call=Say()) == {}
 
 
 def test_events_come_back_best_first_and_the_reader_is_described():

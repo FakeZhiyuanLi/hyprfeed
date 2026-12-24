@@ -32,12 +32,15 @@ def _page(request, day: date, *, status: int = 200) -> HttpResponse:
     items = list(briefing.items.prefetch_related("feedback")) if briefing else []
     for item in items:
         item.given = {f.kind for f in item.feedback.all()}
-        item.checked = [(line["text"], [item.cited[str(n)] for n in line["cites"]])
-                        for line in item.lines if line["cites"]]
+        wrong = {f.line for f in item.feedback.all() if f.kind == "wrong"}
+        lines = {x["text"]: x["cites"] for x in [{"text": item.headline, "cites": []}, *item.bullets, *item.lines]}
+        item.checked = [(text, [item.cited[str(n)] for n in cites], text in wrong) for text, cites in lines.items()]
         item.minutes = max(1, round(sum(len(x["text"].split()) for x in item.lines) / WORDS_A_MINUTE))
     return render(request, "day.html", {
-        "day": day, "items": items, "briefing": briefing, "kinds": Feedback.KINDS,
-        "run": Run.objects.filter(date=day).first(),
+        "day": day, "items": items, "briefing": briefing, "kinds": Feedback.STORY,
+        "run": (made := Run.objects.filter(date=day).first()),
+        "failed": sum(not a.data.get("drop", "nothing new").startswith("nothing new")
+                      for a in made.artifacts.filter(stage="story")) if made else 0,
         "before": Briefing.objects.filter(date__lt=day).first(),
         "after": Briefing.objects.filter(date__gt=day).last(),
     }, status=status)
@@ -87,7 +90,10 @@ def feedback(request, pk: int):
     kind = request.POST.get("kind")
     if kind not in dict(Feedback.KINDS):
         raise Http404
-    given, new = Feedback.objects.get_or_create(item=item, kind=kind)
+    line = request.POST.get("line", "") if kind == "wrong" else ""
+    if line not in ("", item.headline, *(x["text"] for x in [*item.bullets, *item.lines])):
+        raise Http404
+    given, new = Feedback.objects.get_or_create(item=item, kind=kind, line=line)
     if not new:
         given.delete()
     return redirect(f"/d/{item.briefing.date}#s{item.order}")
@@ -103,13 +109,14 @@ def run(request, day: date):
     ranked = [{"interest": a.data["interest"], "rows": a.data["rows"]} for a in by.get("rank", [])]
     return render(request, "run.html", {
         "run": r, "gather": by["gather"][0].data if "gather" in by else None, "ranked": ranked,
-        "tried": by.get("story", []), "seconds": sum(a.seconds for a in steps)})
+        "tried": by.get("story", []), "cut": by["group"][0].data.get("cut", []) if "group" in by else [],
+        "wrong": Feedback.objects.filter(kind="wrong", item__briefing__date=day), "seconds": sum(a.seconds for a in steps)})
 
 
 @require_GET
 def healthz(request):
-    """503 once a morning is due and has no briefing: what LabMon watches."""
+    """503 once a morning is due and has no story: what LabMon watches."""
     now = timezone.localtime()
-    late = now.time() >= READY_BY and not Briefing.objects.filter(date=now.date()).count()
+    late = now.time() >= READY_BY and not Item.objects.filter(briefing__date=now.date()).count()
     return HttpResponse("no briefing today\n" if late else "ok\n", status=503 if late else 200,
                         content_type="text/plain")

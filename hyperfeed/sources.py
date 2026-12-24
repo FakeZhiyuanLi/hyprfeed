@@ -19,9 +19,10 @@ class Feed:
     site: str = ""              # where its articles live, when not on the feed's own host
 
     def owns(self, link: str) -> bool:
-        host = (urlsplit(link).hostname or "").lower().removeprefix("www.")
+        u = urlsplit(link)
+        host = (u.hostname or "").lower().removeprefix("www.")
         site = self.site or (urlsplit(self.url).hostname or "").removeprefix("www.")
-        return host == site or host.endswith("." + site)
+        return u.scheme in ("http", "https") and (host == site or host.endswith("." + site))
 
 
 FEEDS: tuple[Feed, ...] = (

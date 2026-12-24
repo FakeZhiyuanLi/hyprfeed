@@ -57,15 +57,15 @@ def feed_items(xml: bytes) -> list[FeedItem]:
         for child in el:
             cname = _local(child.tag)
             if cname == "title":
-                title = (child.text or "").strip()
+                title = _plain(child.text or "")
             elif cname == "link":
                 href = child.get("href")
                 if href and child.get("rel", "alternate") == "alternate":
                     link = link or href.strip()
                 elif child.text and child.text.strip():
                     link = link or child.text.strip()
-            elif cname in ("pubDate", "published", "updated", "date") and not date:
-                date = child.text or ""
+            elif cname in ("pubDate", "published") or cname in ("updated", "date") and not date:
+                date = child.text or date      # when it came out, not when it was edited
             elif cname in ("description", "summary") and not summary:
                 summary = _plain(child.text or "")
         if link:

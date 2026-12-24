@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from datetime import timedelta
 from typing import Callable, Sequence
+from urllib.parse import urlsplit
 
 from hyperfeed import config
+from hyperfeed.fetch import floor
 from hyperfeed.fetch.client import fetch
 from hyperfeed.fetch.extract import article_text
 from hyperfeed.fetch.feeds import when
@@ -29,6 +31,9 @@ def report(items: Sequence[dict], *, fetcher: Callable = fetch,
             got = fetcher(item["url"])
             if got.status != 200:
                 raise Unreadable(f"HTTP {got.status}")
+            here, there = (floor.registrable_domain(urlsplit(u).hostname or "") for u in (item["url"], got.final_url))
+            if here != there:
+                raise Unreadable(f"redirected to {there}")
             art = extractor(got.body, got.final_url)
             words = len(art["text"].split())
             if words < config.MIN_ARTICLE_WORDS:

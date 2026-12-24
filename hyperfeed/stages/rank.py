@@ -1,10 +1,11 @@
-"""Which of tonight's headlines are this reader's news. Three questions, each
-asked by itself and never answered by default:
+"""What is news to this reader tonight. Four questions, each asked by itself and
+never answered by default:
 
   sift   (per interest, in batches) how close is each headline to the interest?
   group  (once) which headlines report the same event, and which one the
          reader has been told before?
   rank   (per interest) what is each event worth to this reader today?
+  since  (per story told before) which facts are news since then?
 
 A reply that skips a headline is asked for again, then refused: v1 once ranked
 two thirds of a day because a missing score was easy to overlook.
@@ -16,6 +17,7 @@ from typing import Callable, Sequence
 
 from hyperfeed import config
 from hyperfeed.providers import gateway
+from hyperfeed.records import Fact
 
 BAD_OUTPUT = (gateway.Truncated, gateway.BadJSON, gateway.SchemaViolation)
 ATTEMPTS = 2
@@ -59,6 +61,23 @@ What changes what they can do, buy, run or expect is worth more than what is
 merely said. How many outlets report something says little about its worth to
 this reader. Give the reason in a few words, and list the events best first.
 """ + DATA_RULE
+
+
+SINCE = """A listener was told a story on an earlier day. Today's article is about the same
+story. For each fact in it, say what it is to this listener:
+
+told         they know it: what they were told says it or plainly implies it,
+             in whatever words and however much shorter
+detail       they were not told it, but it only fills in what they know:
+             background, an explanation, a circumstance of the same event
+development  something has happened, been decided, changed or come to light
+             since: a plan carried out, dropped or put off, a ruling, a reply,
+             a new figure in place of an old one
+
+For each fact, first write in "adds" what it claims that they were not told, or
+"nothing". Compare the claims and not the words: planned is not done, blocked is
+not upheld, 4,000 is not 11,000. Then choose.
+"""
 
 
 def _line(n, item: dict) -> str:
@@ -153,6 +172,17 @@ def rank(interest: str, stories: Sequence[Sequence[dict]], *, liked: Sequence[st
     rows = _ask(call, "rank", RANK, user, schema, len(stories), "rank")
     return [{"story": r["n"] - 1, "worth": r["worth"], "reason": r["reason"]}
             for r in sorted(rows, key=lambda r: -r["worth"])]
+
+
+def since(facts: Sequence[Fact], told: Sequence[Fact], *, call: Callable = gateway.json_call) -> dict[str, str]:
+    """{fact id: "told", "detail" or "development"}, for a story told before."""
+    if not facts:
+        return {}
+    user = "They were told:\n" + "\n".join(f"- {f.text}" for f in told) \
+        + "\n\nToday's facts:\n" + "\n".join(f"[{k}] {f.text}" for k, f in enumerate(facts, 1))
+    schema = _rows(len(facts), adds={"type": "string"}, what={"type": "string", "enum": ["told", "detail", "development"]})
+    return {facts[r["n"] - 1].id: r["what"]
+            for r in _ask(call, "since", SINCE, user, schema, len(facts), "since")}
 
 
 if __name__ == "__main__":

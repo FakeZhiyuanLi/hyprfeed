@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from hyperfeed.fetch.feeds import feed_items
 from hyperfeed.sources import Feed
 from hyperfeed.stages import gather as g
 from hyperfeed.stages.report import Unreadable, report
@@ -40,12 +41,23 @@ def test_only_a_fresh_dated_article_of_the_feeds_own_site_is_taken():
                ("New again", "https://www.example.com/new", ago(2)),
                ("Old", "https://example.com/old", ago(37)), ("Undated", "https://example.com/u", ""),
                ("Tomorrow", "https://example.com/t", ago(-5)), ("Other", "https://notexample.com/x", ago(1)),
+               ("Script", "javascript://example.com/%0aalert(1)", ago(1)),
+               ("Broken", "https://[example]/x", ago(900)),
                ("Clip", "https://example.com/video/1", ago(1)), ("Told", "https://example.com/told", ago(1)))
     got = g.gather([FEED], now=NOW, seen=["https://example.com/told#top"], fetcher=serve({FEED.url: page}))
     assert [(i["n"], i["title"], i["url"], i["summary"]) for i in got["items"]] == \
         [(1, "New", "https://www.example.com/new", "Some & more")]
-    assert got["skipped"] == {"seen": 2, "old": 1, "undated": 1, "future_dated": 1, "elsewhere": 1,
+    assert got["skipped"] == {"seen": 2, "old": 1, "undated": 1, "future_dated": 1, "elsewhere": 2,
+                              "bad_link": 1,
                               "not_an_article": 1}
+
+
+def test_a_title_is_one_plain_line_and_the_first_date_counts():
+    entry = b"""<feed xmlns="http://www.w3.org/2005/Atom"><entry><title type="html"><![CDATA[Apple&#8217;s <em>new</em>
+[2] chip]]></title><link href="https://example.com/a"/><updated>2026-12-24T09:00:00Z</updated>
+<published>2026-12-21T22:00:00Z</published></entry></feed>"""
+    [got] = feed_items(entry)
+    assert got.title == "Apple\u2019s new [2] chip" and got.published.startswith("2026-12-21")
 
 
 def test_a_dead_feed_is_recorded_and_only_all_of_them_stop_the_night():
@@ -82,6 +94,16 @@ def test_the_next_report_is_read_when_one_cannot_be():
     assert report([item("Gone"), item("Paper")], fetcher=serve(pages), extractor=article())[1]["outlet"] == "Paper"
     with pytest.raises(Unreadable, match="refused"):
         report([item("Gone")], fetcher=serve(pages), extractor=article())
+
+
+def test_another_sites_text_is_never_credited_to_the_outlet():
+    away = item("Paper", url="https://arstechnica.com/x")
+
+    def moved(to):
+        return lambda url: SimpleNamespace(status=200, body=b"x", final_url=to)
+    with pytest.raises(Unreadable, match="redirected to theverge.com"):
+        report([away], fetcher=moved("https://www.theverge.com/x"), extractor=article())
+    assert report([away], fetcher=moved("https://www.arstechnica.com/2026/x"), extractor=article())[0].spans
 
 
 @pytest.mark.parametrize("page, why", [(article(words=60), "words"), (article(published="2026-12-01"), "2026-12-01")])

@@ -71,11 +71,12 @@ class Item(models.Model):
 
 
 class Feedback(models.Model):
-    KINDS = [("more", "More like this"), ("less", "Less like this"),
-             ("heard", "Already heard"), ("wrong", "Something is wrong")]
+    STORY = [("more", "More like this"), ("less", "Less like this"), ("heard", "Already heard")]
+    KINDS = [*STORY, ("wrong", "This is wrong")]
     item = models.ForeignKey(Item, models.CASCADE, related_name="feedback")
     kind = models.CharField(max_length=5, choices=KINDS)
+    line = models.TextField(blank=True, default="")    # the line that is wrong; "" for the story
     created = models.DateTimeField(auto_now_add=True)
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=["item", "kind"], name="one_of_each_feedback")]
+        constraints = [models.UniqueConstraint(fields=["item", "kind", "line"], name="one_of_each_feedback")]

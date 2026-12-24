@@ -3,7 +3,6 @@
 from hyperfeed import config
 from hyperfeed.storage import files
 
-config.load_env()
 SECRET_KEY = files.secret(config.DATA_DIR / "secret-key")
 DEBUG = False
 ALLOWED_HOSTS = list(config.READER_HOSTS)

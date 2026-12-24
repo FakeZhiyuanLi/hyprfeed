@@ -546,6 +546,7 @@ def _load_config(path: Path, strip_env: bool):
         if strip_env:
             for k in [k for k in os.environ if k.startswith("HYPERFEED_")]:
                 del os.environ[k]
+            os.environ["HYPERFEED_ENV_FILE"] = os.devnull
         spec = importlib.util.spec_from_file_location(name, path)
         mod = importlib.util.module_from_spec(spec)
         sys.modules[name] = mod  # dataclasses resolve annotations through it

@@ -18,6 +18,21 @@ VAR_DIR = PROJECT_ROOT / "var"
 ENV_FILE = Path(os.environ.get("HYPERFEED_ENV_FILE", Path.home() / ".config/hyperfeed/env"))
 
 
+def load_env(path: Path = ENV_FILE) -> None:
+    """Load KEY=VALUE lines into os.environ. A real environment variable wins."""
+    if not path.exists():
+        return
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        os.environ.setdefault(key.strip(), value.strip())
+
+
+load_env()      # before anything below reads os.environ
+
+
 @dataclass(frozen=True)
 class Endpoint:
     name: str
@@ -59,10 +74,12 @@ PURPOSES: dict[str, Purpose] = {
     "probe": Purpose("omlx", QWEN4, temperature=0.0, max_tokens=4096),
     "compile": Purpose("omlx", QWEN4, temperature=0.2, extra=NO_THINKING),
     # Choosing the night's stories (stages/rank.py). One digit a headline needs
-    # no reasoning; which reports are one event, and what an event is worth, do.
+    # no reasoning; which reports are one event, what an event is worth, and
+    # what is new in a story told before, do.
     "sift": Purpose("omlx", QWEN4, temperature=0.0, max_tokens=4096, extra=NO_THINKING),
     "group": Purpose("omlx", QWEN4, temperature=0.0, max_tokens=16000),
     "rank": Purpose("omlx", QWEN4, temperature=0.0, max_tokens=16000),
+    "since": Purpose("omlx", QWEN4, temperature=0.0, max_tokens=8192),
     "extract": Purpose("omlx", QWEN4, temperature=0.0, max_tokens=8192, extra=NO_THINKING),
     # Reasoning ON, with the whole article in the prompt: blind editors ranked
     # that writer first of five, and the same brief without reasoning made
@@ -125,21 +142,9 @@ MAX_STORIES = 8
 MAX_TRIED = 14                    # events written up before the night gives up
 MEMORY_DAYS = 14                  # how long a told story is remembered
 MIN_ARTICLE_WORDS = 120
-REDATED_DAYS = 3                  # a page this much older than its feed entry is old news
+REDATED_DAYS = 2                  # a page this much older than its feed entry is old news
 READER_HOSTS = ("127.0.0.1", "localhost", *filter(None, os.environ.get("HYPERFEED_HOSTS", "").split(",")))
 READER_PORT = 8190
-
-
-def load_env(path: Path = ENV_FILE) -> None:
-    """Load KEY=VALUE lines into os.environ. A real environment variable wins."""
-    if not path.exists():
-        return
-    for line in path.read_text().splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, _, value = line.partition("=")
-        os.environ.setdefault(key.strip(), value.strip())
 
 
 if __name__ == "__main__":
