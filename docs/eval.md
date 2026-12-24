@@ -1790,8 +1790,8 @@ beside the article.
 | anything else | 73 | 33 | 5 | 12 | 22 |
 
 56 of the 134 requests were not needed. Three of the new errors put the repair's
-words inside a speaker's quotation marks. Four of the other five are one line of
-the Trump timeline, where the reader took "will go on to charge" in a year-end
+words inside a speaker's quotation marks. The five in the second row are one line
+of the Trump timeline, where the reader took "will go on to charge" in a year-end
 review for a future and the repair copied it.
 
 **Why baseline 7 reads better.** The reasons editors gave are nearly all about what
