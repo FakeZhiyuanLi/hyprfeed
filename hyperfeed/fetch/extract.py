@@ -72,6 +72,13 @@ def article_text(html: bytes, url: str) -> dict:
     }
 
 
+def links_page(html: bytes, url: str, n: int) -> str:
+    """The address of page `n` of the article at `url`, if this page links to
+    it: the article's own address and the number. "" when it does not."""
+    m = re.search(re.escape(url.rstrip("/")) + rf"/(?:page/)?{n}/?(?=[\"'])", html.decode("utf-8", "replace"))
+    return m.group() if m else ""
+
+
 if __name__ == "__main__":
     sample = b"""<html><head><title>Ignored | Site</title>
 <meta property="og:title" content="Council votes to rebuild the old bridge">

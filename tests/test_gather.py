@@ -89,6 +89,21 @@ def test_a_news_report_is_read_before_the_partys_own_post():
     assert source.genre == "vendor_post"
 
 
+def test_an_article_of_several_pages_is_read_to_its_end():
+    url = item("Paper")["url"]
+    pages = {url: f'<a href="{url}/2/">2</a><a href="{url}-other/2/">x</a>'.encode(),
+             url + "/2/": f"<a href='{url}/3/'>3</a>".encode(), url + "/3/": b"end"}
+    text = {url: "One. ", url + "/2/": "Two. ", url + "/3/": "Three. "}
+
+    def read(body, at):
+        return {"title": "T", "text": text[at] * 150, "published": ""}
+    source, _ = report([item("Paper")], fetcher=serve(pages), extractor=read)
+    assert [source.text.count(w) for w in ("One.", "Two.", "Three.")] == [150] * 3
+    pages[url + "/3/"] = OSError("refused")     # half an article is no article
+    with pytest.raises(Unreadable, match="refused"):
+        report([item("Paper")], fetcher=serve(pages), extractor=read)
+
+
 def test_the_next_report_is_read_when_one_cannot_be():
     pages = {item("Gone")["url"]: OSError("refused"), item("Paper")["url"]: b"x"}
     assert report([item("Gone"), item("Paper")], fetcher=serve(pages), extractor=article())[1]["outlet"] == "Paper"
