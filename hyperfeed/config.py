@@ -59,7 +59,10 @@ PURPOSES: dict[str, Purpose] = {
     "compile": Purpose("omlx", QWEN4, temperature=0.2, extra=NO_THINKING),
     "rank": Purpose("omlx", QWEN4, temperature=0.0, max_tokens=8192),
     "extract": Purpose("omlx", QWEN4, temperature=0.0, max_tokens=8192, extra=NO_THINKING),
-    "write": Purpose("omlx", QWEN4, temperature=0.7, max_tokens=4096, extra=NO_THINKING),
+    # Reasoning ON, with the whole article in the prompt: blind editors ranked
+    # that writer first of five, and the same brief without reasoning made
+    # four times the serious errors. The ceiling is sized for the reasoning.
+    "write": Purpose("omlx", QWEN4, temperature=0.7, max_tokens=16000),
     "repair": Purpose("omlx", QWEN4, temperature=0.3, max_tokens=4096, extra=NO_THINKING),
     # The judge of every written line, against the whole article (stages/verify.py).
     # Reasoning ON: measured that way, about 8 s a call.

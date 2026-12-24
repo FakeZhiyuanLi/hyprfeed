@@ -8,7 +8,7 @@ import pytest
 
 from hyperfeed import config
 from hyperfeed.providers import gateway
-from hyperfeed.records import SENTENCE_TYPES, Fact
+from hyperfeed.records import SENTENCE_TYPES, Fact, Source, Span
 from hyperfeed.stages import write as wr
 
 FACTS = [
@@ -129,9 +129,11 @@ def test_no_ok_facts_is_thin_without_a_call():
 
 def test_update_marks_recap_and_allows_at_most_one():
     two_recaps = reply(sentences=[
-        {"text": "Harbor said in March it would ship.", "type": "fact", "fact_ids": ["f1", "f2"]}])
+        {"text": "Harbor said in March it would ship.", "type": "fact", "fact_ids": ["f1", "f2"]},
+        {"text": "Ada Moss said it was built for small shops.", "type": "fact", "fact_ids": ["f4"]}])
     one_recap = reply(sentences=[
-        {"text": "The arm now costs $4,200.", "type": "fact", "fact_ids": ["f2"]}],
+        {"text": "The arm now costs $4,200.", "type": "fact", "fact_ids": ["f2"]},
+        {"text": "Ada Moss said it was built for small shops.", "type": "fact", "fact_ids": ["f4"]}],
         bullets=[{"text": "The arm costs $4,200.", "fact_ids": ["f2"]}])
     stub = Stub(two_recaps, one_recap)
     v = wr.write_variant("s1", "update", FACTS, title="T", recap_fact_ids=["f1", "f2"], call=stub)
@@ -202,19 +204,7 @@ def test_live_write_schema_is_accepted():
     assert not v.dropped and v.sentences
 
 
-def test_the_writer_is_told_to_cite_the_fact_that_gives_a_name():
-    """Baseline 3: most name deletions were a name borrowed from an uncited fact."""
-    low = " ".join(wr.SYSTEM_PROMPT.split()).lower()
-    assert "every name in a fact sentence or bullet appears in a fact it cites" in low
-    assert "cite that fact as well" in low
-    assert "never spell out an acronym" in low
-
-
-
-def test_writer_may_not_add_or_move_an_attribution():
-    rules = " ".join(wr.RULES.lower().split())
-    assert "never add a" in rules and "speaker, a source" in rules
-    assert "never move a claim" in rules
+def test_a_fact_tag_says_credited_to_and_never_says():
     # The tag names who the claim is credited to, not a verb: "says X" came
     # back as "X says" for what the article had X believe or hope.
     f = Fact("f1", "Asana believes it can.", "claim", [1], attribution="Asana")
@@ -315,15 +305,6 @@ def test_fact_tags_carry_the_voice():
     assert "f2 (role detail; figure; status n/a; voice publisher, credited to OpenAI)" in lines
     assert "voice quoted, credited to Ada Moss" in lines
     assert "f1 (role detail; event; status available):" in lines
-
-
-def test_the_writer_is_told_to_credit_by_voice_carry_credit_and_keep_the_stakes():
-    rules = " ".join(wr.RULES.lower().split())
-    assert "credit each fact as its voice says" in rules
-    assert "read alone, without the spoken story" in rules
-    assert "keep every hedge and limit the fact has, in the headline and bullets" in rules
-    assert "never add a stake, a lesson or a significance of your own" in rules
-    assert "never name someone by surname alone" in rules
 
 
 def test_a_run_of_uncredited_vendor_claims_is_credited_in_place():
@@ -482,3 +463,48 @@ def test_a_sentence_that_is_not_one_earns_the_redraft():
     assert [c["name"] for c in stub.calls] == ["write_full", "write_full"]
     assert "not a spoken sentence" in stub.calls[1]["messages"][-1]["content"]
     assert not v.dropped and v.sentences[0].text != "type"
+
+
+# ------------------------------------------------------------- the brief
+
+ARTICLE = Source("https://harbor.example/tern", "Harbor ships Tern 3", "Harbor News", "", "",
+                 spans=[Span(1, "Harbor Robotics will ship the Tern 3 arm in March."),
+                        Span(2, "Small shops had asked for a cheaper arm.")], genre="news")
+
+
+def test_every_writer_call_carries_the_article_and_this_storys_ceiling():
+    # The page repair too: a headline of 121 characters or more earns one.
+    stub = Stub(reply(headline="Harbor " * 20), {"headline": "Harbor ships the Tern 3 in March",
+                                                 "bullets": reply()["bullets"]})
+    wr.write_variant("s1", "full", FACTS, title="T", call=stub, source=ARTICLE)
+    assert [c["name"] for c in stub.calls] == ["write_full", "write_page"]
+    for c in stub.calls:
+        system, user = (m["content"] for m in c["messages"])
+        assert user.startswith("Article:\n[1] Harbor Robotics")
+        assert "[2] Small shops had asked for a cheaper arm." in user
+        # Three checked facts: the ceiling told is the one the schema enforces.
+        assert "room for 8 sentences" in system and "{ceiling}" not in system
+    assert stub.calls[0]["schema"]["properties"]["sentences"]["maxItems"] == 8
+
+
+def test_the_brief_keeps_the_rules_no_check_can_enforce():
+    low = " ".join(wr.SYSTEM_PROMPT.lower().split())
+    for rule in ("rests on the facts you cite", "a claim that no fact carries is left out",
+                 "with their hedges and limits", "planned is not done",
+                 "say whose it is when that voice starts, and again when the speaker changes",
+                 "an accusation comes with the answer to it",
+                 "add no judgment, cause or significance of your own",
+                 "the programme speaks it right after your first sentence"):
+        assert rule in low, rule
+
+
+def test_a_draft_too_thin_to_survive_verification_earns_the_redraft():
+    # The trial's Meta glasses story: one sentence, dropped as unverifiable.
+    one = reply(sentences=reply()["sentences"][:1])
+    stub = Stub(one, reply())
+    v = wr.write_variant("s1", "full", FACTS, title="T", call=stub)
+    assert "only 1 of its sentences" in stub.calls[1]["messages"][-1]["content"]
+    assert not v.dropped and len(v.sentences) == 3
+    # A story with one checked fact cannot be asked for two.
+    v = wr.write_variant("s1", "full", FACTS[:1], title="T", call=Stub(one))
+    assert not v.dropped and len(v.sentences) == 1

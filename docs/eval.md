@@ -1829,6 +1829,66 @@ whose subject is a pronoun.
 
 Words inside a quotation are also no longer sent to repair as a lost reference.
 
+## A new writer (2026-12-23)
+
+Four baselines of work on the checks left interest and insight near 2.5 of 5, and
+the editors kept giving one reason: the story leaves out why it matters. So the
+writer was compared, not the checks, on baseline 10's stored facts for 24 stories.
+Every version was read blind by two editors (48 rankings a round) and audited line
+by line, each reported error then put to a second reader who tried to refute it.
+
+**Round one: drafts, before verification** (rank 1 to 5; baseline 7 as shipped).
+
+| writer | mean rank | interest | insight | listening | first places | errors, serious + minor |
+| --- | --- | --- | --- | --- | --- | --- |
+| baseline 7 | 3.17 | 2.69 | 2.62 | 2.38 | 4 | 2 + 33 of 380 lines (9.2%) |
+| baseline 10's writer | 3.15 | 2.69 | 2.46 | 2.33 | 2 | 7 + 10 of 376 (4.5%) |
+| the same, reasoning on | 3.79 | 2.44 | 2.21 | 2.35 | 0 | 9 + 16 of 411 (6.1%) |
+| short brief, article, reasoning | **1.52** | 3.50 | 3.46 | 3.75 | **39** | 11 + 20 of 405 (7.7%) |
+| an editor's plan first | 3.38 | 2.67 | 2.35 | 2.46 | 3 | 5 + 18 of 412 (5.6%) |
+
+Reasoning alone made the old writer worse. The brief and the article made the
+difference: some sixty rules, one for each defect ever seen, had left the model
+no room to tell a story.
+
+The winner had three faults: it drew conclusions the article does not draw, it
+stopped at sentence 14 in 16 of 24 stories because nobody had told it of the
+ceiling, and its endings repeated. A tighter brief answers those three.
+
+**Round two: after verification.** A dropped story counts as last.
+
+| writer | mean rank | interest | insight | listening | first places | errors, serious + minor |
+| --- | --- | --- | --- | --- | --- | --- |
+| baseline 7 | 4.00 | 2.44 | 2.40 | 2.31 | 1 | 5 + 26 of 380 lines (8.2%) |
+| baseline 10 | 4.10 | 2.35 | 2.33 | 2.10 | 0 | 5 + 19 of 379 (6.3%) |
+| round one's winner | 2.46 | 3.23 | 3.02 | 3.10 | 11 | 10 + 15 of 377 (6.6%) |
+| tighter brief, no reasoning | 2.25 | 3.12 | 3.21 | 3.10 | 15 | 12 + 14 of 357 (7.3%) |
+| **tighter brief, reasoning** | **2.19** | 3.30 | 3.13 | 3.02 | **21** | **3 + 18 of 342 (6.1%)** |
+
+**Decision: the tighter brief with reasoning.** The three new writers are close on
+rank; the serious errors decide it, 3 against 10 and 12. It is preferred to
+baseline 7 in 35 of 48 comparisons and to baseline 10 in 43. Its one dropped story
+costs two of the 13 lost to baseline 7. A draft took 95 s on a shared server, against
+18 s for the old writer: a ten-story morning gains about 13 minutes run one after
+another, which a job that starts before dawn can carry.
+
+What changed in the code:
+
+- `stages/write.py`: the new brief replaces the rules; every call of the writer
+  carries the numbered article; the brief states the sentence ceiling the schema
+  enforces. `write` reasons, with 16,000 tokens.
+- A draft with fewer sentences citing a fact than a story needs
+  (`MIN_FACT_SENTENCES`) earns the redraft. The trial's writer once stopped after
+  one sentence and the story was dropped.
+- `stages/verify.py`: a repaired line that stops mid-sentence is refused and the
+  draft's comes back (`_undo_cuts`). The repair wrote a straight quotation mark,
+  which closed the JSON string, and "will now focus on the implications of" was
+  read as whole and shipped. Four lines of that one story were cut this way.
+
+Still open: a story that opens on a denial of something it never introduced (an
+opinion column), "the country" with no country named, and errors that come from the
+facts and so appear in every version.
+
 ## Tests
 
 ```sh

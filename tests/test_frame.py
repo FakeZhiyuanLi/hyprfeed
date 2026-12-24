@@ -794,14 +794,12 @@ def test_an_added_response_never_goes_before_a_pronoun(rest, answer, at):
 
 
 def test_the_writer_prompts_state_the_principle_without_examples_or_targets():
-    rules = " ".join(wr.RULES.lower().split())
-    assert "credit a source when it starts speaking, and again only when the speaker changes" \
-        in rules
+    rules = " ".join(wr.SYSTEM_PROMPT.lower().split())
+    assert "say whose it is when that voice starts, and again when the speaker changes" in rules
     assert "never leave it out two sentences running" not in rules
-    assert "source sentence" in rules and "an allegation against someone is credited in its own" \
-        in rules
+    assert "source sentence" in rules
     QUOTED = re.compile(r'["“][^"”\n]*\s[^"”\n]*["”]')
-    for text in (wr.RULES, wr.CREDIT_REPAIR, spoken.source_line(ASANA), spoken.source_line(NEWS), vf.REPAIR_SYSTEM):
+    for text in (wr.SYSTEM_PROMPT, wr.CREDIT_REPAIR, spoken.source_line(ASANA), spoken.source_line(NEWS), vf.REPAIR_SYSTEM):
         low = text.lower()
         assert QUOTED.findall(text) == []
         for marker in ("for example", "e.g.", "such as", "for instance", "like this"):

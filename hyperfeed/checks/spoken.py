@@ -75,6 +75,16 @@ _REFERRING_RE = re.compile(
     re.I)
 
 
+_SENTENCE_END_RE = re.compile(r"[.!?\u2026][\"'\u201d\u2019)\]]*$")
+
+
+def ends_as_sentence(text: str) -> bool:
+    """Does the line end on a terminal mark, closing quotes aside? A model that
+    writes a straight quotation mark inside a JSON string closes the string,
+    and the line ends there: "will now focus on the implications of"."""
+    return bool(_SENTENCE_END_RE.search((text or "").strip()))
+
+
 def column_outlet_party(outlet: str) -> str:
     """Who an unsigned column's claims are credited to, written as the
     extractor writes it (stages.extract)."""

@@ -49,6 +49,7 @@ passed. Repair lives here because stages never import each other.
 from __future__ import annotations
 
 import copy
+import difflib
 import json
 import re
 import time
@@ -1150,11 +1151,42 @@ def _repair(variant: Variant, facts: dict[str, Fact], spans: dict[int, Span],
                                        "text": repaired.headline}
         repaired.headline = variant.headline
     repaired.bullets, repaired.sentences = bullets, sentences
+    cut = _undo_cuts(variant, repaired)
+    if cut:
+        record["cut_rejected"] = cut
     holes = _undo_holes(variant, repaired)
     if holes:
         record["hole_rejected"] = holes
     record["accepted"] = True
     return repaired, record
+
+
+def _undo_cuts(before: Variant, after: Variant) -> list[dict]:
+    """A repaired line that stops mid-sentence (checks.spoken.ends_as_sentence)
+    is a failed repair: the reply's string ended at a quotation mark. The
+    draft's line it stands for, the one most like it, comes back with its
+    citations for the next round to check, unless the reply carries that line
+    too. A bullet whose own draft had no full stop is not cut. The reader
+    cannot be left to see this: it read "will now focus on the implications of"
+    as the whole sentence and passed it. Changes `after`; returns what it undid."""
+    from hyperfeed.checks import spoken
+    out: list[dict] = []
+    for part in ("bullets", "sentences"):
+        old, kept = getattr(before, part), []
+        new = getattr(after, part)
+        for s in new:
+            if s.repaired and old and not spoken.ends_as_sentence(s.text):
+                was = max(old, key=lambda o: difflib.SequenceMatcher(None, o.text, s.text).ratio())
+                if spoken.ends_as_sentence(was.text):
+                    out.append({"where": f"{part[:-1]} {s.idx}", "text": s.text})
+                    if any(x is not s and x.text == was.text for x in new + kept):
+                        continue
+                    s = Sentence(s.idx, was.text, was.type, list(was.fact_ids))
+            kept.append(s)
+        for k, s in enumerate(kept):
+            s.idx = k
+        setattr(after, part, kept)
+    return out
 
 
 def _undo_holes(before: Variant, after: Variant) -> list[dict]:

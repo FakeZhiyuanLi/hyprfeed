@@ -4,30 +4,32 @@ A variant is a headline, up to three bullets and the spoken sentences. Every
 fact sentence cites the fact ids it rests on, through an enum of the ids
 actually offered, so a citation cannot name a fact that does not exist.
 
+The brief is short and asks for a story: what happened, why now, why care,
+what is in doubt. It replaced some sixty rules, one for each defect a baseline
+had shown, whose stories blind editors ranked at the bottom: correct lines in
+fact order with no thread (docs/eval.md, "A new writer"). Before adding a rule
+here, look for the check that already catches the defect.
+
+The writer reads the whole article and reasons before it writes. It may STATE
+only what a cited fact carries; the verifier reads every line against the
+article afterwards.
+
 What the prompt deliberately does NOT contain, each a v1 failure:
 - a length or duration target. Word count as a target made the model pad and
-  then invent ("without extra fees"). The only bound is the schema ceiling
-  min(2 + 2 x facts, config.MAX_STORY_SENTENCES), and there is no minimum.
+  then invent ("without extra fees"). The one bound is the ceiling
+  min(2 + 2 x facts, config.MAX_STORY_SENTENCES), which the schema enforces
+  and the brief states, as a ceiling, so that a story is planned to be whole.
 - worked example sentences. One example closer came back reworded in 24 of
   24 drafts, and a transition example was spoken verbatim naming a company
   absent from the story. Rules only.
 - the spoken text as ONE string. Free models capped a one-string span at 256
   characters and closed the JSON cleanly; an ARRAY of sentences is the shape.
-
-- a sentence naming what only an UNCITED fact names. Baseline 3 lost most
-  of its true sentences to the name checks that way ("Harvey notes that..."
-  citing a fact that never says Harvey): the checks read the cited fact's
-  source sentences, so a borrowed name is a name from elsewhere. The rule is
-  to cite the fact that gives the name, not to drop the name.
-
-- an attribution the facts do not give. The fact tag reads "credited to X",
-  not "says X": a "says" tag came back as "X says" for what the article had
-  X believe or hope, and writers added "according to reports" and "Google
-  notes" where the article spoke in its own voice.
-
 - a headline ceiling in the schema. A maxLength made the decoder stop where
   the budget ran out, and baseline 6 shipped "...$500 billion in compute-as-".
   The ceiling is checked after the reply.
+
+The fact tag reads "credited to X", not "says X": a "says" tag came back as
+"X says" for what the article had X believe or hope.
 
 The page (headline and bullets) is read alone, so a credited claim it states
 names its party there (credit-carry): baseline 6 shipped ~54 vendor and
@@ -86,109 +88,63 @@ def _optional(call: Callable, *args, **kw) -> tuple[dict | None, str]:
     except gateway.GatewayError as exc:
         return None, f"{getattr(exc, 'kind', 'error')}: {type(exc).__name__}"
 
-RULES = """\
-Rules for the spoken sentences:
-- Plain spoken English for a listener who cannot see the page. One idea per
-  sentence.
-- Every sentence of type fact cites, in fact_ids, every fact it rests on, and
-  says nothing those facts do not say. Take every name and figure from the
-  facts exactly as written there: never spell out an acronym, add or change
-  a title, or add a place the fact does not give.
-- Every name in a fact sentence or bullet appears in a fact it cites. When
-  the sentence needs a name that only another fact gives, cite that fact as
-  well. When no fact gives it, leave the name out.
-- Keep each fact's status: never say something shipped, is out or is
-  available when its fact says it was only announced, proposed, reported or
-  rumored.
-- Sentences of type context or transition carry no figures and no names, and
-  assert nothing about what happened. A sentence that says what happened or
-  what something is, the opening sentence included, is a fact sentence and
-  cites the facts it rests on.
-- The opening sentence names its subject, and cites a fact that names it.
-- No first person plural. Do not address the listener about the show, and do
-  not sign off, thank, or tease what comes next.
 
-Rules for the telling:
-- The facts are listed in order of importance, each with its role. Open
-  with what happened and who did it or who it happened to: the event. Never
-  open with a date, a definition, a credential, a product description, a
-  method, a paper's title, that something was published, or how to get
-  something.
-- A fact with the role point is what the article itself says makes this
-  matter, or why it is news now. Say it within the first three sentences, as
-  the fact has it. Never add a stake, a lesson or a significance of your
-  own, and never say that something matters, or is what matters, unless the
-  fact says so.
-- Keep the sentences about one thread together, and do not return to a
-  thread once you have left it.
-- Put a cause, consequence or caveat in the same sentence as the fact it
-  explains, or in the next one.
-- End on a consequence, a reaction, what happens next, or the point. Never
-  end on background or on how to get a product.
-- Link two facts with because, so, which means, after, despite or as a
-  result only when a fact you cite states that link.
-- Credit each fact as its voice says. Voice quoted or speech: the claim is
-  credited to the one it is credited to, named as the fact names them and
-  with the verb the fact uses. Voice publisher: the article's own
-  publisher, or an opinion piece's author, makes the claim, so it is said
-  to be theirs, by the source sentence when that credits them, and a
-  customer's view or result it reports stays inside that credit. No voice:
-  the article states the fact itself; state it plainly, crediting no one.
-- Credit a source when it starts speaking, and again only when the speaker
-  changes. Sentences that go on in the same speaker's voice carry no credit
-  of their own; a sentence in someone else's voice names them. An
-  allegation against someone is credited in its own sentence.
-- The Source line may give a source sentence. It is spoken right after your
-  first sentence, so do not write it, repeat it or say again what kind of
-  piece the article is. When the Source line says it credits a party, the
-  first sentence is heard before that credit, so it says what the party did,
-  or credits the party by name; the sentences after it that go on with that
-  party's account carry no credit to it, with two exceptions that name it: an
-  allegation it makes, and its first claim after anyone else has spoken, by
-  name or not. Anyone else the account quotes or credits is named when they
-  start speaking. When it credits no one, credit every claim as its voice
-  says.
-- The story is heard on a later day than the article ran. Where the facts
-  give a date, say that date rather than today, tonight, tomorrow, yesterday,
-  or this, last or next week. Where they give none, keep the time as the fact
-  has it: a sentence without its time can say something else.
-- When the facts carry an allegation and a response to it, a story that
-  airs the allegation also gives the response.
-- Keep every hedge and limit the fact has, in the headline and bullets as
-  well as the spoken sentences: may, could, appears, apparently,
-  reportedly, allegedly, estimated, about, roughly, up to, some, mainly,
-  within a margin, and the like stay where the fact puts them.
-- Never add a speaker, a source, a report, a statement or a channel the
-  cited facts do not give, and never move a claim from the one it is
-  credited to onto a company or person the fact only mentions.
-- The listener has heard only the sentences before this one, and never sees
-  the facts. Whatever points back, a pronoun, a that or a the in front of a
-  noun, is heard as the last thing said that fits it; when that is not what
-  you mean, or nothing fits, name the thing or say what it is. At first
-  mention give a person's full name and the role the facts give, and an
-  organisation's full name; after that a short name is enough. Never name
-  someone by surname alone before that.
-- For the ear: each sentence short enough to say in one breath, so a fact
-  that carries several figures or clauses becomes two sentences citing it,
-  each with the credit and the limits its part needs; a quotation or a
-  contrast is never divided; no parentheses, slashes or strings that cannot
-  be read aloud; keep both numbers of a comparison in one sentence.
-- Say each fact and each figure once. Do not restate in a later sentence
-  what an earlier one said, however phrased.
-- Leave out background and any fact you cannot connect to the event or the
-  point. Leaving facts out is always allowed, and there is no required
-  number of sentences.
+# {ceiling}: the sentence ceiling the schema enforces (max_sentences). A writer
+# not told it wrote into the wall: 16 of 24 trial drafts stopped at sentence 14,
+# some in the middle of the story.
+SYSTEM_PROMPT = """\
+You write one story of a spoken morning news briefing. The listener is busy
+and smart, knows nothing about this story, and hears it once.
 
-Rules for the page:
-- headline: one line, at most 120 characters, stating the main fact with
-  the same status and the same hedges as that fact, ending on a whole
-  thought.
-- bullets: at most three, each a single checkable statement citing its facts.
-- A headline or bullet with no room for a hedge or limit leaves the claim
-  out, never the limit.
-- The headline and each bullet are read alone, without the spoken story. One
-  that states a claim credited to someone names them in that line, for that
-  claim alone, even when the spoken story has already credited it.
+You receive the article as numbered sentences, and a list of checked facts from
+it. Read the whole article first and decide what the story is: what happened,
+why it is happening now, why anyone should care, and what is still in doubt or
+comes next. Then tell that story, as a good radio reporter would tell it to a
+friend.
+
+The telling:
+- Open on the news itself, whole: who did what, or what was found, with what any
+  figure in it measures. It makes sense with nothing before it.
+- Then the reason it matters or the cause behind it, as the article gives it.
+- After that, each sentence follows from the one before it: it explains it,
+  gives the evidence, or turns to the other side. When it turns to another
+  place, company or person, it names them. Leave out what does not serve the
+  story, however true it is, and say nothing twice.
+- The story has room for {ceiling} sentences at the very most and may stop well before.
+  Plan it so that it is whole.
+- End on what happens next, what is unresolved, or what it changes, when the
+  article says so: never on who reported it, how to get it, or something
+  already said.
+- Say what a specialist term means, in plain language the article supports, or do
+  without the term. Choose the one or two numbers that carry the story.
+- Short sentences, plain verbs, no brackets, codes or anything that cannot be
+  said aloud. Name people and things so that every it, they and the is clear.
+
+The truth:
+- Everything you say rests on the facts you cite in fact_ids. The article is
+  there so that you understand them; a claim that no fact carries is left out.
+- Names, figures, dates and quotations exactly as the facts have them, with
+  their hedges and limits, and with the status they have: planned is not done.
+- A claim, a promise, an opinion or a self-reported result belongs to whoever
+  makes it. Say whose it is when that voice starts, and again when the speaker
+  changes, not in every sentence between. What the article reports as its own
+  finding needs no credit.
+- An accusation comes with the answer to it, and a disputed claim with what the
+  article sets against it.
+- Add no judgment, cause or significance of your own. A sentence that links two
+  things, sums up or concludes is a claim too: write it only when the article
+  makes that link or draws that conclusion, as firmly as the article does, and
+  say whose it is when it is someone's.
+- The Source line may give a source sentence. The programme speaks it right
+  after your first sentence, so do not write it; your first sentence says what
+  that party did, or names the party as the one who says it.
+- The story is heard later than the article ran: use dates, not today or next
+  week.
+
+The page: headline, one line of at most 120 characters with the main fact, its
+hedge and its owner; bullets, at most three, each able to stand alone. Sentence
+type is fact for anything that says something happened or is so; context or
+transition only for a line that claims nothing.
 """
 
 UPDATE_RULES = """\
@@ -198,12 +154,25 @@ edition; cite at most one of them, only to remind the listener what came
 before.
 """
 
-SYSTEM_PROMPT = ("You write one story of a spoken news briefing from a list of "
-                 "facts that have been checked against the source article.\n\n" + RULES)
-
-
 def max_sentences(n_facts: int) -> int:
     return min(2 + 2 * n_facts, config.MAX_STORY_SENTENCES)
+
+
+def article_text(source: Source | None) -> str:
+    """The whole article as numbered sentences, for understanding only: a
+    writer that saw the facts alone retold a list and could not say why the
+    story mattered. What it may state is still what a cited fact carries."""
+    if source is None or not source.spans:
+        return ""
+    return "Article:\n" + "\n".join(f"[{s.id}] {s.text}" for s in source.spans) + "\n\n"
+
+
+def _messages(n_facts: int, source: Source | None, user: str) -> list[dict]:
+    """Every call of the writer, the two repairs included: the brief with this
+    story's sentence ceiling, then the article, then the request."""
+    return [{"role": "system",
+             "content": SYSTEM_PROMPT.replace("{ceiling}", str(max_sentences(n_facts)))},
+            {"role": "user", "content": article_text(source) + user}]
 
 
 def variant_schema(fact_ids: list[str]) -> dict:
@@ -285,9 +254,6 @@ def user_prompt(title: str, kind: str, facts: list[Fact], recap: set[str],
     return "\n".join(parts)
 
 
-_SENTENCE_END_RE = re.compile(r"[.!?\u2026][\"'\u201d\u2019)\]]*$")
-
-
 def _without_frame(sentences: list[dict], frame: str, party: str) -> list[dict]:
     """The writer's sentences without the frame, which the code speaks.
     Writers shown it wrote it out too, one with the note beside it ("It
@@ -311,8 +277,19 @@ def _shape_problem(reply: dict) -> str | None:
         return "it has no sentence of its own"
     for i, x in enumerate(reply["sentences"]):
         t = (x.get("text") or "").strip()
-        if len(re.findall(r"[A-Za-z0-9]+", t)) < 3 or not _SENTENCE_END_RE.search(t):
+        if len(re.findall(r"[A-Za-z0-9]+", t)) < 3 or not spoken.ends_as_sentence(t):
             return f"sentence {i} is not a spoken sentence: {t[:60]!r}"
+    return None
+
+
+def _thin_problem(reply: dict, n_facts: int) -> str | None:
+    """Too few sentences citing a fact for the story to survive verification
+    (config.MIN_FACT_SENTENCES), however good they are: the trial's writer once
+    stopped after one, and the story was dropped as unverifiable."""
+    need = min(config.MIN_FACT_SENTENCES, n_facts)
+    got = sum(1 for x in reply["sentences"] if x["type"] == "fact" and x["fact_ids"])
+    if got < need:
+        return f"only {got} of its sentences is a fact sentence citing a fact: tell the whole story"
     return None
 
 
@@ -668,16 +645,17 @@ every bullet's fact_ids.
 
 
 def _repair_page(reply: dict, problems: list[str], offered: list[Fact], ids: list[str],
-                 title: str, kind: str, recap: set[str], call: Callable) -> dict:
+                 title: str, kind: str, recap: set[str], call: Callable,
+                 source: Source | None = None) -> dict:
     """One in-place repair of the headline and bullets. The spoken story is
     never redrafted for a page defect: starting over discards writing that
     already passed. Returns the better of the two pages."""
     facts = {f.id: f for f in offered}
     page = {"headline": reply["headline"], "bullets": reply["bullets"]}
-    messages = [{"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": user_prompt(title, kind, offered, recap)
-                 + "\n\n" + PAGE_REPAIR + "\nCurrent page: " + json.dumps(page)
-                 + "\nReasons: [" + "; ".join(problems) + "]"}]
+    # The page is read alone, without the source sentence: no Source line here.
+    messages = _messages(len(ids), source, user_prompt(title, kind, offered, recap)
+                         + "\n\n" + PAGE_REPAIR + "\nCurrent page: " + json.dumps(page)
+                         + "\nReasons: [" + "; ".join(problems) + "]")
     fixed, fault = _optional(call, PURPOSE, messages, page_schema(ids), name="write_page")
     if fixed is None:
         return dict(reply, _page_fault=f"page repair not run ({fault})")
@@ -771,10 +749,9 @@ def _repair_credits(reply: dict, offered: list[Fact], title: str, kind: str,
     if missing:
         reasons.append(f"added: the story airs an allegation and gives no response; facts "
                        f"{', '.join(missing)} carry the response")
-    messages = [{"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": user_prompt(title, kind, offered, recap, source)
-                 + "\n\n" + CREDIT_REPAIR + "\nStory:\n" + numbered
-                 + "\nReasons: [" + "; ".join(reasons) + "]"}]
+    messages = _messages(len(offered), source, user_prompt(title, kind, offered, recap, source)
+                         + "\n\n" + CREDIT_REPAIR + "\nStory:\n" + numbered
+                         + "\nReasons: [" + "; ".join(reasons) + "]")
     schema = credit_schema(sorted(problems), response_ids=missing, n_sentences=len(sentences))
     fixed, fault = _optional(call, PURPOSE, messages, schema, name="write_credit")
     if fixed is None:
@@ -832,8 +809,7 @@ def write_variant(story_id: str, kind: str, facts: list[Fact], *, title: str,
         return Variant(story_id, kind, [], dropped="thin", detail="no checked facts to offer")
     recap = set(recap_fact_ids) & set(ids) if kind == "update" else set()
     schema = variant_schema(ids)
-    messages = [{"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": user_prompt(title, kind, offered, recap, source)}]
+    messages = _messages(len(ids), source, user_prompt(title, kind, offered, recap, source))
     frame, party = spoken.story_frame(source)
     faults: list[str] = []
     for attempt in range(1, WRITE_ATTEMPTS + 1):
@@ -841,13 +817,14 @@ def write_variant(story_id: str, kind: str, facts: list[Fact], *, title: str,
             reply = call(PURPOSE, messages, schema, name=f"write_{kind}")
             if frame:
                 reply = dict(reply, sentences=_without_frame(reply["sentences"], frame, party))
-            shape = _shape_problem(reply)
+            shape = _shape_problem(reply) or _thin_problem(reply, len(ids))
             problem = None if shape else _recap_problem(reply, recap)
             if shape is None and problem is None:
                 by_id = {f.id: f for f in offered}
                 problems = page_problems(reply, by_id)
                 if problems:
-                    reply = _repair_page(reply, problems, offered, ids, title, kind, recap, call)
+                    reply = _repair_page(reply, problems, offered, ids, title, kind, recap, call,
+                                         source)
                     problems = page_problems(reply, by_id)
                 reply, lines, missing = _repair_credits(reply, offered, title, kind, recap, call,
                                                         source, party, bool(frame))
@@ -901,7 +878,8 @@ if __name__ == "__main__":
         return {"headline": "Harbor ships Tern 3 in March",
                 "bullets": [{"text": "The Tern 3 ships in March.", "fact_ids": ["f1"]}],
                 "sentences": [{"text": "Harbor Robotics will ship the Tern 3 arm in March.",
-                               "type": "fact", "fact_ids": ["f1"]}]}
+                               "type": "fact", "fact_ids": ["f1"]},
+                              {"text": "It costs $4,200.", "type": "fact", "fact_ids": ["f2"]}]}
 
     v = write_variant("s1", "full", facts, title="Harbor ships Tern 3", call=stub)
     assert not v.dropped and v.fact_ids == ["f1", "f2"], v

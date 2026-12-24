@@ -1228,3 +1228,30 @@ def test_a_cut_headline_whose_repair_fails_falls_back_to_a_bullet(clean_checks):
     d = json.loads(out.detail)
     assert d["headline_deleted"] == CUT_HEADLINES[0] and "headline_cut" in d["headline"]["blocking"]
     assert out.headline == "The Tern 3 ships in March."
+
+
+def test_a_repaired_line_cut_at_a_quotation_mark_gives_way_to_the_drafts():
+    """The new writer's trial shipped "... will now focus on the implications
+    of": the repair wrote a straight quotation mark, which closed the string."""
+    from hyperfeed.records import Sentence, Variant
+    first = "OpenAI hired Dylan Scandinaro in February."
+    whole = "He will now focus on the implications of \u201cself-improving\u201d AI, a risky kind."
+    cut = "He will now focus on the implications of"
+    def story(*texts, repaired=(), bullets=()):
+        return Variant("s1", "full", ["f1"], headline="H", bullets=[
+            Sentence(i, b, "fact", ["f1"], repaired=True) for i, b in enumerate(bullets)],
+            sentences=[Sentence(i, x, "fact", ["f1"], repaired=i in repaired)
+                       for i, x in enumerate(texts)])
+    after = story(first, cut, repaired={1})
+    undone = vf._undo_cuts(story(first, whole), after)
+    assert undone == [{"where": "sentence 1", "text": cut}]
+    assert [s.text for s in after.sentences] == [first, whole] and not after.sentences[1].repaired
+    # The reply carries the draft's line as well: the cut copy goes.
+    after = story(first, whole, cut, repaired={2})
+    vf._undo_cuts(story(first, whole), after)
+    assert [s.text for s in after.sentences] == [first, whole]
+    # A whole repaired line stays, and so does a bullet drafted without a full stop.
+    after = story(first, "He will study self-improving AI.", repaired={1}, bullets=["Harbor ships it now"])
+    before = story(first, whole, bullets=["Harbor ships it in March"])
+    assert vf._undo_cuts(before, after) == []
+    assert after.sentences[1].repaired and after.bullets[0].text == "Harbor ships it now"
