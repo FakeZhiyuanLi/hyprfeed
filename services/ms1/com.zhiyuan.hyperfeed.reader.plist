@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.zhiyuan.hyperfeed.reader</string>
+  <key>WorkingDirectory</key><string>/Users/zhiyuan/.local/share/hyperfeed/app</string>
+  <key>ProgramArguments</key><array>
+    <string>.venv/bin/python</string><string>-u</string><string>-m</string><string>hyperfeed.app.serve</string>
+    <string>127.0.0.1</string><string>100.120.134.59</string>
+  </array>
+  <key>EnvironmentVariables</key><dict>
+    <key>HYPERFEED_HOSTS</key><string>100.120.134.59,ms1,ms1.tailde9d6d.ts.net</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>15</integer>
+  <key>StandardOutPath</key><string>/Users/zhiyuan/.local/state/hyperfeed/reader.log</string>
+  <key>StandardErrorPath</key><string>/Users/zhiyuan/.local/state/hyperfeed/reader.log</string>
+</dict></plist>

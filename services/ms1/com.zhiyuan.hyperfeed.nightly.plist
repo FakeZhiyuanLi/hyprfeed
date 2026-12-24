@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.zhiyuan.hyperfeed.nightly</string>
+  <key>WorkingDirectory</key><string>/Users/zhiyuan/.local/share/hyperfeed/app</string>
+  <key>ProgramArguments</key><array>
+    <string>.venv/bin/python</string><string>-u</string><string>-m</string><string>hyperfeed.nightly</string>
+  </array>
+  <!-- A finished day returns at once; a failed one goes on from where it stopped. -->
+  <key>StartCalendarInterval</key><array>
+    <dict><key>Hour</key><integer>2</integer><key>Minute</key><integer>0</integer></dict>
+    <dict><key>Hour</key><integer>4</integer><key>Minute</key><integer>0</integer></dict>
+    <dict><key>Hour</key><integer>5</integer><key>Minute</key><integer>30</integer></dict>
+  </array>
+  <key>StandardOutPath</key><string>/Users/zhiyuan/.local/state/hyperfeed/nightly.log</string>
+  <key>StandardErrorPath</key><string>/Users/zhiyuan/.local/state/hyperfeed/nightly.log</string>
+</dict></plist>

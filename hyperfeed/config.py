@@ -145,7 +145,7 @@ MIN_ARTICLE_WORDS = 120
 MAX_PAGES = 8               # of one article told over several pages
 REDATED_DAYS = 2                  # a page this much older than its feed entry is old news
 READER_HOSTS = ("127.0.0.1", "localhost", *filter(None, os.environ.get("HYPERFEED_HOSTS", "").split(",")))
-READER_PORT = 8190
+READER_PORT = 8195                # 8190 on ms1 is relay's
 
 
 if __name__ == "__main__":
