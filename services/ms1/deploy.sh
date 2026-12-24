@@ -19,5 +19,5 @@ for name in reader nightly; do
   cp services/ms1/$label.plist $agents/
   launchctl bootstrap gui/$UID $agents/$label.plist
 done
-sleep 3
-curl -fsS -o /dev/null http://127.0.0.1:8195/ && echo "deployed $(git log -1 --format='%h %s')"
+sleep 5
+curl -fsS -o /dev/null http://100.120.134.59:8195/ && echo "deployed $(git log -1 --format='%h %s')"
