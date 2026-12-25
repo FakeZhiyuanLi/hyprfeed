@@ -33,7 +33,7 @@ def test_nothing_is_public_until_its_interest_is(told):
     assert a.headline not in everything and a.interest.text not in everything
     share(a)
     pages = site()
-    assert f"<b>{a.interest.text}</b>" in pages["index.html"]       # what is followed now, at the top
+    assert f"<li>{a.interest.text}</li>" in pages["index.html"]       # what is followed now, at the top
     for page in ("index.html", f"d/{DAY}/index.html", "archive/index.html"):
         assert a.headline in pages[page]
     [story] = [k for k in pages if k.startswith(f"d/{DAY}/{a.order}-")]

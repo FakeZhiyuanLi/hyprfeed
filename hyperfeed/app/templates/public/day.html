@@ -1,7 +1,7 @@
 {% extends "public/base.html" %}
 {% block title %}{% if front or not day %}HyperFeed{% else %}{{ day.date|date:"j F Y" }} · HyperFeed{% endif %}{% endblock %}
 {% block ogtitle %}{% if day %}{{ day.items.0.headline }}{% else %}HyperFeed{% endif %}{% endblock %}
-{% block topics %}{% if front and interests %}<p class="topics"><span>Now following</span> {% for i in interests %}<b>{{ i.text }}</b>{% if not forloop.last %} · {% endif %}{% endfor %}</p>{% endif %}{% endblock %}
+{% block topics %}{% if front and interests %}<div class="topics"><p id="following">Following</p><ul aria-labelledby="following">{% for i in interests %}<li>{{ i.text }}</li>{% endfor %}</ul></div>{% endif %}{% endblock %}
 {% block main %}
 {% if day %}
 <h1>{{ day.date|date:"l j F" }}</h1>
