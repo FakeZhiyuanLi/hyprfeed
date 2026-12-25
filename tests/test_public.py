@@ -33,6 +33,7 @@ def test_nothing_is_public_until_its_interest_is(told):
     assert a.headline not in everything and a.interest.text not in everything
     share(a)
     pages = site()
+    assert f"<b>{a.interest.text}</b>" in pages["index.html"]       # what is followed now, at the top
     for page in ("index.html", f"d/{DAY}/index.html", "archive/index.html"):
         assert a.headline in pages[page]
     assert a.url in pages["index.html"] and a.lines[-1]["text"] in pages["index.html"]
@@ -99,4 +100,5 @@ def test_a_new_interest_is_private_and_saving_says_which(db, web):  # noqa: F811
     web.post(f"/interests/{new.id}", {"toggle": "1", "text": "x"})
     new.refresh_from_db()
     assert new.public and not new.active
+    assert "bridges" not in " ".join(site().values())       # paused: no longer followed
     assert "Nothing to read yet" in site()["index.html"]

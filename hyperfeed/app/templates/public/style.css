@@ -19,7 +19,9 @@ header{position:relative;padding-top:48px}
 .name{font-size:34px;line-height:1.2;color:var(--strong)}
 .name a{text-decoration:none}
 .tagline{margin-top:4px;color:var(--soft);font-size:18px;font-style:italic}
-header nav{margin-top:14px;font-size:16px}
+.topics{margin-top:14px;font-size:16px;color:var(--soft)}
+.topics b{color:var(--ink);font-weight:500}
+header nav{margin-top:10px;font-size:16px}
 /* Sun on the left, moon on the right, and the knob under the one that is on. */
 .theme{position:absolute;right:0;top:50px;display:flex;align-items:center;width:68px;height:36px;padding:0;border:1px solid var(--soft);border-radius:18px;background:var(--line);cursor:pointer}
 .theme[hidden]{display:none}
