@@ -1,29 +1,21 @@
 {% extends "public/base.html" %}
 {% block title %}How it works · HyperFeed{% endblock %}
-{% block top %}<h1>How it works</h1><p class="lede">I write down what I follow, in plain words. Every night, a model running at home reads the news for me and leaves a briefing for the morning.</p>{% endblock %}
 {% block main %}
 {% with n=latest.night %}
-<section class="how">
-  <h2>One night{% if latest %}, with the numbers of {{ latest.date|date:"j F" }}{% endif %}</h2>
-  <ol>
-    <li><h3>Read the headlines</h3><p>At two in the morning it collects what is new in the feeds of news sites I picked by hand.</p>{% if n %}<p class="fig"><b>{{ n.headlines }}</b> new headlines from {{ n.feeds }} feeds</p>{% endif %}</li>
-    <li><h3>Keep what I follow</h3><p>It scores every headline against each of my interests. There are no keywords: the model reads what I wrote and judges what belongs.</p>{% if n %}<p class="fig"><b>{{ n.on_topic }}</b> on topic</p>{% endif %}</li>
-    <li><h3>Choose</h3><p>Reports of the same event become one. Each event is ranked by what it is worth to someone with that interest, and something I was already told comes back only if there is news in it.</p>{% if n %}<p class="fig"><b>{{ latest.items|length }}</b> stories on this site</p>{% endif %}</li>
-    <li><h3>Read the article and write</h3><p>It reads the whole article, takes out the facts together with the sentences they rest on, and writes the story.</p></li>
-    <li><h3>Check every line</h3><p>Each finished line goes back to the article. Fixed rules compare names, figures and quotes, and the model reads the line against the full text. A line the article doesn't support is removed. A story that loses too much is dropped.</p>{% if n %}<p class="fig"><b>{{ n.minutes }}</b> minutes for the whole night</p>{% endif %}</li>
-  </ol>
-</section>
-{% if interests %}<section class="how">
-  <h2>What I follow now</h2>
-  <ul class="heads">{% for i in interests %}<li>{{ i.text }}</li>{% endfor %}</ul>
-</section>{% endif %}
-<section class="how">
-  <h2>What it gets wrong</h2>
-  <p>No person reads a story before it appears here. In the last large test, on a set of real articles, about 1 line in 20 had an error that a careful reader marked. That is why every story links to its article, and why a story comes down when I find a mistake in it.</p>
-</section>
-<section class="how">
-  <h2>What it runs on</h2>
-  <p>One open model, Qwen4 35B, on a Mac Studio. No cloud model is used, so a night costs nothing but electricity. The program is Python and Django with a SQLite database. This site is a copy in plain files: no scripts, no cookies, no tracking.</p>
-</section>
+<h1>How it works</h1>
+<p>I write down what I follow, in plain words. Every night a model running at home reads the news for me and leaves a briefing for the morning.{% if n %} The numbers here are from {{ latest.date|date:"j F" }}.{% endif %}</p>
+<ol class="steps">
+  <li><strong>Read the headlines.</strong> At two in the morning it collects what is new from news sites I picked by hand.{% if n %} That was {{ n.headlines }} headlines from {{ n.feeds }} feeds.{% endif %}</li>
+  <li><strong>Keep what I follow.</strong> It scores every headline against each of my interests. There are no keywords: the model reads what I wrote and judges what belongs.{% if n %} That left {{ n.on_topic }}.{% endif %}</li>
+  <li><strong>Choose.</strong> Reports of the same event become one. Each event is ranked by what it is worth to someone with that interest, and something I was already told comes back only if there is news in it.{% if n %} This site shows {{ latest.items|length }} of them.{% endif %}</li>
+  <li><strong>Read the article and write.</strong> It reads the whole article, takes out the facts together with the sentences they rest on, and writes the story.</li>
+  <li><strong>Check every line.</strong> Each finished line goes back to the article. Fixed rules compare names, figures and quotes, and the model reads the line against the full text. A line the article doesn't support is removed, and a story that loses too much is dropped.{% if n %} The whole night took {{ n.minutes }} minutes.{% endif %}</li>
+</ol>
+{% if interests %}<h2 class="section">What I follow</h2>
+<ul class="plain">{% for i in interests %}<li>{{ i.text }}</li>{% endfor %}</ul>{% endif %}
+<h2 class="section">What it gets wrong</h2>
+<p>No person reads a story before it appears here. In the last large test, on a set of real articles, about 1 line in 20 had an error that a careful reader marked. That is why every story links to its article, and why a story comes down when I find a mistake in it.</p>
+<h2 class="section">What it runs on</h2>
+<p>One open model, Qwen4 35B, on a Mac Studio. No cloud model is used, so a night costs nothing but electricity. The program is Python and Django with a SQLite database. This site is a copy in plain files, with no cookies and no tracking.</p>
 {% endwith %}
 {% endblock %}

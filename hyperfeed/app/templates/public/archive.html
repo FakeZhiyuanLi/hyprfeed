@@ -1,11 +1,6 @@
 {% extends "public/base.html" %}
 {% block title %}Archive · HyperFeed{% endblock %}
-{% block top %}<h1>Archive</h1>{% endblock %}
 {% block main %}
-{% for d in days %}
-<article class="past">
-  <h2 class="from"><a href="{{ root }}/d/{{ d.date|date:"Y-m-d" }}/">{{ d.date|date:"l" }} {{ d.date|date:"j" }}&nbsp;{{ d.date|date:"F" }}</a></h2>
-  <ul class="heads">{% for i in d.items %}<li><a href="{{ root }}/d/{{ d.date|date:"Y-m-d" }}/#s{{ i.order }}">{{ i.headline }}</a></li>{% endfor %}</ul>
-</article>
-{% empty %}<p>No days yet.</p>{% endfor %}
+<h1>Archive</h1>
+{% if days %}{% include "public/days.html" %}{% else %}<p>No days yet.</p>{% endif %}
 {% endblock %}

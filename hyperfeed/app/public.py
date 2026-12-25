@@ -12,22 +12,18 @@ from django.template.loader import render_to_string
 from hyperfeed import config
 from hyperfeed.app.models import Briefing, Interest
 from hyperfeed.storage import files
-from hyperfeed.storage.files import read_bytes
 
-FONT = ("schibsted-grotesk.woff2", "schibsted-grotesk-LICENSE.txt")
+EARLIER = 7        # days listed under the latest one on the front page
 
 
-def _night(briefing: Briefing, items: list, interests: list[Interest]) -> dict:
-    """What the night read, and what it made of it: one mark for each headline, newest first."""
+def _night(briefing: Briefing, interests: list[Interest]) -> dict:
+    """How much the night read, and how much of it was on topic."""
     data = {(a.stage, a.key): a.data for a in briefing.run.artifacts.filter(stage__in=("gather", "sift"))}
     gathered = data.get(("gather", ""), {"items": [], "feeds": []})
     on_topic = {n for i in interests for n, score in data.get(("sift", str(i.id)), {}).items()
                 if score >= config.ON_TOPIC}
-    told = {i.url: i for i in items}
-    heads = sorted(gathered["items"], key=lambda h: h["published"], reverse=True)
-    return {"feeds": sum(not f["error"] for f in gathered["feeds"]), "headlines": len(heads),
-            "on_topic": len(on_topic), "minutes": round(sum(a.seconds for a in briefing.run.artifacts.all()) / 60),
-            "marks": [{"told": told.get(h["url"]), "on_topic": str(h["n"]) in on_topic} for h in heads]}
+    return {"feeds": sum(not f["error"] for f in gathered["feeds"]), "headlines": len(gathered["items"]),
+            "on_topic": len(on_topic), "minutes": round(sum(a.seconds for a in briefing.run.artifacts.all()) / 60)}
 
 
 def days() -> list[dict]:
@@ -37,7 +33,7 @@ def days() -> list[dict]:
     for b in Briefing.objects.select_related("run"):
         items = list(b.items.filter(interest__public=True).exclude(feedback__kind="wrong").select_related("interest"))
         if items:
-            out.append({"date": b.date, "items": items, "night": _night(b, items, interests)})
+            out.append({"date": b.date, "items": items, "night": _night(b, interests)})
     return out
 
 
@@ -49,10 +45,10 @@ def pages(root: str = "") -> dict[str, bytes]:
 
     def page(name: str, **more) -> bytes:
         return render_to_string(f"public/{name}", {**base, **more}).encode()
-    out = {"index.html": page("day.html", day=base["latest"], front=True, before=made[1] if made[1:] else None),
+    out = {"index.html": page("day.html", day=base["latest"], front=True, earlier=made[1:1 + EARLIER]),
            "archive/index.html": page("archive.html", days=made),
            "how/index.html": page("how.html"), "404.html": page("404.html"), "style.css": page("style.css"),
-           **{name: read_bytes(config.PROJECT_ROOT / "hyperfeed/app/static" / name) for name in FONT}}
+           "theme.js": page("theme.js")}
     for k, d in enumerate(made):
         out[f"d/{d['date']}/index.html"] = page(
             "day.html", day=d, after=made[k - 1] if k else None, before=made[k + 1] if made[k + 1:] else None)

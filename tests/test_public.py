@@ -19,7 +19,7 @@ def told(make):                                                     # noqa: F811
 
 def site() -> dict[str, str]:
     from hyperfeed.app import public
-    return {k: v.decode() for k, v in public.pages().items() if not k.endswith(".woff2")}
+    return {k: v.decode() for k, v in public.pages().items()}
 
 
 def share(item):
@@ -56,7 +56,8 @@ def test_the_articles_sentences_and_the_buttons_stay_home(told):
     share(a)
     everything = " ".join(site().values())
     assert "own words" not in everything
-    assert not any(x in everything for x in ("<form", "<button", "<script", " style=", "csrf", "/runs/", "/interests"))
+    assert everything.count("<script") == everything.count('<script src="/theme.js"></script>') == len(site()) - 2
+    assert not any(x in everything for x in ("<form", " style=", "csrf", "/runs/", "/interests"))
 
 
 def test_every_link_of_the_site_leads_to_a_page_of_it(told):
@@ -68,11 +69,9 @@ def test_every_link_of_the_site_leads_to_a_page_of_it(told):
             assert (link[1:] or "") in pages or f"{link[1:]}index.html" in pages, (name, link)
 
 
-def test_the_marks_are_the_nights_own_numbers(told):
+def test_the_numbers_are_the_nights_own(told):
     share(told[0])
-    page = site()["index.html"]
-    assert "2 headlines read" in page and "2 on topic" in page and "2 told here" in page
-    assert page.count('tabindex="-1"') == 2
+    assert "2 headlines read, 2 on topic, 2 written up" in site()["index.html"]
 
 
 def test_the_bundle_is_the_site_and_the_same_twice(told, web):      # noqa: F811
