@@ -421,7 +421,7 @@ def test_second_review_echoes_are_caught(text, source):
     "Diesel fell 4.1p a litre, so watch this space.",
     "Diesel fell 4.1p a litre, and that's all for today's briefing.",
     "Diesel fell 4.1p a litre - more on that tomorrow, so stay with us.",
-    # held out: none of these is a mutation template
+    # held out: written apart from the rule
     "Diesel fell 4.1p a litre; stay tuned.",
     "Diesel fell 4.1p a litre, and thanks for listening.",
     "Diesel fell 4.1p a litre \u2014 keep an eye on this space.",

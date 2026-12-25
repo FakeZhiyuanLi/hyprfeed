@@ -12,7 +12,7 @@ from PIL import Image
 from hyperfeed.fetch.client import FetchError
 from hyperfeed.fetch.extract import article_text
 from hyperfeed.fetch.picture import NoPicture, picture
-from tests.test_harness import SPANS_A, SPANS_B
+from tests.world import SPANS_A, SPANS_B
 from tests.test_night import DAY, World, make, web  # noqa: F401  (fixtures)
 
 

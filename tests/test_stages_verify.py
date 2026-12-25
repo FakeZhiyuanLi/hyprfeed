@@ -302,8 +302,8 @@ def test_the_article_line_names_the_publisher_and_the_date():
 
 
 def test_the_prompts_and_schemas_are_the_measured_ones():
-    """docs/verifier.md. Change any and its numbers no longer describe the
-    pipeline: measure again, then re-pin."""
+    """Measured in December 2026 (docs/decisions.md): change one on purpose,
+    read a night's stories against their articles, then re-pin."""
     import hashlib
     def sha(value):
         text = value if isinstance(value, str) else json.dumps(value, sort_keys=True)
@@ -438,17 +438,6 @@ def test_a_failed_listener_leaves_every_line_read_without_references(model, fail
     assert len(json.loads(out.detail)["reading"]["listen_failed"]) == failed
 
 
-def test_only_one_spoken_line_is_read_when_asked_for_one():
-    out, model = run(only=1)
-    assert model.asked() == [(SHIP, PRICE)] and len(model.calls) == 1
-
-
-def test_scoring_one_line_reads_it_once_whatever_alarms_the_line_before_raised(clean_checks):
-    clean_checks["bad"][PRICE] = "figure_unsourced"
-    _, model = run(only=2, model=Model(repair=NO_REPAIR))
-    assert model.asked() == [(PRICE, MARKET)]
-
-
 def test_the_listener_hears_the_frame():
     frame = "This is Harbor's own account."
     v = variant()
@@ -541,15 +530,6 @@ def test_a_line_is_read_again_only_when_the_line_before_it_changed(clean_checks)
     # line a listener hears before it now that PRICE is gone.
     assert [q for q in model.asked() if q[1] == CLAIM] == [(new, CLAIM), (PRICE, CLAIM)]
     assert out.sentences[2].verdicts["reader"]["cached"] is True
-
-
-def test_a_memo_handed_in_is_shared_between_variants():
-    memo = {}
-    _, model = run(reader_memo=memo)
-    assert {q[:2] for q in memo if type(q[-1]) is bool} == set(model.asked())
-    out, model = run(reader_memo=memo)
-    assert model.calls == [] and out.sentences[1].verdicts["reader"]["cached"] is True
-    assert json.loads(out.detail)["reading"]["reads"] == 0
 
 
 @pytest.mark.parametrize("check", ["figure_provenance", "hedge_dropped", "first_person_singular"])

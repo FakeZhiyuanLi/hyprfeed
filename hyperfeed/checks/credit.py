@@ -166,20 +166,6 @@ def _same_party(a: str, b: str, ctx: _Ctx) -> bool:
                if 2 <= len(t) <= 3)
 
 
-def _bound(text: str) -> list[str]:
-    """Every name `text` credits anything to, quotes included: who speaks
-    or holds a view in a source span."""
-    out = list(_speech_bound(text))
-    for n in names_mod.name_spans(text):
-        after = text[n.end:]
-        if n.text not in out and not re.match(r"['’]s\b", after) and (
-                _STANCE_AFTER_RE.match(after) or _MORE_AFTER_RE.match(after)
-                or _MORE_BEFORE_RE.search(text[:n.start])
-                or (_APPOS_GERUND_RE.match(after) and re.search(r",\s*$", text[:n.start]))):
-            out.append(n.text)
-    return out
-
-
 _BETWEEN_STOP_RE = re.compile(rf"^(?:{_MORE_SPEECH}|and|or|but|that|to|than|according|per|while"
                               r"|whereas|not|versus|vs|nor|who|which)$", re.I)
 

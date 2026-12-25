@@ -874,7 +874,7 @@ def test_the_frame_is_spoken_after_the_first_surviving_line(asana):
     assert out.sentences[0].text == "Asana removed Enzyme in two weeks with Codex. " + FRAME
     assert out.sentences[0].verdicts["framed"]["text"].startswith("Asana removed")
     assert json.loads(out.detail)["frame"]["sentence"] == 0
-    # Re-verified (the mutation harness does), it is not framed twice, even
+    # Checked again, it is not framed twice, even
     # with a line inserted before the framed one.
     again = verify(out, facts, spans)
     assert again.sentences[0].text == out.sentences[0].text

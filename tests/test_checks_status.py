@@ -245,7 +245,7 @@ def test_second_review_cases_still_conflict(span, claim):
      "Michael Burry even reportedly labeling the practice to be evil incarnate."),
     ("The company has already begun to review its Preparedness Framework.",
      "The company said it plans to review its Preparedness Framework."),
-    # held out: no mutation template produces these
+    # held out: written apart from the rule
     ("The startup will face a lawsuit in March.",
      "The startup may face a lawsuit in March."),
     ("The suspect stole the files from the lab.",
@@ -365,7 +365,7 @@ FAA = ["In May it released a revised \u201cfull staffing target\u201d that calls
     # a draft MODEL is speculative decoding, not a pre-release draft
     (["Today, we release DSpark draft model checkpoints for three LFM2.5 models."],
      "DSpark draft model checkpoints have been previewed for three LFM2.5 models."),
-    # held out: no mutation template produces these
+    # held out: written apart from the rule
     (["Acme launched the Model Z tablet on Tuesday."], "On Tuesday, Acme previewed the Model Z tablet."),
     (["In May the FAA released a revised staffing target."],
      "The FAA previewed a revised staffing target in May."),

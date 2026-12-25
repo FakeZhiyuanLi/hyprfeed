@@ -304,8 +304,7 @@ licence licences agreement agreements program programs programme programmes plan
 deal deals scheme schemes rule rules regime regimes pillar pillars""".split())
 # "supports up to 512GB" and "supports 512GB" say the same: a capacity. So do
 # a ceiling a modal or forecast already states, and one a verb of capability
-# states ("can achieve up to 1.2TB per second"); the mutation generator skips
-# the same ones, so the eval never counts them as errors.
+# states ("can achieve up to 1.2TB per second").
 _CAPACITY_BEFORE_RE = re.compile(
     r"\b(?:support\w*|hold\w*|held|accommodat\w*|fits?|fitting|stor(?:e|es|ed|ing)|"
     r"seats?|seating|configur\w*|max|maximum|achieve[sd]?|achieving|reach(?:es|ed|ing)?|"

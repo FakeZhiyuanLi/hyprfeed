@@ -7,7 +7,7 @@ import tarfile
 
 import pytest
 
-from tests.test_harness import SPANS_A, SPANS_B
+from tests.world import SPANS_A, SPANS_B
 from tests.test_night import DAY, World, make, web  # noqa: F401  (fixtures)
 
 

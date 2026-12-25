@@ -5,8 +5,7 @@ that way. Each rule below AST-walks the source and fails naming file:line.
 
   1. Network: only hyperfeed/providers/ talks to model servers (HTTP clients
      and model SDKs); only hyperfeed/fetch/ talks to the web (HTTP clients and
-     raw sockets). Nothing else in hyperfeed/ or probes/ imports a network
-     library. probes/ reaches models through hyperfeed.providers.
+     raw sockets). Nothing else in hyperfeed/ imports a network library.
   2. Model ids and endpoint URLs live only in hyperfeed/config.py. The banned
      strings are READ FROM config, never hand-listed: v1 kept a vendor regex
      that silently passed every vendor nobody remembered to add.
@@ -42,17 +41,14 @@ CONFIG_REL = "hyperfeed/config.py"
 
 # Trees the rules govern. tests/ is deliberately absent: tests may name
 # models, open fixtures and stub transports.
-SCANNED_TREES = ("hyperfeed", "probes")
+SCANNED_TREES = ("hyperfeed",)
 # Top-level directories deliberately NOT scanned, each with a reason. Any
 # other .py file in the repo fails test_every_python_file_is_governed, so a
 # new top-level package (scripts/, run.py, flows/) cannot escape every rule
 # just by living outside hyperfeed/.
 UNSCANNED_TREES = {
     "tests": "tests may name models, open fixtures and stub transports",
-    "var": "runtime data written by the gateway and probes, never source",
-    "services": ("separately deployed hosts (verifier on rack1, labeller on ms1): they "
-                 "serve HTTP and load model libraries, and hyperfeed/ must never "
-                 "import them (test_pipeline_never_imports_services)"),
+    "var": "runtime data written by the gateway, never source",
 }
 
 # ---------------------------------------------------------------- rule 1 data
@@ -364,7 +360,7 @@ CONFIG_KEYS = frozenset({"model", "base_url", "api_base", "endpoint_url"})
 def scan_config_shaped_literals(root: Path) -> list[str]:
     """`{"model": "some-id"}` or `model="some-id"` outside config.py.
 
-    The needle scan only knows ids config already lists; a probe that
+    The needle scan only knows ids config already lists; a stage that
     hard-codes a model config has never heard of passes it. This catches the
     SHAPE instead, whatever the vendor.
     """
@@ -604,7 +600,7 @@ def test_every_python_file_is_governed():
     v = ungoverned_files(ROOT)
     assert not v, _report(
         "Python file outside every scanned tree", v,
-        "Put it under hyperfeed/ or probes/, or add its top-level directory "
+        "Put it under hyperfeed/, or add its top-level directory "
         "to UNSCANNED_TREES with a reason.")
 
 
@@ -684,7 +680,7 @@ def test_selftest_rule1(tmp_path):
         "hyperfeed/stages/d.py": "import importlib\nm = importlib.import_module('socket')\n",
         "hyperfeed/fetch/e.py": "import openai\n",          # fetch may not call models
         "hyperfeed/providers/f.py": "import socket\n",      # providers may not open sockets
-        "probes/g.py": "import httpx\n",
+        "hyperfeed/text/g.py": "import httpx\n",
         "hyperfeed/stages/h.py": "import feedparser\nfeedparser.parse(u)\n",  # fetches on its own
         "hyperfeed/stages/i.py": "import asyncio\nasyncio.open_connection('h', 80)\n",
         "hyperfeed/providers/j.py": "from urllib.robotparser import RobotFileParser\n",
@@ -694,12 +690,12 @@ def test_selftest_rule1(tmp_path):
         "hyperfeed/fetch/ok.py": ("import httpx\nimport socket\nimport ssl\n"
                                   "import feedparser\nsocket.getaddrinfo('h', 80)\n"),
         "hyperfeed/stages/ok.py": "from urllib.parse import urlsplit\nimport socketserver_like\n",
-        "probes/ok.py": "from hyperfeed.providers import gateway\n",
+        "hyperfeed/text/ok.py": "from hyperfeed.providers import gateway\n",
     })
     assert _hits(scan_network(root)) == {
         "hyperfeed/stages/a.py:1", "hyperfeed/stages/b.py:1",
         "hyperfeed/stages/c.py:1", "hyperfeed/stages/d.py:2",
-        "hyperfeed/fetch/e.py:1", "hyperfeed/providers/f.py:1", "probes/g.py:1",
+        "hyperfeed/fetch/e.py:1", "hyperfeed/providers/f.py:1", "hyperfeed/text/g.py:1",
         "hyperfeed/stages/h.py:1", "hyperfeed/stages/i.py:2",
         "hyperfeed/providers/j.py:1", "hyperfeed/providers/k.py:2",
     }
@@ -710,23 +706,23 @@ def test_selftest_rule2(tmp_path):
         CONFIG_REL: "M = 'Vendor-9B-x'\nU = 'http://10.0.0.5:8000/v1'\n",
         "hyperfeed/stages/a.py": "MODEL = 'vendor-9b-x'\n",  # case differs, still caught
         "hyperfeed/stages/b.py": "x = f'{1}http://10.0.0.5:8000/v1/chat'\n",
-        "probes/c.py": "def f():\n    '''Calls Vendor-9B-x.'''\n",
+        "hyperfeed/text/c.py": "def f():\n    '''Calls Vendor-9B-x.'''\n",
         "hyperfeed/stages/ok.py": "# Vendor-9B-x in a comment is fine\nP = 'write'\n",
         "tests/ok.py": "M = 'Vendor-9B-x'\n",  # tests are not scanned
-        "probes/d.py": "U = b'http://10.0.0.5:8000/v1'\n",                # bytes too
-        "probes/e.py": "U = 'http://localhost:8000/v1/chat'\n",            # same server, other name
+        "hyperfeed/text/d.py": "U = b'http://10.0.0.5:8000/v1'\n",                # bytes too
+        "hyperfeed/text/e.py": "U = 'http://localhost:8000/v1/chat'\n",            # same server, other name
         # A model config never heard of, in config's SHAPE: the needles miss it.
-        "probes/f.py": "body = {'model': 'Other-7B-new', 'messages': []}\n",
+        "hyperfeed/text/f.py": "body = {'model': 'Other-7B-new', 'messages': []}\n",
         "hyperfeed/stages/g.py": "c = Client(base_url='http://h:1/v1')\n",
         "hyperfeed/stages/ok2.py": "body = {'model': p.model}\nf(model=cfg.m)\n",
     })
     needles = {"Vendor-9B-x", "http://10.0.0.5:8000/v1", ":8000/v1"}
     assert _hits(scan_literals(root, needles)) == {
-        "hyperfeed/stages/a.py:1", "hyperfeed/stages/b.py:1", "probes/c.py:2",
-        "probes/d.py:1", "probes/e.py:1",
+        "hyperfeed/stages/a.py:1", "hyperfeed/stages/b.py:1", "hyperfeed/text/c.py:2",
+        "hyperfeed/text/d.py:1", "hyperfeed/text/e.py:1",
     }
     assert _hits(scan_config_shaped_literals(root)) == {
-        "probes/f.py:1", "hyperfeed/stages/g.py:1",
+        "hyperfeed/text/f.py:1", "hyperfeed/stages/g.py:1",
     }
 
 
@@ -772,7 +768,6 @@ def test_selftest_rule3(tmp_path):
         "hyperfeed/stages/ok.py": ("from pathlib import Path\nimport os\n"
                                    "p = Path('a') / 'b'\nprint(p.name)\n"
                                    "os.path.join('a', 'b')\nos.environ.get('X')\n"),
-        "probes/ok.py": "open('results.json', 'w')\n",  # rule 3 governs hyperfeed/ only
     })
     exc = {
         "hyperfeed/providers/gw.py": FsException("r", frozenset({"open", "mkdir"}), "VAR_DIR"),
@@ -834,7 +829,7 @@ def test_selftest_rule5(tmp_path):
 
 def test_selftest_ungoverned_files(tmp_path):
     root = _tree(tmp_path, {
-        "hyperfeed/a.py": "", "probes/b.py": "", "tests/c.py": "", "var/d.py": "",
+        "hyperfeed/a.py": "", "hyperfeed/text/b.py": "", "tests/c.py": "", "var/d.py": "",
         ".venv/lib/e.py": "", "hyperfeed/__pycache__/f.py": "",
         "run.py": "", "scripts/backfill.py": "",
     })
@@ -867,22 +862,3 @@ if __name__ == "__main__":
         for line in v:
             print(f"  {line}")
     sys.exit(1 if any(results.values()) else 0)
-
-
-def test_pipeline_never_imports_services():
-    """hyperfeed/ and probes/ reach services only over HTTP, never by import."""
-    import ast as _ast
-    bad = []
-    for tree in SCANNED_TREES:
-        for path in sorted((ROOT / tree).rglob("*.py")):
-            mod = _ast.parse(path.read_text(), str(path))
-            for node in _ast.walk(mod):
-                names = []
-                if isinstance(node, _ast.Import):
-                    names = [a.name for a in node.names]
-                elif isinstance(node, _ast.ImportFrom) and node.module:
-                    names = [node.module]
-                for n in names:
-                    if n == "services" or n.startswith("services."):
-                        bad.append(f"{path.relative_to(ROOT)}:{node.lineno} imports {n}")
-    assert not bad, "pipeline code imports a service: " + "; ".join(bad)

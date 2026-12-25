@@ -124,11 +124,6 @@ def outlet_of(url: str, text: str = "") -> str:
 FIRST_PARTY_DOMAINS = ("openai.com", "huggingface.co", "mistral.ai", "harvey.ai")
 
 
-def first_party_site(url: str) -> bool:
-    host = _host(url)
-    return any(host == d or host.endswith("." + d) for d in FIRST_PARTY_DOMAINS)
-
-
 def make_source(url: str, title: str, text: str, published: str = "",
                 outlet: str = "") -> Source:
     return Source(url=url, title=title.strip(), outlet=outlet or outlet_of(url, text),

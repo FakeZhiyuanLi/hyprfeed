@@ -11,7 +11,7 @@ import pytest
 
 from hyperfeed.providers import gateway
 from hyperfeed.sources import Feed
-from tests.test_harness import FACTS, SPANS_A, SPANS_B, Stubs
+from tests.world import FACTS, SPANS_A, SPANS_B, Stubs
 
 FEED = Feed("Example", "https://example.com/rss")
 DAY = date(2026, 12, 24)

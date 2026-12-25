@@ -1,5 +1,4 @@
-"""Gateway tests. Offline by default (httpx.MockTransport); the probe wrappers
-at the bottom are @pytest.mark.live and call the real shared oMLX server."""
+"""Gateway tests, offline (httpx.MockTransport)."""
 
 from __future__ import annotations
 
@@ -153,13 +152,6 @@ def test_server_timing_and_reasoning_recorded(env, monkeypatch):
     call(records)
     assert records[0]["reasoning_tokens"] == 10 and records[0]["cached_tokens"] == 0
     assert records[0]["server_timing"] == {"time_to_first_token": 0.22, "generation_tokens_per_second": 55.1}
-
-
-def test_text_call_returns_content(env, monkeypatch):
-    server = install(monkeypatch, httpx.Response(200, json=completion("Plain words.")))
-    out = gateway.text_call("write", MESSAGES, name="x", recorder=lambda r: None)
-    assert out == "Plain words."
-    assert "response_format" not in server.bodies()[0]
 
 
 def test_default_recorder_appends_jsonl(env, monkeypatch, tmp_path):
@@ -439,86 +431,9 @@ def test_require_enforced_passes_without_warning(env, monkeypatch):
     assert call([], require_enforced=True) == GOOD
 
 
-# --------------------------------------------------------------------------- streaming timer
-
-
-def test_timed_stream_call_parses_sse(env, monkeypatch):
-    events = [
-        {"choices": [{"delta": {"reasoning_content": "hm"}}]},
-        {"choices": [{"delta": {"content": "Hello"}}]},
-        {"choices": [{"delta": {"content": " world"}, "finish_reason": "stop"}]},
-        {"choices": [], "usage": {"prompt_tokens": 6000, "completion_tokens": 3, "time_to_first_token": 1.5}},
-    ]
-    sse = "".join(f"data: {json.dumps(e)}\n\n" for e in events) + "data: [DONE]\n\n"
-    server = install(monkeypatch, httpx.Response(200, text=sse, headers={"content-type": "text/event-stream"}))
-    records: list[dict] = []
-    out = gateway.timed_stream_call("probe", MESSAGES, name="s", recorder=records.append)
-    assert out["text"] == "Hello world" and out["reasoning_chars"] == 2
-    assert out["prompt_tokens"] == 6000 and out["completion_tokens"] == 3
-    assert out["finish_reason"] == "stop" and out["chunks"] == 3
-    assert out["server_timing"] == {"time_to_first_token": 1.5}
-    assert server.bodies()[0]["stream"] is True
-    assert records[0]["status"] == "ok" and records[0]["ttft_s"] is not None
-
-
-@pytest.mark.parametrize(
-    "bad",
-    [{"error": {"message": "out of memory"}}, [1, 2], {"choices": [{"delta": {"content": ["x"]}}]}],
-    ids=["error-event", "non-object", "non-text-delta"],
-)
-def test_timed_stream_call_rejects_bad_events(env, monkeypatch, bad):
-    # A mid-stream server error after real content must not be timed as a
-    # complete answer, and a malformed event is the provider's fault.
-    events = [{"choices": [{"delta": {"content": "Hello"}}]}, bad]
-    sse = "".join(f"data: {json.dumps(e)}\n\n" for e in events) + "data: [DONE]\n\n"
-    install(monkeypatch, httpx.Response(200, text=sse, headers={"content-type": "text/event-stream"}))
-    records: list[dict] = []
-    with pytest.raises(gateway.EmptyResponse):
-        gateway.timed_stream_call("probe", MESSAGES, name="s", recorder=records.append)
-    assert [r["status"] for r in records] == ["empty"]
-
-
-def test_timed_stream_call_does_not_retry(env, monkeypatch):
-    server = install(monkeypatch, httpx.Response(503, text="busy"))
-    with pytest.raises(gateway.ServerError):
-        gateway.timed_stream_call("probe", MESSAGES, name="s", recorder=lambda r: None)
-    assert len(server.requests) == 1
-
-
-# --------------------------------------------------------------------------- live probes
-
-
-@pytest.mark.live
-def test_live_enum_trap():
-    from probes import probe
-
-    out = probe.enum_trap()
-    assert out["error"] is None, out
-    print(out)
-
-
-@pytest.mark.live
-def test_live_long_string_trap():
-    from probes import probe
-
-    out = probe.long_string_trap()
-    assert out["error"] is None, out
-    print(out)
-
-
-@pytest.mark.live
-def test_live_array_trap():
-    from probes import probe
-
-    out = probe.array_trap()
-    assert out["error"] is None, out
-    print(out)
-
-
-@pytest.mark.live
-def test_live_speed():
-    from probes import probe
-
-    out = probe.speed()
-    assert not out["single"].get("error") and out["single"].get("decode_tok_s"), out
-    print(out)
+def test_the_log_keeps_the_words_of_a_failed_call_only(tmp_path, monkeypatch):
+    monkeypatch.setattr(gateway.config, "VAR_DIR", tmp_path)
+    for status in ("ok", "empty"):
+        gateway.log_call({"status": status, "latency_s": 1, "request_messages": ["long"], "response_text": "long"})
+    good, bad = map(json.loads, (tmp_path / "calls.jsonl").read_text().splitlines())
+    assert good == {"status": "ok", "latency_s": 1} and bad["request_messages"] == ["long"]

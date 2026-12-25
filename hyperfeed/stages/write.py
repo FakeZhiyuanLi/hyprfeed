@@ -7,7 +7,7 @@ actually offered, so a citation cannot name a fact that does not exist.
 The brief is short and asks for a story: what happened, why now, why care,
 what is in doubt. It replaced some sixty rules, one for each defect a baseline
 had shown, whose stories blind editors ranked at the bottom: correct lines in
-fact order with no thread (docs/eval.md, "A new writer"). Before adding a rule
+fact order with no thread (docs/decisions.md, "The writer"). Before adding a rule
 here, look for the check that already catches the defect.
 
 The writer reads the whole article and reasons before it writes. It may STATE

@@ -3,8 +3,6 @@
 Stages ask for a PURPOSE (config.PURPOSES), never a model or a URL:
 
     gateway.json_call("rank", messages, schema, name="rank_batch")  -> parsed JSON
-    gateway.text_call("write", messages, name="intro")              -> str
-    gateway.timed_stream_call("probe", messages, name="speed")      -> timings (probes only)
 
 Transport policy, each rule a bug v1 shipped:
 
@@ -171,7 +169,11 @@ _LOG_LOCK = threading.Lock()
 
 
 def log_call(record: dict) -> None:
-    """The default recorder: append one JSON line to VAR_DIR/calls.jsonl."""
+    """The default recorder: append one JSON line to VAR_DIR/calls.jsonl. What
+    was asked and answered is kept only when it went wrong: it is most of 2 MB a
+    night, and nobody reads it otherwise."""
+    if record.get("status") == "ok":
+        record = {k: v for k, v in record.items() if k not in ("request_messages", "response_text")}
     path = config.VAR_DIR / "calls.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
     line = json.dumps(record, ensure_ascii=False, default=str)
@@ -587,177 +589,6 @@ def json_call(
     )
 
 
-def text_call(
-    purpose: str,
-    messages: list[dict],
-    *,
-    name: str,
-    temperature: float | None = None,
-    max_tokens: int | None = None,
-    recorder: Recorder | None = None,
-) -> str:
-    """Plain-text completion under the same transport policy as json_call."""
-    return _attempt_loop(
-        purpose,
-        messages,
-        name=name,
-        payload_extra={},
-        temperature=temperature,
-        max_tokens=max_tokens,
-        recorder=recorder,
-        interpret=lambda content, rec: content,
-    )
-
-
-def timed_stream_call(
-    purpose: str,
-    messages: list[dict],
-    *,
-    name: str,
-    temperature: float | None = None,
-    max_tokens: int | None = None,
-    recorder: Recorder | None = None,
-) -> dict:
-    """ONE streamed attempt, for measurement only (no retry: a measurement with
-    a retry inside it is not a measurement).
-
-    Returns text, ttft_s (time to the first content or reasoning delta),
-    total_s, prompt/completion tokens (from the usage chunk when the server
-    sends one), chunk count, finish_reason and decode_tok_s =
-    (completion_tokens - 1) / (total_s - ttft_s).
-    """
-    p, endpoint = _resolve(purpose)
-    record = recorder or log_call
-    messages = copy.deepcopy(messages)
-    payload = {
-        "model": p.model,
-        "messages": messages,
-        "temperature": p.temperature if temperature is None else temperature,
-        "max_tokens": p.max_tokens if max_tokens is None else max_tokens,
-        "stream": True,
-        "stream_options": {"include_usage": True},
-        **p.extra,
-    }
-    headers = _headers(endpoint)
-    url = endpoint.base_url.rstrip("/") + "/chat/completions"
-    rec: dict = {
-        "ts": _now(),
-        "purpose": purpose,
-        "name": name,
-        "model": p.model,
-        "endpoint": endpoint.name,
-        "attempt": 1,
-        "budget": 1,
-        "stream": True,
-        "status": None,
-        "http_status": None,
-        "latency_s": None,
-        "ttft_s": None,
-        "prompt_tokens": None,
-        "completion_tokens": None,
-        "finish_reason": None,
-        "warning": None,
-        "error": None,
-        "request_messages": messages,
-        "response_text": None,
-    }
-    text_parts: list[str] = []
-    reasoning_chars = 0
-    chunks = 0
-    usage: dict = {}
-    timings: dict | None = None
-    started = time.monotonic()
-    ttft: float | None = None
-    try:
-        try:
-            with _client() as client, client.stream("POST", url, json=payload, headers=headers) as resp:
-                rec["http_status"] = resp.status_code
-                rec["warning"] = _warning(resp)
-                if not 200 <= resp.status_code < 300:
-                    resp.read()
-                    rec["response_text"] = resp.text
-                    _raise_for_status(resp)
-                for line in resp.iter_lines():
-                    if not line.startswith("data:"):
-                        continue
-                    data = line[5:].strip()
-                    if data == "[DONE]":
-                        break
-                    try:
-                        event = json.loads(data)
-                    except ValueError as exc:
-                        raise EmptyResponse(f"unparseable stream event: {data[:200]!r}") from exc
-                    if not isinstance(event, dict):
-                        raise EmptyResponse(f"stream event is not an object: {data[:200]!r}")
-                    if event.get("error"):
-                        # A server fault mid-stream: the text so far is not a
-                        # complete answer and must not be timed as one.
-                        raise EmptyResponse(f"stream error event: {str(event['error'])[:_ERROR_SNIPPET]}")
-                    if isinstance(event.get("usage"), dict) and event["usage"]:
-                        usage = event["usage"]
-                    if event.get("timings"):
-                        timings = event["timings"]
-                    choices = event.get("choices")
-                    for choice in choices if isinstance(choices, list) else []:
-                        choice = _obj(choice)
-                        delta = _obj(choice.get("delta"))
-                        piece = delta.get("content") or ""
-                        thought = delta.get("reasoning_content") or delta.get("reasoning") or ""
-                        if not isinstance(piece, str) or not isinstance(thought, str):
-                            raise EmptyResponse(f"stream delta is not text: {data[:200]!r}")
-                        if (piece or thought) and ttft is None:
-                            ttft = time.monotonic() - started
-                        if piece or thought:
-                            chunks += 1
-                        text_parts.append(piece)
-                        reasoning_chars += len(thought)
-                        if choice.get("finish_reason"):
-                            rec["finish_reason"] = choice["finish_reason"]
-        except httpx.TimeoutException as exc:
-            raise TransportFault(f"timeout: {exc!r}", "timeout") from exc
-        except httpx.RequestError as exc:
-            raise TransportFault(f"{type(exc).__name__}: {exc}", "connection") from exc
-        total = time.monotonic() - started
-        text = "".join(text_parts)
-        rec["response_text"] = rec["response_text"] or text
-        rec["latency_s"] = round(total, 3)
-        rec["ttft_s"] = round(ttft, 3) if ttft is not None else None
-        rec["prompt_tokens"] = usage.get("prompt_tokens")
-        rec["completion_tokens"] = usage.get("completion_tokens")
-        _usage_extras(usage, rec)
-        if ttft is None:
-            raise EmptyResponse("stream carried no content")
-    except GatewayError as exc:
-        _close(rec, started, exc)
-        record(rec)
-        raise
-    except Exception as exc:
-        _close_bug(rec, started, exc)
-        record(rec)
-        raise
-    rec["status"] = "ok"
-    record(rec)
-    completion =usage.get("completion_tokens") or chunks
-    decode_window = total - ttft
-    return {
-        "text": text,
-        "reasoning_chars": reasoning_chars,
-        "ttft_s": round(ttft, 3),
-        "total_s": round(total, 3),
-        "prompt_tokens": usage.get("prompt_tokens"),
-        "completion_tokens": usage.get("completion_tokens"),
-        "chunks": chunks,
-        "finish_reason": rec["finish_reason"],
-        "warning": rec["warning"],
-        "decode_tok_s": round((completion - 1) / decode_window, 2) if decode_window > 0 and completion > 1 else None,
-        "prefill_tok_s": round(usage["prompt_tokens"] / ttft, 1) if usage.get("prompt_tokens") and ttft else None,
-        "reasoning_tokens": rec.get("reasoning_tokens"),
-        "cached_tokens": rec.get("cached_tokens"),
-        "server_timing": rec.get("server_timing"),
-        "server_timings_event": timings,
-    }
-
-
 # --------------------------------------------------------------------------- __main__
 
 
@@ -781,7 +612,7 @@ def _selfcheck() -> None:
     os.environ.setdefault("HYPERFEED_OMLX_API_KEY", "selfcheck")
     records: list[dict] = []
     schema = {"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"], "additionalProperties": False}
-    value = json_call("probe", [{"role": "user", "content": "ok?"}], schema, name="selfcheck", recorder=records.append)
+    value = json_call("sift", [{"role": "user", "content": "ok?"}], schema, name="selfcheck", recorder=records.append)
     assert value == {"ok": True}, value
     assert [r["status"] for r in records] == ["empty", "ok"], records
     print("offline selfcheck OK:", [(r["attempt"], r["status"]) for r in records])
@@ -801,7 +632,7 @@ if __name__ == "__main__":
         }
         records: list[dict] = []
         out = json_call(
-            "probe",
+            "sift",
             [{"role": "user", "content": "What is 2 + 3? Reply as JSON."}],
             schema,
             name="gateway_main",

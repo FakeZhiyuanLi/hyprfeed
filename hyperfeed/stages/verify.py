@@ -570,7 +570,7 @@ def follow_messages(references: Sequence[tuple[str, str, str]], article: str) ->
 
 # ------------------------------------------------------------ the reader
 # The prompts, the schemas, the messages and the acceptance rule are the
-# measured ones, one line per call (docs/verifier.md). A test pins them:
+# measured ones, one line per call (docs/decisions.md). A test pins them:
 # changing any of them means measuring again.
 
 READER_SYSTEM = """\
@@ -645,7 +645,7 @@ READER_SCHEMA = {
 # The blocking checks the reader may clear. Each is an alarm, not a veto: it
 # asks whether a name, a figure or a speaker is the article's, and the reader
 # has the article. A check is here because both sides were measured
-# (docs/eval.md, "Alarms, not vetoes"): what it flags in real drafts is mostly
+# (docs/decisions.md, "Alarms, not vetoes"): what it flags in real drafts is mostly
 # true ("DOT", "one hour and 47 minutes"), and the reader refuses the errors it
 # was built for. What the reader forgives stays a veto: a dropped hedge
 # or "allegedly", "announced" told as "launched", a changed quotation, a narrator who says "I".
@@ -904,11 +904,9 @@ def _deterministic(u: _Unit, facts: dict[str, Fact], spans: dict[int, Span], *,
 def _check_round(units: list[_Unit], facts: dict[str, Fact], spans: dict[int, Span], *,
                  call: Callable, reader: _Reader, round_no: int,
                  offered: list[str] | None = None, published: str = "",
-                 frame_party: str = "", article_text: str = "",
-                 only: int | None = None) -> list[dict]:
-    """Run the checks and the reader on every unit (the reader on spoken line
-    `only` alone when given). Fills each sentence's verdicts and returns the
-    story-level blocking defects that name no sentence."""
+                 frame_party: str = "", article_text: str = "") -> list[dict]:
+    """Run the checks and the reader on every unit. Fills each sentence's
+    verdicts and returns the story-level blocking defects that name no sentence."""
     spoken = [u for u in units if u.part == "sentence"]
     runs = frame_runs([u.sentence for u in spoken], facts, frame_party) if frame_party else {}
     opening = next((u for u in spoken if u.sentence.type == "fact"), None)
@@ -952,10 +950,8 @@ def _check_round(units: list[_Unit], facts: dict[str, Fact], spans: dict[int, Sp
     questions = [("" if u.part != "sentence" or not n else part[n - 1].sentence.text,
                   u.sentence.text, u.sentence.type != "fact")
                  for part in (page, spoken) for n, u in enumerate(part)]
-    asked = [(u, q) for u, q in zip(page + spoken, questions) if _is_read(u)
-             and (only is None or u.part == "sentence" and spoken[only] is u)]
-    # One line alone is scored on what blocks it, and a reference does not.
-    parts = [part for part in (page, spoken) if part and only is None]
+    asked = [(u, q) for u, q in zip(page + spoken, questions) if _is_read(u)]
+    parts = [part for part in (page, spoken) if part]
     lines = [[u.sentence.text for u in part] for part in parts]
     for (u, _), answer in zip(asked, reader([q for _, q in asked], lines)):
         _apply_reader(u, answer, spans)
@@ -1340,11 +1336,8 @@ def _same_line(text: str) -> str:
 
 
 def _unframe(variant: Variant) -> None:
-    """A stored story already spoken with its frame (the mutation harness
-    re-verifies a verified story): each sentence that carries the frame loses
-    it, so it is checked as the writer wrote it and framed once at the end.
-    Any sentence, not only the first: a mutation may insert a line before the
-    framed one. A model shown the frame may also write it as a line of its
+    """Each sentence that already carries the frame loses it, so it is checked
+    as the writer wrote it and framed once at the end. A model shown the frame may also write it as a line of its
     own; that line goes, because the code speaks it."""
     from hyperfeed.checks import spoken
     frame = (variant.frame or "").strip()
@@ -1408,29 +1401,23 @@ def _surname_advisories(variant: Variant, facts: dict[str, Fact],
 
 def verify_variant(variant: Variant, facts: dict[str, Fact], spans: dict[int, Span], *,
                    call: Callable = gateway.json_call, title: str = "", published: str = "",
-                   article_text: str = "", reader_memo: dict | None = None,
-                   only: int | None = None) -> Variant:
+                   article_text: str = "") -> Variant:
     """Check, repair once, re-check, delete what still fails, maybe drop.
 
     Returns a NEW Variant; the input is not mutated. Its `detail` holds
     a JSON record: headline verdicts, the repair (with the pre-repair draft
     and its verdicts), story-level defects and what the reading cost. `title`
-    and `published` are the article's, for the reader; `reader_memo` holds its
-    answers and may be shared by every variant checked against the SAME
-    article (the mutation harness does). With `only`, the reader is asked
-    about that spoken line and no other, and the line after a deleted one is
-    not read again: the mutation harness scores one line of a story.
-    `call` is called from several threads.
+    and `published` are the article's, for the reader. `call` is called from several threads.
     """
     if variant.dropped:
         return variant
     current = copy.deepcopy(variant)
     frame = (current.frame or "").strip()
     _unframe(current)
-    reader = _Reader(call, spans, title, published, reader_memo if reader_memo is not None else {}, frame)
+    reader = _Reader(call, spans, title, published, {}, frame)
     kw = dict(call=call, reader=reader, offered=list(variant.fact_ids), published=published,
               frame_party=(current.frame_party or "").strip() if frame else "",
-              article_text=article_text, only=only)
+              article_text=article_text)
 
     units = _units(current)
     story_level = _check_round(units, facts, spans, round_no=1, **kw)
@@ -1503,8 +1490,7 @@ def verify_variant(variant: Variant, facts: dict[str, Fact], spans: dict[int, Sp
             current.bullets = [b for b in current.bullets if all(b is not m for m in moved)]
         else:
             detail["bullet_is_headline_kept"] = "the only verified bullet"
-    if only is None:    # an alarm on another line was never answered
-        _after_deletions(current.sentences, reader)
+    _after_deletions(current.sentences, reader)
     detail["reading"] = {"listens": reader.listens, "reads": reader.reads,
                          "seconds": round(reader.seconds, 1),
                          **({"listen_failed": reader.failures} if reader.failures else {})}

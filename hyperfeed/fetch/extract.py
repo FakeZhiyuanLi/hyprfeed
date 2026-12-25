@@ -25,7 +25,7 @@ warnings.filterwarnings("ignore", message=r".*SOCKS support.*")
 import trafilatura  # noqa: E402  (after the filter, on purpose)
 
 # Paragraphs come back one per line; spans.py splits on lines either way, but
-# a blank line between paragraphs is what a reader (and a human labeller) sees.
+# a blank line between paragraphs is what a reader sees.
 _LINE_RE = re.compile(r"[ \t]*\n[ \t\n]*")
 
 

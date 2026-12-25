@@ -117,19 +117,6 @@ def test_additional_reporting_is_not_the_author():
     assert m.author == ""
 
 
-def test_packets_are_labelled_at_load_and_never_written_back(tmp_path, monkeypatch):
-    from hyperfeed import config
-    from hyperfeed.eval import packets as P
-    from hyperfeed.records import Packet
-    monkeypatch.setattr(config, "EVAL_DIR", tmp_path)
-    p = Packet("reg-x", ["regular"], src("https://calmatters.org/commentary/2026/12/x/", "T",
-                                         ["Newsom suffered a setback."], "CalMatters"))
-    P.save_packets([p])
-    saved = (tmp_path / "packets" / "reg-x.json").read_text()
-    assert '"genre": ""' in saved
-    assert P.load_packets()[0].source.genre == "opinion"
-
-
 # ----------------------------------------------------------------- byline
 
 def test_the_byline_names_a_columns_author_and_still_ends_on_the_publisher():
@@ -144,12 +131,6 @@ def test_the_byline_names_a_columns_author_and_still_ends_on_the_publisher():
                             genre="press_release", origin="Field Museum"))
     assert release.text == ("This press release was issued by Field Museum and published by "
                             "ScienceDaily.")
-
-
-def test_the_mutation_generator_still_reads_the_publisher():
-    from hyperfeed.eval import mutations
-    spans = spans_of(["x."], genre_="opinion", author="Jane Roe")
-    assert mutations._publisher(spans) == "The Guardian"
 
 
 def test_people_round_trip_and_old_facts_load_without_them():

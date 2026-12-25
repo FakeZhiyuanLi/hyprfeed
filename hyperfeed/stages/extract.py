@@ -5,8 +5,8 @@ them through an enum of the REAL span ids, so a fact cannot point at a
 sentence that does not exist. Every returned fact then goes through
 checks.facts.check_fact, which judges it against the source spans (never
 against the model's own wording). Failed facts are RETURNED with ok=False and
-their checks, so the eval harness can mine them; write_variant offers only ok
-facts to the writer.
+their checks, so a night's record shows what was refused; write_variant offers
+only ok facts to the writer.
 
 v1 lessons applied here:
 - names and figures verbatim, bound to the entity the source credits them to

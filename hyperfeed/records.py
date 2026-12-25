@@ -140,16 +140,6 @@ class Variant:
     frame_party: str = ""
 
 
-@dataclass
-class Packet:
-    """A frozen story for the eval harness."""
-    id: str
-    tags: list[str]          # e.g. ["v1_failure", "ai"], ["regular", "sports"]
-    source: Source
-    prior_facts: list[Fact] = field(default_factory=list)  # earlier edition, for update variants
-    notes: str = ""          # what this packet is meant to exercise
-
-
 def to_dict(obj: Any) -> Any:
     return asdict(obj)
 
@@ -166,12 +156,6 @@ def _build(cls, data: dict):
 
 def span_from(d: dict) -> Span:
     return _build(Span, d)
-
-
-def source_from(d: dict) -> Source:
-    d = dict(d)
-    d["spans"] = [span_from(s) for s in d.get("spans", [])]
-    return _build(Source, d)
 
 
 def fact_from(d: dict) -> Fact:
@@ -192,18 +176,9 @@ def variant_from(d: dict) -> Variant:
     return _build(Variant, d)
 
 
-def packet_from(d: dict) -> Packet:
-    d = dict(d)
-    d["source"] = source_from(d["source"])
-    d["prior_facts"] = [fact_from(f) for f in d.get("prior_facts", [])]
-    return _build(Packet, d)
-
-
 if __name__ == "__main__":
-    p = Packet("p1", ["regular"], Source("https://example.com/a", "T", "example.com", "",
-               "One. Two.", [Span(1, "One."), Span(2, "Two.")]),
-               [Fact("f1", "One.", "event", [1], figures=[Figure("5", "", "X")])])
-    assert packet_from(to_dict(p)) == p
+    f = Fact("f1", "One.", "event", [1], figures=[Figure("5", "", "X")])
+    assert fact_from(to_dict(f)) == f
     v = Variant("s1", "full", ["f1"], "H", [Sentence(0, "b", "fact", ["f1"])], [Sentence(0, "s", "fact", ["f1"])])
     assert variant_from(to_dict(v)) == v
     print("types OK")
@@ -219,8 +194,7 @@ BYLINE_SPAN_ID = 0
 
 
 def byline(source: "Source") -> Span | None:
-    """Span 0. It always ends "published by <outlet>." (eval.mutations reads
-    the publisher there). A column names its author and a republished
+    """Span 0. It always ends "published by <outlet>." A column names its author and a republished
     release its issuer, so a claim credited to either is the publisher's own
     and no check reads it as a name from elsewhere."""
     outlet = (source.outlet or "").strip()

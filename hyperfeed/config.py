@@ -66,13 +66,10 @@ QWEN4 = "Qwen4-35B-A3B-oQ3e-mtp"
 # tokens (95 reasoning) and 12.3 s with it, 8 tokens and 0.5 s without, schema
 # enforced both ways (M0 probe, 2026-12-16). Reasoning is OFF except for rank,
 # where v1 measured that turning it off reorders the ranking, and for write, read
-# and confirm, measured one by one (docs/eval.md). The M1 eval harness decides each
-# purpose; max_tokens is sized for reasoning where it is on.
+# and confirm, measured one by one (docs/decisions.md). max_tokens is sized for reasoning where it is on.
 NO_THINKING = {"enable_thinking": False}
 
 PURPOSES: dict[str, Purpose] = {
-    "probe": Purpose("omlx", QWEN4, temperature=0.0, max_tokens=4096),
-    "compile": Purpose("omlx", QWEN4, temperature=0.2, extra=NO_THINKING),
     # Choosing the night's stories (stages/rank.py). One digit a headline needs
     # no reasoning; which reports are one event, what an event is worth, and
     # what is new in a story told before, do.
@@ -116,9 +113,6 @@ FETCH_PORTS = (80, 443)
 FETCH_USER_AGENT = "HyperFeedBot/0.1 (private, non-commercial)"
 
 
-# Eval data holds copyrighted article snapshots: keep it outside the repo.
-EVAL_DIR = Path(os.environ.get("HYPERFEED_EVAL_DIR", Path.home() / "data/hyperfeed-eval"))
-V1_DATA_DIR = Path(os.environ.get("HYPERFEED_V1_DIR", Path.home() / "data/hyperfeed-v1"))
 
 
 # Verification (stages/verify.py).
