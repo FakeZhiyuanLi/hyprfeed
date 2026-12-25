@@ -36,6 +36,7 @@ def test_nothing_is_public_until_its_interest_is(told):
     assert f"<li>{a.interest.text}</li>" in pages["index.html"]       # what is followed now, at the top
     for page in ("index.html", f"d/{DAY}/index.html", "archive/index.html"):
         assert a.headline in pages[page]
+    assert "<details>" in pages["archive/index.html"] and "<details open" not in pages["archive/index.html"]
     [story] = [k for k in pages if k.startswith(f"d/{DAY}/{a.order}-")]
     assert f'href="/{story.removesuffix("index.html")}"' in pages["index.html"]
     assert a.url in pages[story] and a.lines[-1]["text"] in pages[story]
