@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import re
 import warnings
+from urllib.parse import urljoin
 
 # trafilatura imports urllib3, which warns about optional SOCKS support on
 # import. Nothing here uses urllib3; the warning is noise in every CLI run.
@@ -38,7 +39,7 @@ def _paragraphs(text: str) -> str:
 
 
 def article_text(html: bytes, url: str) -> dict:
-    """{"title", "text", "published"} for one article document.
+    """{"title", "text", "published", "image"} for one article document.
 
     ``html`` is the BODY the safe fetcher returned; ``url`` is where it came
     from, used for metadata only. ``published`` is ISO 8601 (a date, as
@@ -63,12 +64,14 @@ def article_text(html: bytes, url: str) -> dict:
     if doc is None:
         raise ExtractionFailed(f"no article body found in {url}")
     text = _paragraphs(getattr(doc, "text", "") or "")
+    image = (getattr(doc, "image", "") or "").strip()
     if not text:
         raise ExtractionFailed(f"empty article body in {url}")
     return {
         "title": (getattr(doc, "title", "") or "").strip(),
         "text": text,
         "published": (getattr(doc, "date", "") or "").strip(),
+        "image": urljoin(url, image) if image else "",
     }
 
 

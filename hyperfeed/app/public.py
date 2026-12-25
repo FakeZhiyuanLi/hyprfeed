@@ -36,9 +36,10 @@ def days() -> list[dict]:
     interests = list(Interest.objects.filter(public=True))
     out = []
     for b in Briefing.objects.select_related("run"):
-        items = list(b.items.filter(interest__public=True).exclude(feedback__kind="wrong").select_related("interest"))
+        items = list(b.items.filter(interest__public=True).exclude(feedback__kind="wrong").select_related("interest", "picture"))
         for i in items:
             i.path = f"d/{b.date}/{i.order}-{slugify(' '.join(i.headline.split()[:8]))}"
+            i.image = f"{i.path}.jpg" if hasattr(i, "picture") else ""
         if items:
             out.append({"date": b.date, "items": items, "night": _night(b, interests)})
     return out
@@ -66,6 +67,8 @@ def pages(root: str = "") -> dict[str, bytes]:
             "day.html", day=d, after=made[k - 1] if k else None, before=made[k + 1] if made[k + 1:] else None)
         for i, following in zip(d["items"], [*d["items"][1:], None]):
             out[f"{i.path}/index.html"] = page("story.html", day=d, i=i, next=following)
+            if i.image:
+                out[i.image] = bytes(i.picture.data)
     return out
 
 

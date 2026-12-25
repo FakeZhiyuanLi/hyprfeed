@@ -32,6 +32,8 @@ as plain files and the reader serves them as `/public.tar.gz` (`/public/` is the
 owner's preview). vps1 collects that every 15 minutes (services/vps1/): it needs
 no key to ms1, and keeps the last copy when ms1 is down. A story goes out by
 itself, but only if its interest is ticked public, and it comes down when a line
-of it is marked wrong. The article's own sentences never leave. The pages ask
+of it is marked wrong. The article's own sentences never leave. Its lead
+picture does (fetch/picture.py): credited, linked, and gone after 30 days or
+with its story. The pages ask
 search engines to stay away (`noindex` in public/base.html) until M2's gate is
 met. Setup, once: `sudo sh ~/sites/news.betanine.dev/setup/setup.sh` on vps1.

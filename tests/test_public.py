@@ -19,7 +19,7 @@ def told(make):                                                     # noqa: F811
 
 def site() -> dict[str, str]:
     from hyperfeed.app import public
-    return {k: v.decode() for k, v in public.pages().items()}
+    return {k: v.decode() for k, v in public.pages().items() if not k.endswith(".jpg")}
 
 
 def share(item):

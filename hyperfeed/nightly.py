@@ -29,9 +29,10 @@ from django.db import transaction  # noqa: E402
 from django.utils import timezone as local  # noqa: E402
 
 from hyperfeed import config  # noqa: E402
-from hyperfeed.app.models import Artifact, Briefing, Feedback, Interest, Item, Run, Story  # noqa: E402
+from hyperfeed.app.models import Artifact, Briefing, Feedback, Interest, Item, Picture, Run, Story  # noqa: E402
 from hyperfeed.fetch.client import fetch  # noqa: E402
 from hyperfeed.fetch.feeds import when  # noqa: E402
+from hyperfeed.fetch.picture import NoPicture, picture  # noqa: E402
 from hyperfeed.providers import gateway  # noqa: E402
 from hyperfeed.records import Variant, check_spans, fact_from, to_dict  # noqa: E402
 from hyperfeed.sources import FEEDS, Feed  # noqa: E402
@@ -193,10 +194,26 @@ def publish(run: Run, told: list[tuple[dict, dict]]) -> Briefing:
     return briefing
 
 
+def illustrate(briefing: Briefing, fetcher: Callable = fetch) -> None:
+    """The articles' pictures, once the briefing is out: no story waits for one."""
+    offered = {a.data["item"]["url"]: a.data["source"].get("image", "")
+               for a in briefing.run.artifacts.filter(stage="story") if "item" in a.data}
+    for item in briefing.items.filter(picture=None):
+        url = offered.get(item.url)
+        if not url or Picture.objects.filter(url=url).count():     # one shown before says nothing about this story
+            continue
+        try:
+            Picture.objects.create(item=item, url=url, **picture(url, fetcher=fetcher))
+        except NoPicture as exc:
+            print(f"no picture for {item.url}: {exc}", flush=True)
+    Picture.objects.filter(item__briefing__date__lte=briefing.date - timedelta(days=config.PICTURE_DAYS)).delete()
+
+
 def make(day: date, **parts) -> Briefing:
     """The briefing of `day`: made now, unless it has been."""
     done = Briefing.objects.filter(date=day).first()
     if done:
+        illustrate(done, parts.get("fetcher", fetch))
         return done
     run, _ = Run.objects.get_or_create(date=day)
     run.status, run.error = "running", ""
@@ -233,11 +250,13 @@ def make(day: date, **parts) -> Briefing:
         for pick, exc in unanswered:    # final only now: a night started again tries them again
             night.step("story", pick["items"][0]["url"], lambda: {
                 "drop": f"not answered: {exc}", "title": pick["items"][0]["title"]})
-        return publish(run, told)
+        briefing = publish(run, told)
     except BaseException as exc:
         run.status, run.error, run.finished = "failed", f"{type(exc).__name__}: {str(exc)[:500]}", local.now()
         run.save()
         raise
+    illustrate(briefing, night.fetcher)
+    return briefing
 
 
 if __name__ == "__main__":

@@ -77,6 +77,15 @@ class Item(models.Model):
         return max(1, round(sum(len(x["text"].split()) for x in self.lines) / WORDS_A_MINUTE))
 
 
+class Picture(models.Model):
+    """The article's own picture, small, for config.PICTURE_DAYS (fetch/picture.py)."""
+    item = models.OneToOneField(Item, models.CASCADE, related_name="picture")
+    url = models.TextField()
+    data = models.BinaryField()
+    width = models.IntegerField()
+    height = models.IntegerField()
+
+
 class Feedback(models.Model):
     STORY = [("more", "More like this"), ("less", "Less like this"), ("heard", "Already heard")]
     KINDS = [*STORY, ("wrong", "This is wrong")]

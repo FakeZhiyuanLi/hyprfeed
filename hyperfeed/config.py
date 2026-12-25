@@ -143,6 +143,7 @@ MAX_TRIED = 14                    # events written up before the night gives up
 MEMORY_DAYS = 14                  # how long a told story is remembered
 MIN_ARTICLE_WORDS = 120
 MAX_PAGES = 8               # of one article told over several pages
+PICTURE_DAYS = 30                 # how long an article's picture is shown and kept
 REDATED_DAYS = 2                  # a page this much older than its feed entry is old news
 READER_HOSTS = ("127.0.0.1", "localhost", *filter(None, os.environ.get("HYPERFEED_HOSTS", "").split(",")))
 READER_PORT = 8195                # 8190 on ms1 is relay's

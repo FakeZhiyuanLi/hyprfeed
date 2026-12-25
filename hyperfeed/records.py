@@ -61,6 +61,7 @@ class Source:
     origin: str = ""         # the organisation that issued a republished release, or ""
     column: str = ""         # "labelled" when the site itself calls the piece an opinion
                              # column (text.genre), "" when that is only inferred
+    image: str = ""          # the picture the page offers for links to it, or ""
 
 
 @dataclass

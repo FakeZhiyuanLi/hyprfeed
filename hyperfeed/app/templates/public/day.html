@@ -9,6 +9,7 @@
 {% include "public/topics.html" with topics=day.night.topics %}
 {% for i in day.items %}
 <article id="s{{ i.order }}">
+  {% if i.image %}<a class="pic" href="{{ root }}/{{ i.path }}/" tabindex="-1" aria-hidden="true"><img src="{{ root }}/{{ i.image }}" alt="" width="{{ i.picture.width }}" height="{{ i.picture.height }}" loading="lazy"></a>{% endif %}
   <h2><a href="{{ root }}/{{ i.path }}/">{{ i.headline }}</a></h2>
   {% include "public/source.html" %}
   <p>{% for b in i.bullets %}{{ b.text }} {% endfor %}</p>

@@ -47,6 +47,13 @@ article h2 a{text-decoration:none}
 article h2 a:hover{text-decoration:underline;text-decoration-color:currentColor}
 .more{margin-top:8px;color:var(--soft)}
 .more a:hover{color:var(--ink)}
+article{display:flow-root}
+.pic img{display:block;width:100%;height:auto;border-radius:8px;background:var(--tag)}
+a.pic{float:right;width:200px;margin:4px 0 12px 24px}
+a.pic img{aspect-ratio:3/2;object-fit:cover}
+figure.pic{margin:20px 0 0}
+figure.pic img{max-height:440px;object-fit:contain}
+.pic figcaption{margin-top:6px;color:var(--soft);font-size:14px}
 .headline{font-size:26px;font-weight:600;line-height:1.3;text-wrap:pretty}
 .story{margin:22px 0 24px}
 .story p+p{margin-top:16px}
@@ -93,6 +100,8 @@ footer nav{display:flex;flex-wrap:wrap;justify-content:center;gap:4px 18px;margi
   .bar{gap:14px}
   .name{font-size:clamp(24px,8vw,30px)}
   .topics{display:block}
+  a.pic{float:none;display:block;width:auto;margin:0 0 14px}
+  a.pic img{aspect-ratio:16/9}
   .topics ul{margin-top:8px}
   .timeline>li{padding-left:28px}
   .timeline+.soft{margin-left:28px}

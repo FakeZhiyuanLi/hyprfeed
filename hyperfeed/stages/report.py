@@ -62,6 +62,7 @@ def report(items: Sequence[dict], *, fetcher: Callable = fetch,
         hosted = outlet.hosted_org(got.final_url)
         source = outlet.make_source(got.final_url, art["title"] or item["title"], art["text"],
                                     item["published"], "" if hosted else item["outlet"])
+        source.image = art.get("image", "")
         meta = genre.describe(source, news_outlet=not item["first_party"])
         source.genre, source.author, source.origin, source.column = \
             meta.genre, meta.author, meta.origin, meta.column
