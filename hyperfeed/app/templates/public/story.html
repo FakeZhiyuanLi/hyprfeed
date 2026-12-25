@@ -1,0 +1,10 @@
+{% extends "public/base.html" %}
+{% block title %}{{ i.headline }} · HyperFeed{% endblock %}
+{% block ogtitle %}{{ i.headline }}{% endblock %}
+{% block main %}
+<h1 class="headline">{{ i.headline }}</h1>
+{% include "public/source.html" %}
+<div class="story">{% include "story.html" %}</div>
+<p class="more"><a href="{{ i.url }}">Read the original at {{ i.outlet }}</a></p>
+<nav class="turn" aria-label="Other stories"><a href="{{ root }}/d/{{ day.date|date:"Y-m-d" }}/">← All of {{ day.date|date:"l j F" }}</a>{% if next %}<a class="after" href="{{ root }}/{{ next.path }}/">Next story →</a>{% endif %}</nav>
+{% endblock %}

@@ -36,7 +36,9 @@ def test_nothing_is_public_until_its_interest_is(told):
     assert f"<b>{a.interest.text}</b>" in pages["index.html"]       # what is followed now, at the top
     for page in ("index.html", f"d/{DAY}/index.html", "archive/index.html"):
         assert a.headline in pages[page]
-    assert a.url in pages["index.html"] and a.lines[-1]["text"] in pages["index.html"]
+    [story] = [k for k in pages if k.startswith(f"d/{DAY}/{a.order}-")]
+    assert f'href="/{story.removesuffix("index.html")}"' in pages["index.html"]
+    assert a.url in pages[story] and a.lines[-1]["text"] in pages[story]
 
 
 def test_a_story_with_a_line_marked_wrong_comes_down_at_once(told, web):    # noqa: F811
@@ -45,6 +47,7 @@ def test_a_story_with_a_line_marked_wrong_comes_down_at_once(told, web):    # no
     for shown in (False, True):         # marked, then taken back
         web.post(f"/items/{a.id}/feedback", {"kind": "wrong", "line": a.lines[0]["text"]})
         pages = site()
+        assert any(k.startswith(f"d/{DAY}/{a.order}-") for k in pages) is shown
         assert (f'id="s{a.order}"' in pages["index.html"]) is shown and f'id="s{b.order}"' in pages["index.html"]
     web.post(f"/items/{a.id}/feedback", {"kind": "less"})
     assert f'id="s{a.order}"' in site()["index.html"]

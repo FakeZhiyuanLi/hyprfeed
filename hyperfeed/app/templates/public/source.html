@@ -1,0 +1,1 @@
+<p class="soft">{{ i.interest.text }} · {% if i.kind == "update" %}update · {% endif %}<a href="{{ i.url }}">{{ i.outlet }}</a>, {{ i.article_published|date:"j M" }}{% for o in i.others %} · <a href="{{ o.url }}">{{ o.outlet }}</a>{% endfor %}</p>

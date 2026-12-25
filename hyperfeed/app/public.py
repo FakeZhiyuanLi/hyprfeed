@@ -8,6 +8,7 @@ interests never do (tests/test_public.py).
 from __future__ import annotations
 
 from django.template.loader import render_to_string
+from django.utils.text import slugify
 
 from hyperfeed import config
 from hyperfeed.app.models import Briefing, Interest
@@ -32,6 +33,8 @@ def days() -> list[dict]:
     out = []
     for b in Briefing.objects.select_related("run"):
         items = list(b.items.filter(interest__public=True).exclude(feedback__kind="wrong").select_related("interest"))
+        for i in items:
+            i.path = f"d/{b.date}/{i.order}-{slugify(' '.join(i.headline.split()[:8]))}"
         if items:
             out.append({"date": b.date, "items": items, "night": _night(b, interests)})
     return out
@@ -52,6 +55,8 @@ def pages(root: str = "") -> dict[str, bytes]:
     for k, d in enumerate(made):
         out[f"d/{d['date']}/index.html"] = page(
             "day.html", day=d, after=made[k - 1] if k else None, before=made[k + 1] if made[k + 1:] else None)
+        for i, following in zip(d["items"], [*d["items"][1:], None]):
+            out[f"{i.path}/index.html"] = page("story.html", day=d, i=i, next=following)
     return out
 
 

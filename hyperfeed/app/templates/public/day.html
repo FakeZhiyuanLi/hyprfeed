@@ -8,10 +8,10 @@
 {% if day.night.headlines %}<p class="soft">{{ day.night.headlines }} headlines read, {{ day.night.on_topic }} on topic, {{ day.items|length }} written up.</p>{% endif %}
 {% for i in day.items %}
 <article id="s{{ i.order }}">
-  <h2>{{ i.headline }}</h2>
-  <p class="soft">{{ i.interest.text }} · {% if i.kind == "update" %}update · {% endif %}<a href="{{ i.url }}">{{ i.outlet }}</a>, {{ i.article_published|date:"j M" }}{% for o in i.others %} · <a href="{{ o.url }}">{{ o.outlet }}</a>{% endfor %}</p>
-  <p class="short">{% for b in i.bullets %}{{ b.text }} {% endfor %}</p>
-  <details><summary><span class="more">Read more</span><span class="less">Show less</span></summary>{% include "story.html" %}</details>
+  <h2><a href="{{ root }}/{{ i.path }}/">{{ i.headline }}</a></h2>
+  {% include "public/source.html" %}
+  <p>{% for b in i.bullets %}{{ b.text }} {% endfor %}</p>
+  <p class="more"><a href="{{ root }}/{{ i.path }}/" aria-label="Read more: {{ i.headline }}">Read more</a></p>
 </article>
 {% endfor %}
 {% if front %}{% if earlier %}
