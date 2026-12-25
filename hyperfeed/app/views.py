@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import mimetypes
 from datetime import date, time
 
 from django.http import Http404, HttpResponse
@@ -8,6 +9,7 @@ from django.urls import register_converter
 from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST
 
+from hyperfeed.app import public
 from hyperfeed.app.models import Briefing, Feedback, Interest, Item, Run
 
 
@@ -24,7 +26,6 @@ class DateConverter:
 register_converter(DateConverter, "date")
 
 READY_BY = time(6, 45)
-WORDS_A_MINUTE = 230
 
 
 def _page(request, day: date, *, status: int = 200) -> HttpResponse:
@@ -35,7 +36,6 @@ def _page(request, day: date, *, status: int = 200) -> HttpResponse:
         wrong = {f.line for f in item.feedback.all() if f.kind == "wrong"}
         lines = {x["text"]: x["cites"] for x in [{"text": item.headline, "cites": []}, *item.bullets, *item.lines]}
         item.checked = [(text, [item.cited[str(n)] for n in cites], text in wrong) for text, cites in lines.items()]
-        item.minutes = max(1, round(sum(len(x["text"].split()) for x in item.lines) / WORDS_A_MINUTE))
     return render(request, "day.html", {
         "day": day, "items": items, "briefing": briefing, "kinds": Feedback.STORY,
         "run": (made := Run.objects.filter(date=day).first()),
@@ -78,7 +78,7 @@ def interest(request, pk: int):
     if "toggle" in request.POST:
         it.active = not it.active
     elif text := " ".join(request.POST.get("text", "").split()):
-        it.text = text[:500]
+        it.text, it.public = text[:500], "public" in request.POST
     it.save()
     return redirect("interests")
 
@@ -111,6 +111,22 @@ def run(request, day: date):
         "run": r, "gather": by["gather"][0].data if "gather" in by else None, "ranked": ranked,
         "tried": by.get("story", []), "cut": by["group"][0].data.get("cut", []) if "group" in by else [],
         "wrong": Feedback.objects.filter(kind="wrong", item__briefing__date=day), "minutes": sum(a.seconds for a in steps) / 60})
+
+
+@require_GET
+def preview(request, path: str = ""):
+    """The public site as it will be, for the owner."""
+    made = public.pages(root="/public")
+    name = path if path in made else f"{path}index.html"
+    if name not in made:
+        raise Http404
+    return HttpResponse(made[name], content_type=mimetypes.guess_type(name)[0] or "application/octet-stream")
+
+
+@require_GET
+def bundle(request):
+    """What the public server collects (services/vps1/)."""
+    return HttpResponse(public.bundle(), content_type="application/gzip")
 
 
 @require_GET

@@ -6,9 +6,12 @@ Writes are atomic (temp file + rename). Immutable writes refuse to overwrite.
 
 from __future__ import annotations
 
+import gzip
+import io
 import json
 import os
 import secrets
+import tarfile
 import tempfile
 from pathlib import Path
 from typing import Any, Iterator
@@ -69,6 +72,17 @@ def read_text(path: Path) -> str:
 
 def read_bytes(path: Path) -> bytes:
     return Path(path).read_bytes()
+
+
+def tar_gz(contents: dict[str, bytes]) -> bytes:
+    """One archive of {path: content}; the same contents give the same bytes."""
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w") as tar:
+        for path, content in sorted(contents.items()):
+            info = tarfile.TarInfo(path)
+            info.size, info.mode = len(content), 0o644
+            tar.addfile(info, io.BytesIO(content))
+    return gzip.compress(out.getvalue(), mtime=0)
 
 
 def secret(path: Path) -> str:

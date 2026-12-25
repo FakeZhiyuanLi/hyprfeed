@@ -2,10 +2,13 @@
 
 from django.db import models
 
+WORDS_A_MINUTE = 230
+
 
 class Interest(models.Model):
     text = models.TextField()                      # the listener's own words
     active = models.BooleanField(default=True)
+    public = models.BooleanField(default=False)    # its stories go on the public site
     created = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -68,6 +71,10 @@ class Item(models.Model):
 
     class Meta:
         ordering = ["order"]
+
+    @property
+    def minutes(self) -> int:
+        return max(1, round(sum(len(x["text"].split()) for x in self.lines) / WORDS_A_MINUTE))
 
 
 class Feedback(models.Model):

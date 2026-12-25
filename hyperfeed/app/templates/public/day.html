@@ -1,0 +1,26 @@
+{% extends "public/base.html" %}
+{% block title %}{% if day %}{{ day.date|date:"l j F Y" }} · {% endif %}HyperFeed{% endblock %}
+{% block ogtitle %}{% if day %}{{ day.items.0.headline }}{% else %}HyperFeed{% endif %}{% endblock %}
+{% block top %}
+{% if day %}
+<h1>{{ day.date|date:"l" }} <span>{{ day.date|date:"j F Y" }}</span></h1>
+{% if front %}<p class="lede">Every night a language model on my Mac Studio reads the news for me, and writes up what is worth knowing about the things I follow. Nobody edits it first.</p>{% endif %}
+{% if day.night.headlines %}
+<div class="marks" aria-hidden="true">{% for m in day.night.marks %}{% if m.told %}<a href="#s{{ m.told.order }}" title="{{ m.told.headline }}" tabindex="-1"></a>{% elif m.on_topic %}<b></b>{% else %}<i></i>{% endif %}{% endfor %}</div>
+<p class="key"><span class="read">{{ day.night.headlines }} headlines read</span> <span class="topic">{{ day.night.on_topic }} on topic</span> <span class="told">{{ day.items|length }} told here</span></p>
+{% endif %}
+{% else %}<h1>Nothing to read yet</h1><p class="lede">The first briefing appears here after its night.</p>{% endif %}
+{% endblock %}
+{% block main %}
+{% for i in day.items %}
+<article id="s{{ i.order }}">
+  <p class="from"><strong>{{ i.interest.text }}</strong> <span>{% if i.kind == "update" %}Update to an earlier story. {% endif %}From <a href="{{ i.url }}">{{ i.outlet }}</a>, {{ i.article_published|date:"j" }}&nbsp;{{ i.article_published|date:"F" }}</span>{% if i.others %} <span>Also reported by {% for o in i.others %}<a href="{{ o.url }}">{{ o.outlet }}</a>{% if not forloop.last %}, {% endif %}{% endfor %}</span>{% endif %}</p>
+  <div>
+    <h2>{{ i.headline }}</h2>
+    <ul>{% for b in i.bullets %}<li>{{ b.text }}</li>{% endfor %}</ul>
+    <details><summary>Read the story <span>{{ i.minutes }} min</span></summary><div class="story">{% include "story.html" %}</div></details>
+  </div>
+</article>
+{% endfor %}
+{% if before or after %}<nav class="days" aria-label="Other days">{% if before %}<a href="{{ root }}/d/{{ before.date|date:"Y-m-d" }}/">← {{ before.date|date:"l j F" }}</a>{% endif %}{% if after %}<a class="after" href="{{ root }}/d/{{ after.date|date:"Y-m-d" }}/">{{ after.date|date:"l j F" }} →</a>{% endif %}</nav>{% endif %}
+{% endblock %}

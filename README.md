@@ -26,3 +26,12 @@ that stopped goes on from there. `hyperfeed/app/` is the page to read it on.
 In service on ms1 (services/ms1/): `deploy.sh` puts main in its own checkout and
 starts two LaunchAgents, the reader and the night (02:00, again at 04:00 and
 05:30 if it did not finish). Logs are in ~/.local/state/hyperfeed.
+
+The public site, news.betanine.dev: `hyperfeed/app/public.py` renders the days
+as plain files and the reader serves them as `/public.tar.gz` (`/public/` is the
+owner's preview). vps1 collects that every 15 minutes (services/vps1/): it needs
+no key to ms1, and keeps the last copy when ms1 is down. A story goes out by
+itself, but only if its interest is ticked public, and it comes down when a line
+of it is marked wrong. The article's own sentences never leave. The pages ask
+search engines to stay away (`noindex` in public/base.html) until M2's gate is
+met. Setup, once: `sudo sh ~/sites/news.betanine.dev/setup/setup.sh` on vps1.

@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="color-scheme" content="light dark"><meta name="theme-color" content="#8a1049">
+<title>{% block title %}{% endblock %}</title>
+<meta name="description" content="{% block about %}Zhiyuan Li's daily news briefing, chosen, written and checked overnight by a language model on a Mac Studio.{% endblock %}">
+<meta property="og:title" content="{% block ogtitle %}HyperFeed{% endblock %}"><meta property="og:type" content="website">
+<link rel="stylesheet" href="{{ root }}/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the content</a>
+<header class="band">
+  <nav class="in" aria-label="Site"><a class="mark" href="{{ root }}/">HyperFeed</a><a href="{{ root }}/archive/">Archive</a><a href="{{ root }}/how/">How it works</a></nav>
+  <div class="in top">{% block top %}{% endblock %}</div>
+</header>
+<main id="main" class="in">{% block main %}{% endblock %}</main>
+<footer class="in"><p>A project by <a href="https://betanine.dev/">Zhiyuan Li</a>. The stories are written by a language model and no editor reads them first. If a story and its article disagree, trust the article.</p></footer>
+</body>
+</html>

@@ -1,0 +1,6 @@
+[Unit]
+Description=Collect the public HyperFeed site from ms1
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh %h/sites/news.betanine.dev/setup/collect.sh
