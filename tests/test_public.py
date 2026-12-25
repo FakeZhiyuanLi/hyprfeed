@@ -39,6 +39,8 @@ def test_nothing_is_public_until_its_interest_is(told):
     [story] = [k for k in pages if k.startswith(f"d/{DAY}/{a.order}-")]
     assert f'href="/{story.removesuffix("index.html")}"' in pages["index.html"]
     assert a.url in pages[story] and a.lines[-1]["text"] in pages[story]
+    for page in ("index.html", story):                      # a source never replaces the reader's tab
+        assert pages[page].count(f'href="{a.url}"') == pages[page].count(f'href="{a.url}" target="_blank"') > 0
 
 
 def test_a_story_with_a_line_marked_wrong_comes_down_at_once(told, web):    # noqa: F811
