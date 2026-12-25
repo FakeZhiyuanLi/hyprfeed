@@ -1,16 +1,20 @@
 // Light or dark: the visitor's system decides, until they press the switch.
+// Runs before the page is drawn, so the switch starts in place and slides only when pressed.
 const root = document.documentElement, dark = matchMedia("(prefers-color-scheme: dark)");
-try { if (localStorage.theme) root.dataset.theme = localStorage.theme; } catch {}
+const saved = () => { try { return localStorage.theme; } catch {} };
+const show = theme => {
+  root.dataset.theme = theme;
+  document.querySelector(".theme")?.setAttribute("aria-checked", theme === "dark");
+};
+const start = () => show(saved() || (dark.matches ? "dark" : "light"));
+start();
+dark.addEventListener("change", start);
+addEventListener("pageshow", start);        // also a page the Back button brings back as it was
 addEventListener("DOMContentLoaded", () => {
-  const button = document.querySelector(".theme");
-  const isDark = () => (root.dataset.theme || (dark.matches ? "dark" : "light")) === "dark";
-  const show = () => button.setAttribute("aria-checked", isDark());
-  button.addEventListener("click", () => {
-    root.dataset.theme = isDark() ? "light" : "dark";
-    try { localStorage.theme = root.dataset.theme; } catch {}
-    show();
+  start();
+  document.querySelector(".theme").addEventListener("click", () => {
+    const theme = root.dataset.theme === "dark" ? "light" : "dark";
+    try { localStorage.theme = theme; } catch {}
+    show(theme);
   });
-  dark.addEventListener("change", show);
-  show();
-  button.hidden = false;
 });

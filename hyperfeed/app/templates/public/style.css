@@ -27,13 +27,13 @@ header{padding-top:44px}
 header nav{font-size:16px}
 /* Sun on the left, moon on the right, and the knob under the one that is on. */
 .theme{position:relative;flex:none;display:flex;align-items:center;width:68px;height:36px;padding:0;border:1px solid var(--soft);border-radius:18px;background:var(--line);cursor:pointer}
-.theme[hidden]{visibility:hidden}
+:root:not([data-theme]) .theme{visibility:hidden}
 .theme::before{content:"";position:absolute;left:3px;top:3px;width:28px;height:28px;border-radius:50%;background:var(--knob);box-shadow:0 1px 3px rgb(0 0 0/.3)}
-.theme[aria-checked=true]::before{transform:translateX(32px)}
+[data-theme=dark] .theme::before{transform:translateX(32px)}
 .theme:hover{border-color:var(--ink)}
 .theme svg{position:relative;width:18px;height:18px;margin:0 8px;fill:none;stroke:var(--soft);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .theme svg+svg{margin:0 0 0 6px}
-.theme[aria-checked=false] svg:first-child,.theme[aria-checked=true] svg:last-child{stroke:var(--strong)}
+[data-theme=light] .theme svg:first-child,[data-theme=dark] .theme svg:last-child{stroke:var(--strong)}
 @media(prefers-reduced-motion:no-preference){.theme::before{transition:transform .18s}}
 hr{height:1px;border:0;margin:26px 0 36px;background:linear-gradient(to right,transparent,var(--fade),transparent)}
 
