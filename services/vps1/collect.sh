@@ -11,7 +11,8 @@ trap 'rm -rf "$new"' EXIT
 curl -fsS --max-time 120 --max-filesize 50000000 -o "$new/site.tar.gz" "$from"
 if cmp -s "$new/site.tar.gz" "$site/collected.tar.gz"; then exit 0; fi
 mkdir "$new/site"
-tar -xzf "$new/site.tar.gz" -C "$new/site" --no-same-owner
+# Dated now (-m): the copy itself is dated 1970, and browsers would keep such a page for years.
+tar -xmzf "$new/site.tar.gz" -C "$new/site" --no-same-owner
 test -s "$new/site/index.html"
 test -s "$new/site/style.css"
 release=releases/$(date -u +%Y%m%dT%H%M%SZ)
