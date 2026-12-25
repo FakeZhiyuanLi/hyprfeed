@@ -52,14 +52,15 @@ article h2 a:hover{text-decoration:underline;text-decoration-color:currentColor}
 .story p+p{margin-top:16px}
 .story~.turn{margin-top:36px;border-top:1px solid var(--line)}
 
-.timeline>li{position:relative;display:grid;grid-template-columns:92px 1fr;gap:34px;padding-bottom:26px}
+.timeline>li{position:relative;display:grid;grid-template-columns:92px 1fr;gap:34px;padding-bottom:40px}
 .timeline>li::before{content:"";position:absolute;left:108px;top:8px;bottom:-8px;width:2px;background:var(--rule)}
-.timeline>li:last-child::before{bottom:26px}
-.timeline>li::after{content:"";position:absolute;left:102px;top:6px;width:14px;height:14px;border-radius:50%;background:var(--rule);border:2px solid var(--paper)}
+.timeline>li:last-child::before{bottom:40px}
+.timeline>li::after{content:"";position:absolute;box-sizing:border-box;left:100px;top:4px;width:18px;height:18px;border-radius:50%;background:var(--rule);border:2px solid var(--paper)}
 .when{color:var(--soft);font-size:15px;line-height:26px;text-align:right;text-decoration:none;font-variant-numeric:tabular-nums}
 .when:hover{text-decoration:underline}
-.timeline ul li+li{margin-top:8px}
-.timeline ul a{text-decoration:none;text-wrap:pretty}
+.timeline ul li+li{margin-top:14px;padding-top:14px;border-top:1px solid var(--line)}
+.timeline ul p{margin-top:3px}
+.timeline ul a{display:block;color:var(--strong);font-weight:500;line-height:1.4;text-decoration:none;text-wrap:pretty}
 .timeline ul a:hover{text-decoration:underline}
 h1+.timeline{margin-top:28px}
 
@@ -83,7 +84,7 @@ footer nav{display:flex;flex-wrap:wrap;justify-content:center;gap:4px 18px;margi
   .topics ul{margin-top:8px}
   .timeline>li{grid-template-columns:1fr;gap:2px;padding-left:24px}
   .timeline>li::before{left:6px}
-  .timeline>li::after{left:0}
+  .timeline>li::after{left:-2px}
   .when{text-align:left}
   .timeline+.soft{margin-left:24px}
 }

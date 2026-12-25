@@ -1,4 +1,4 @@
 <ol class="timeline">{% for d in days %}
   <li><a class="when" href="{{ root }}/d/{{ d.date|date:"Y-m-d" }}/">{{ d.date|date:"D j M" }}</a>
-    <ul>{% for i in d.items %}<li><a href="{{ root }}/{{ i.path }}/">{{ i.headline }}</a></li>{% endfor %}</ul></li>{% endfor %}
+    <ul>{% for i in d.items %}<li><a href="{{ root }}/{{ i.path }}/">{{ i.headline }}</a><p class="soft">{{ i.interest.text }} · {{ i.outlet }}</p></li>{% endfor %}</ul></li>{% endfor %}
 </ol>
