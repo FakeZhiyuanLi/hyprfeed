@@ -6,6 +6,7 @@
 {% if day %}
 <h1>{{ day.date|date:"l j F" }}</h1>
 {% if day.night.headlines %}<p class="soft">{{ day.night.headlines }} headlines read, {{ day.night.on_topic }} on topic, {{ day.items|length }} written up.</p>{% endif %}
+{% include "public/topics.html" with topics=day.night.topics %}
 {% for i in day.items %}
 <article id="s{{ i.order }}">
   <h2><a href="{{ root }}/{{ i.path }}/">{{ i.headline }}</a></h2>

@@ -64,7 +64,9 @@ article h2 a:hover{text-decoration:underline;text-decoration-color:currentColor}
 .timeline summary:hover .when{text-decoration:underline}
 .when{color:var(--strong)}
 .timeline ul{padding:10px 0 14px}
-.timeline details>p{padding:14px 0 28px;border-top:1px solid var(--line)}
+.timeline details>p:last-child{padding:14px 0 28px;border-top:1px solid var(--line)}
+.searched span{color:var(--ink)}
+.timeline .searched{margin-bottom:8px}
 .timeline ul li+li{margin-top:14px;padding-top:14px;border-top:1px solid var(--line)}
 .timeline ul p{margin-top:3px}
 .timeline ul a{display:block;color:var(--strong);font-weight:500;line-height:1.4;text-decoration:none;text-wrap:pretty}

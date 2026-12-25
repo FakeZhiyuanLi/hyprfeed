@@ -108,3 +108,18 @@ def test_a_new_interest_is_private_and_saving_says_which(db, web):  # noqa: F811
     assert new.public and not new.active
     assert "bridges" not in " ".join(site().values())       # paused: no longer followed
     assert "Nothing to read yet" in site()["index.html"]
+
+
+def test_a_day_keeps_the_topics_it_was_made_with(told):
+    a = told[0]
+    before = a.interest.text
+    share(a)
+    a.interest.text = "bridges"
+    a.interest.save()
+    pages = site()
+    for page in ("index.html", f"d/{DAY}/index.html", "archive/index.html"):
+        assert f"Topics searched: <span>{before}</span>" in pages[page] and f"{before} · " in pages[page]
+    assert "<li>bridges</li>" in pages["index.html"] and "bridges" not in pages[f"d/{DAY}/index.html"]
+    a.interest.public = False
+    a.interest.save()
+    assert before not in " ".join(site().values())

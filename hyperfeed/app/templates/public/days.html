@@ -1,5 +1,6 @@
 <ol class="timeline">{% for d in days %}
   <li><details><summary><span class="when">{{ d.date|date:"l j F" }}</span> <span class="soft">{{ d.items|length }} stor{{ d.items|length|pluralize:"y,ies" }}</span></summary>
-    <ul>{% for i in d.items %}<li><a href="{{ root }}/{{ i.path }}/">{{ i.headline }}</a><p class="soft">{{ i.interest.text }} · {{ i.outlet }}</p></li>{% endfor %}</ul>
+    {% include "public/topics.html" with topics=d.night.topics %}
+    <ul>{% for i in d.items %}<li><a href="{{ root }}/{{ i.path }}/">{{ i.headline }}</a><p class="soft">{{ i.why }} · {{ i.outlet }}</p></li>{% endfor %}</ul>
     <p class="soft"><a href="{{ root }}/d/{{ d.date|date:"Y-m-d" }}/">Open the whole day</a></p></details></li>{% endfor %}
 </ol>

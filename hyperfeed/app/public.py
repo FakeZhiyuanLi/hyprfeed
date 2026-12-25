@@ -18,12 +18,13 @@ EARLIER = 7        # days listed under the latest one on the front page
 
 
 def _night(briefing: Briefing, interests: list[Interest]) -> dict:
-    """How much the night read, and how much of it was on topic."""
-    data = {(a.stage, a.key): a.data for a in briefing.run.artifacts.filter(stage__in=("gather", "sift"))}
+    """What the night looked for, in the words of that day, how much it read and how much was on topic."""
+    data = {(a.stage, a.key): a.data for a in briefing.run.artifacts.filter(stage__in=("gather", "sift", "rank"))}
     gathered = data.get(("gather", ""), {"items": [], "feeds": []})
     on_topic = {n for i in interests for n, score in data.get(("sift", str(i.id)), {}).items()
                 if score >= config.ON_TOPIC}
-    return {"feeds": sum(not f["error"] for f in gathered["feeds"]), "headlines": len(gathered["items"]),
+    topics = [data["rank", str(i.id)]["interest"] for i in interests if ("rank", str(i.id)) in data]
+    return {"topics": topics, "feeds": sum(not f["error"] for f in gathered["feeds"]), "headlines": len(gathered["items"]),
             "on_topic": len(on_topic), "minutes": round(sum(a.seconds for a in briefing.run.artifacts.all()) / 60)}
 
 

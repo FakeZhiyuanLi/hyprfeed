@@ -2,7 +2,7 @@
 {% block title %}Interests · HyperFeed{% endblock %}
 {% block main %}
 <h1>Interests</h1>
-<p>Say what you follow in your own words, one interest to a box. Say what you don't want, too. A change counts from the next night. A new interest stays private until you tick its box.</p>
+<p>Say what you follow in your own words, one interest to a box. Say what you don't want, too. A change counts from the next night. A new interest stays private until you tick its box. Earlier days keep the words they were made with, on the public site too.</p>
 {% for i in interests %}
 <form method="post" action="{% url 'interest' i.id %}" style="margin-top:1.75rem">{% csrf_token %}
   <label class="soft" for="t{{ i.id }}">{% if i.active %}Followed{% else %}Paused{% endif %}</label>
