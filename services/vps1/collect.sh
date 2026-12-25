@@ -8,8 +8,11 @@ from=${FROM:-http://ms1.tailde9d6d.ts.net:8195/public.tar.gz}
 mkdir -p "$site/releases"
 new=$(mktemp -d "$site/.new.XXXXXX")
 trap 'rm -rf "$new"' EXIT
-curl -fsS --max-time 120 --max-filesize 50000000 -o "$new/site.tar.gz" "$from"
-if cmp -s "$new/site.tar.gz" "$site/collected.tar.gz"; then exit 0; fi
+# With the etag of the last copy, ms1 sends nothing (304) when that is still the site.
+[ -e "$site/etag" ] || : > "$site/etag"
+got=$(curl -fsS --max-time 600 --max-filesize 200000000 -w '%{http_code}' \
+    --etag-compare "$site/etag" --etag-save "$new/etag" -o "$new/site.tar.gz" "$from")
+if [ "$got" = 304 ]; then exit 0; fi
 mkdir "$new/site"
 # Dated now (-m): the copy itself is dated 1970, and browsers would keep such a page for years.
 tar -xmzf "$new/site.tar.gz" -C "$new/site" --no-same-owner
@@ -19,7 +22,7 @@ release=releases/$(date -u +%Y%m%dT%H%M%SZ)
 mv "$new/site" "$site/$release"
 ln -s "$release" "$new/current"
 mv -T "$new/current" "$site/current"
-mv "$new/site.tar.gz" "$site/collected.tar.gz"
+mv "$new/etag" "$site/etag"
 # A story taken down should not linger: keep only the release before this one.
 ls -1d "$site"/releases/* | sort | head -n -2 | xargs -r rm -rf
 echo "now $release"

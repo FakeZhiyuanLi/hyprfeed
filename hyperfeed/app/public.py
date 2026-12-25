@@ -7,6 +7,9 @@ interests never do (tests/test_public.py).
 
 from __future__ import annotations
 
+from itertools import groupby
+
+from django.db.models import Sum
 from django.template.loader import render_to_string
 from django.utils.text import slugify
 
@@ -25,7 +28,7 @@ def _night(briefing: Briefing, interests: list[Interest]) -> dict:
                 if score >= config.ON_TOPIC}
     topics = [data["rank", str(i.id)]["interest"] for i in interests if ("rank", str(i.id)) in data]
     return {"topics": topics, "feeds": sum(not f["error"] for f in gathered["feeds"]), "headlines": len(gathered["items"]),
-            "on_topic": len(on_topic), "minutes": round(sum(a.seconds for a in briefing.run.artifacts.all()) / 60)}
+            "on_topic": len(on_topic), "minutes": round((briefing.run.artifacts.aggregate(s=Sum("seconds"))["s"] or 0) / 60)}
 
 
 def days() -> list[dict]:
@@ -50,9 +53,14 @@ def pages(root: str = "") -> dict[str, bytes]:
     def page(name: str, **more) -> bytes:
         return render_to_string(f"public/{name}", {**base, **more}).encode()
     out = {"index.html": page("day.html", day=base["latest"], front=True, earlier=made[1:1 + EARLIER]),
-           "archive/index.html": page("archive.html", days=made),
            "how/index.html": page("how.html"), "404.html": page("404.html"), "style.css": page("style.css"),
            "theme.js": page("theme.js")}
+    # A page a month: one page of every day would grow without end.
+    months = [{"first": m, "days": list(ds)} for m, ds in groupby(made, key=lambda d: d["date"].replace(day=1))]
+    out["archive/index.html"] = page("archive.html", month=months[0] if months else None, older=months[1:], front=True)
+    for k, m in enumerate(months):
+        out[f"archive/{m['first']:%Y-%m}/index.html"] = page(
+            "archive.html", month=m, after=months[k - 1] if k else None, before=months[k + 1] if months[k + 1:] else None)
     for k, d in enumerate(made):
         out[f"d/{d['date']}/index.html"] = page(
             "day.html", day=d, after=made[k - 1] if k else None, before=made[k + 1] if made[k + 1:] else None)

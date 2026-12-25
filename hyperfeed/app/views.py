@@ -7,7 +7,7 @@ from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import register_converter
 from django.utils import timezone
-from django.views.decorators.http import require_GET, require_POST
+from django.views.decorators.http import conditional_page, require_GET, require_POST
 
 from hyperfeed.app import public
 from hyperfeed.app.models import Briefing, Feedback, Interest, Item, Run
@@ -124,8 +124,9 @@ def preview(request, path: str = ""):
 
 
 @require_GET
+@conditional_page
 def bundle(request):
-    """What the public server collects (services/vps1/)."""
+    """What the public server collects (services/vps1/): nothing is sent when it has this copy."""
     return HttpResponse(public.bundle(), content_type="application/gzip")
 
 

@@ -1,6 +1,13 @@
 {% extends "public/base.html" %}
-{% block title %}Archive · HyperFeed{% endblock %}
+{% block title %}{% if front %}Archive{% else %}{{ month.first|date:"F Y" }}{% endif %} · HyperFeed{% endblock %}
 {% block main %}
-<h1>Archive</h1>
-{% if days %}{% include "public/days.html" %}{% else %}<p>No days yet.</p>{% endif %}
+{% if front %}<h1>Archive</h1>{% if month %}
+<h2 class="month">{{ month.first|date:"F Y" }}</h2>{% else %}<p>No days yet.</p>{% endif %}{% else %}<h1>{{ month.first|date:"F Y" }}</h1>{% endif %}
+{% if month %}{% include "public/days.html" with days=month.days %}{% endif %}
+{% if older %}
+<h2 class="month">Earlier months</h2>
+<ul class="months">{% for m in older %}<li><a href="{{ root }}/archive/{{ m.first|date:"Y-m" }}/">{{ m.first|date:"F Y" }}</a> <span class="soft">{{ m.days|length }} day{{ m.days|length|pluralize }}</span></li>{% endfor %}</ul>
+{% elif before or after %}
+<nav class="turn" aria-label="Other months">{% if before %}<a href="{{ root }}/archive/{{ before.first|date:"Y-m" }}/">← {{ before.first|date:"F Y" }}</a>{% endif %}{% if after %}<a class="after" href="{{ root }}/archive/{{ after.first|date:"Y-m" }}/">{{ after.first|date:"F Y" }} →</a>{% endif %}</nav>
+{% endif %}
 {% endblock %}

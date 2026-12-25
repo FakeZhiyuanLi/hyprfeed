@@ -72,6 +72,9 @@ article h2 a:hover{text-decoration:underline;text-decoration-color:currentColor}
 .timeline ul a{display:block;color:var(--strong);font-weight:500;line-height:1.4;text-decoration:none;text-wrap:pretty}
 .timeline ul a:hover{text-decoration:underline}
 h1+.timeline{margin-top:18px}
+.month{margin:26px 0 6px;font-size:18px;font-weight:600;color:var(--strong)}
+.timeline+.month{margin-top:44px}
+.months li{display:flex;align-items:baseline;gap:12px;padding:8px 0}
 
 .steps{counter-reset:n;margin-top:24px}
 .steps li{counter-increment:n;position:relative;padding-left:34px}

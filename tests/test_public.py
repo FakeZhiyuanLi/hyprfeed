@@ -85,6 +85,14 @@ def test_the_bundle_is_the_site_and_the_same_twice(told, web):      # noqa: F811
     share(told[0])
     first = web.get("/public.tar.gz").content
     assert first == web.get("/public.tar.gz").content
+    etag = web.get("/public.tar.gz")["ETag"]
+    again = web.get("/public.tar.gz", headers={"If-None-Match": etag})
+    assert again.status_code == 304 and not again.content       # vps1 has it: nothing is sent
+    told[0].interest.text = "bridges"
+    told[0].interest.save()
+    assert web.get("/public.tar.gz", headers={"If-None-Match": etag}).status_code == 200
+    told[0].interest.text = told[0].why
+    told[0].interest.save()
     with tarfile.open(fileobj=io.BytesIO(first)) as tar:
         assert tar.extractfile("index.html").read().decode() == site()["index.html"]
     preview = web.get("/public/").content.decode()
@@ -123,3 +131,21 @@ def test_a_day_keeps_the_topics_it_was_made_with(told):
     a.interest.public = False
     a.interest.save()
     assert before not in " ".join(site().values())
+
+
+def test_the_archive_has_a_page_a_month(told):
+    from datetime import timedelta
+
+    from hyperfeed.app.models import Briefing, Run
+    a = told[0]
+    share(a)
+    old = a.briefing.date.replace(day=1) - timedelta(days=1)
+    a.pk, a.headline = None, "An old story"
+    a.briefing = Briefing.objects.create(date=old, run=Run.objects.create(date=old))
+    a.save()
+    pages = site()
+    now, then = (f"archive/{d:%Y-%m}/index.html" for d in (told[1].briefing.date, old))
+    front = pages["archive/index.html"]
+    assert told[1].headline in front and "An old story" not in front and f'href="/{then.removesuffix("index.html")}"' in front
+    assert "An old story" in pages[then] and told[1].headline not in pages[then]
+    assert f'href="/{now.removesuffix("index.html")}"' in pages[then] and f'href="/{then.removesuffix("index.html")}"' in pages[now]
