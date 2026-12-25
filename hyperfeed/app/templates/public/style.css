@@ -1,6 +1,6 @@
 :root{color-scheme:light dark;
   --paper:light-dark(#fff,#1b1c1e);--ink:light-dark(#333,#d9d9d9);--strong:light-dark(#222,#f0f0f0);
-  --soft:light-dark(#707070,#9b9b9b);--line:light-dark(#e6e6e6,#323437);--rule:light-dark(#d4d4d4,#4a4c50);--fade:light-dark(rgb(0 0 0/.55),rgb(255 255 255/.4))}
+  --soft:light-dark(#707070,#9b9b9b);--line:light-dark(#e6e6e6,#323437);--rule:light-dark(#d4d4d4,#4a4c50);--knob:light-dark(#fff,#5a5d62);--fade:light-dark(rgb(0 0 0/.55),rgb(255 255 255/.4))}
 :root[data-theme=light]{color-scheme:light}
 :root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box}
@@ -19,9 +19,17 @@ header{position:relative;padding-top:48px}
 .name{font-size:34px;line-height:1.2;color:var(--strong)}
 .name a{text-decoration:none}
 .tagline{margin-top:4px;color:var(--soft);font-size:18px;font-style:italic}
-header nav{display:flex;flex-wrap:wrap;gap:4px 18px;margin-top:14px;font-size:16px}
-.theme{position:absolute;right:0;top:56px;padding:4px 0;border:0;background:none;color:var(--soft);font:inherit;cursor:pointer}
-.theme:hover{color:var(--ink)}
+header nav{margin-top:14px;font-size:16px}
+/* Sun on the left, moon on the right, and the knob under the one that is on. */
+.theme{position:absolute;right:0;top:50px;display:flex;align-items:center;width:68px;height:36px;padding:0;border:1px solid var(--soft);border-radius:18px;background:var(--line);cursor:pointer}
+.theme[hidden]{display:none}
+.theme::before{content:"";position:absolute;left:3px;top:3px;width:28px;height:28px;border-radius:50%;background:var(--knob);box-shadow:0 1px 3px rgb(0 0 0/.3)}
+.theme[aria-checked=true]::before{transform:translateX(32px)}
+.theme:hover{border-color:var(--ink)}
+.theme svg{position:relative;width:18px;height:18px;margin:0 8px;fill:none;stroke:var(--soft);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.theme svg+svg{margin:0 0 0 6px}
+.theme[aria-checked=false] svg:first-child,.theme[aria-checked=true] svg:last-child{stroke:var(--strong)}
+@media(prefers-reduced-motion:no-preference){.theme::before{transition:transform .18s}}
 hr{height:1px;border:0;margin:28px 0 36px;background:linear-gradient(to right,transparent,var(--fade),transparent)}
 
 h1,.section{font-size:28px;font-weight:400;line-height:1.25;color:var(--strong)}
@@ -60,10 +68,11 @@ h1+.timeline{margin-top:28px}
 .turn .after{margin-left:auto}
 .timeline+.soft{margin-left:126px}
 footer{margin-top:72px;padding-bottom:56px;color:var(--soft);font-size:14px;text-align:center}
+footer nav{display:flex;flex-wrap:wrap;justify-content:center;gap:4px 18px;margin-bottom:12px;color:var(--ink);font-size:16px}
 
 @media(max-width:560px){
   header{padding-top:32px}
-  .theme{top:40px}
+  .theme{top:34px}
   .timeline>li{grid-template-columns:1fr;gap:2px;padding-left:24px}
   .timeline>li::before{left:6px}
   .timeline>li::after{left:0}
